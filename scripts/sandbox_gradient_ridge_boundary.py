@@ -99,7 +99,7 @@ from analysis.receptive_field_mapping.data.rf_population_heatmap import (
     apply_vertex_threshold,
     compute_threshold_from_ratio,
 )
-from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
+from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     compute_interpolated_grid,
 )
 
@@ -2094,7 +2094,7 @@ def main() -> None:
     ST14_04 = "2022-06-15_ST14-04/2022-06-15_ST14-04_population_response_fields.npz"
 
     NPZ_PATH = Path(
-        "F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data/"
+        "../"
         "semi-controlled/4_analysed/spatial_extract_boundaries/iff_mean/" +
         ST13_03
     )
