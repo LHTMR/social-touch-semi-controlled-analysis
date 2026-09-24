@@ -63,17 +63,18 @@ tasks:
       # value is recorded in single_touch_rf_summary.json, so changing it makes
       # the stage out-of-date and two runs distinguishable on disk.
       depth_weight_alpha: 1.0
-      # Where the per-vertex contact-depth-field parquet sidecars live. Contact
-      # points take their vertex identity from these sidecars, joined on frame_index.
+      # Where the interpolated contact depth fields live
+      # (<block>_contact_depth_field_interpolated_pca-xyz.parquet). Every contact
+      # point of a CSV row -- position, vertex_id, depth, is_measured -- is read off
+      # these, joined on (block_order_id, block_row); a row without entries has no
+      # contact, and nothing is forward-filled or snapped to the mesh.
       # The session merged root is the directory of the aggregated session CSV the DAG
       # already resolved, so it is not repeated here; this key says which stage
-      # subdirectory under it to read. The sidecar basename is derived from the CSV's
-      # own source_block_file column, which already carries its producing stage's
-      # suffix -- nothing is appended to it here.
-      # vertex_id exists only from 'blocks_projected' onward -- pointing this at an
-      # earlier stage raises rather than falling back to nearest-vertex snapping.
+      # subdirectory under it to read. The parquet basename is derived from the CSV's
+      # own source_block_file column -- nothing is appended to it here.
       # blocks_contact_interpolated is the parent repo's terminal stage: the
-      # blocks_rf_centered files plus the interpolated contact depth field.
+      # blocks_rf_centered files plus the interpolated contact depth field; any
+      # other stage has no such parquet and raises.
       contact_depth_field:
         blocks_stage_dir: blocks_contact_interpolated
     depends_on: [touch_prepare_sessions]

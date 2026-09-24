@@ -98,6 +98,7 @@ def _touch_from_signed(signed_frames, *, gesture_type="stroke_proximal") -> Touc
         frame_contact_pts=contact_pts,
         frame_vertex_indices=vertex_indices,
         frame_depths=frames,
+        frame_is_measured=[np.ones(len(f), dtype=bool) for f in frames],
         frame_spikes=np.zeros(n, dtype=bool),
         frame_iff=np.full(n, 25.0, dtype=np.float64),
     )

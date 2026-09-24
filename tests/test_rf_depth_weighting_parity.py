@@ -221,6 +221,7 @@ def _grazing_touch() -> TouchEvent:
             np.array([-2.0, -1.0, 0.5], dtype=np.float64),
             np.array([-4.0, -2.0, 0.0], dtype=np.float64),
         ],
+        frame_is_measured=[np.ones(3, dtype=bool), np.ones(3, dtype=bool)],
         frame_spikes=np.array([True, False], dtype=bool),
         frame_iff=np.array([10.0, 30.0], dtype=np.float64),
     )

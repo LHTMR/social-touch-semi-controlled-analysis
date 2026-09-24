@@ -166,7 +166,7 @@ class TestProcessingDagConfig:
         assert block["blocks_stage_dir"] == "blocks_contact_interpolated"
         assert "block_csv_stem_suffix" not in block
         text = PROCESSING_DAG.read_text(encoding="utf-8")
-        assert "Where the per-vertex contact-depth-field parquet sidecars live" in text
+        assert "Where the interpolated contact depth fields live" in text
 
     @pytest.mark.parametrize("path", [PROCESSING_DAG, VIEWERS_DAG], ids=lambda p: p.name)
     def test_both_dag_configs_still_parse(self, path):

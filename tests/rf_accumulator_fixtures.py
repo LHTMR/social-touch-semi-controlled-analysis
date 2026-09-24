@@ -122,6 +122,7 @@ def worked_example_touch() -> TouchEvent:
         frame_contact_pts=_contact_pts_for(frame_vertices),
         frame_vertex_indices=frame_vertices,
         frame_depths=[d.copy() for d in WORKED_EXAMPLE_SIGNED_DEPTHS_MM],
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
         frame_spikes=_WORKED_EXAMPLE_SPIKES.copy(),
         frame_iff=_WORKED_EXAMPLE_IFF.copy(),
     )
@@ -159,6 +160,7 @@ def nan_and_duplicate_touch() -> TouchEvent:
         frame_contact_pts=_contact_pts_for(frame_vertices),
         frame_vertex_indices=frame_vertices,
         frame_depths=[d.copy() for d in NAN_AND_DUPLICATE_SIGNED_DEPTHS_MM],
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
         frame_spikes=np.array([False, True, True, False, True], dtype=bool),
         frame_iff=np.array([12.5, 1e8, np.nan, 37.25, 1e-8], dtype=np.float64),
     )

@@ -146,8 +146,8 @@ def launch_touch_playback_explorer(
         session — the same format used throughout the analysis pipeline.
     contact_depth_field:
         Options block naming the blocks stage subdirectory holding the
-        contact-depth-field parquet sidecars.
-        Required: each contact point's vertex identity is read off those sidecars,
+        interpolated contact depth fields.
+        Required: each contact point's vertex identity is read off those parquets,
         so the viewer draws the same assignment the pipeline writes to disk.
     depth_weight_alpha:
         Depth-weighting exponent for the window's heatmap, **keyword-only and

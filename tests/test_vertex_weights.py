@@ -341,6 +341,7 @@ def _touch(frame_vertices, frame_signed_depths, frame_iff, gesture="stroke_proxi
         frame_contact_pts=pts,
         frame_vertex_indices=verts,
         frame_depths=depths,
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in verts],
         frame_spikes=np.zeros(len(iff), dtype=bool),
         frame_iff=iff,
     )

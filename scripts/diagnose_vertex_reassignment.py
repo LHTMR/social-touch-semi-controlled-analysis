@@ -73,6 +73,7 @@ def _kdtree_reassign(touch: TouchEvent, forearm_vertices: np.ndarray) -> TouchEv
         frame_vertex_indices=frame_vertex_indices,
         # Depth is untouched: only vertex identity is being reassigned here.
         frame_depths=touch.frame_depths,
+        frame_is_measured=touch.frame_is_measured,
         frame_spikes=touch.frame_spikes,
         frame_iff=touch.frame_iff,
     )

@@ -123,11 +123,12 @@ def _compute_touch_rf(
     There is no ``if alpha == 0`` branch: a branch would test the old code
     instead of proving that the new code reduces to it.
 
-    ``touch.frame_vertex_indices`` holds the ``vertex_id`` recorded by the
-    contact-depth-field sidecar for each contact point, not a nearest-vertex
-    answer computed here, and ``touch.frame_depths`` holds ``signed_depth_mm``
-    off the same rows — negative = penetrating. The sign is flipped once, by
-    ``penetration_from_signed_mm``.
+    ``touch.frame_vertex_indices`` holds the ``vertex_id`` of the interpolated
+    contact depth field's entries on each CSV row (measured on Kinect rows,
+    interpolated between two contacting Kinect frames, absent elsewhere), not a
+    nearest-vertex answer computed here, and ``touch.frame_depths`` holds
+    ``signed_depth_mm`` off the same entries — negative = penetrating. The sign
+    is flipped once, by ``penetration_from_signed_mm``.
 
     Parameters
     ----------
@@ -269,10 +270,11 @@ def _compute_touch_rf(
     )
 
 
-# Config key that says where a session's contact-depth-field sidecars live. It is
-# required: contact points take their vertex identity from those sidecars, so there is
-# no run without it and no default that could quietly pick the wrong stage. The sidecar
-# basename is derived from the CSV's own ``source_block_file`` column and nothing else.
+# Config key that says where a session's interpolated contact depth fields live. It
+# is required: contact points take their vertex identity from those parquets, so there
+# is no run without it and no default that could quietly pick the wrong stage. The
+# parquet basename is derived from the CSV's own ``source_block_file`` column and
+# nothing else.
 _BLOCKS_STAGE_DIR_KEY = "blocks_stage_dir"
 
 
@@ -345,9 +347,9 @@ def run_single_touch_rf_mapping(
         ``touch_prepare_sessions``.  If ``None``, raises ``ValueError`` immediately
         since prepared CSVs are a hard dependency.
     contact_depth_field:
-        Options block naming the blocks stage subdirectory holding the depth-field
-        parquet sidecars. Required — contact points take their vertex identity from
-        those sidecars.
+        Options block naming the blocks stage subdirectory holding the interpolated
+        contact depth fields (``blocks_contact_interpolated``). Required — contact
+        points take their vertex identity from those parquets.
 
     Returns
     -------
@@ -421,7 +423,7 @@ def run_single_touch_rf_mapping(
                 f"{csv_path.parent}, {_BLOCKS_STAGE_DIR_KEY}={blocks_stage_dir!r})."
             )
 
-        # --- Load playback data (CSV parsing, sidecar vertex_id join, caching) ---
+        # --- Load playback data (CSV, (block_order_id, block_row) depth-field join, caching) ---
         playback: PlaybackData = load_playback_data(
             series_csv_path=prepared_csv,
             forearm_ply_path=forearm_ply,
@@ -558,12 +560,12 @@ def run_single_touch_rf_mapping(
                     'playback_cache_schema_version': int(
                         PLAYBACK_CACHE_SCHEMA_VERSION
                     ),
-                    # Which depth-field sidecar supplied each block's vertex
-                    # identities, and the coordinate space each one *declared* in its
-                    # parquet metadata (never inferred from the directory name). A
-                    # passthrough session — 'pca_calibrated' or 'kinect_space_1' in a
-                    # terminal blocks directory — is legal and shows up here rather
-                    # than being absorbed.
+                    # Which interpolated depth field supplied each block's contacts
+                    # ('sidecar_path'), and the coordinate space each one *declared*
+                    # in its parquet metadata (never inferred from the directory
+                    # name). A passthrough session — 'pca_calibrated' in the terminal
+                    # blocks directory — is legal and shows up here rather than being
+                    # absorbed.
                     'contact_depth_field': {
                         'blocks_dir': str(depth_blocks_dir),
                         'blocks': [
