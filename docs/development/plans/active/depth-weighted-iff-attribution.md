@@ -248,6 +248,17 @@ gives `(40 + 40 + 2.5 + 2.5) / 4 = 21.25`; the weight-sum estimator gave `85 / 2
 grazing frame (p = 0, IFF 50) changes neither. At `alpha = 0` every penetrating weight is 1 and the
 value is the plain mean IFF over the penetrating frames (25 Hz in the example).
 
+**Why it was kept despite the consequences (the researcher, 2026-09-24).** The goal of this weighting is to
+remove edge cases: the current dataset does not cover the forearm fully, so a vertex that was only
+ever pressed lightly (the rim of a contact patch) would otherwise report the full firing rate of the
+frames it happened to fall in. Dividing by `n_pen` shrinks such vertices by their mean weight. The
+depth-times-rate confound below was explained with a worked example (spot A lightly pressed at 60 Hz
+scores 18; spot B deeply pressed at 30 Hz scores 30) and accepted. Known limit: shrinkage is by mean
+depth, not by amount of data — a vertex pressed deeply in a single frame (`n_pen = 1`; 1.6 % of
+ST13-03 vertex-touches) keeps its full value. This is consistent with the earlier framing of this map
+as an **envelope** to be normalised and combined with the max map
+(`docs/development/brainstorms/rf-depth-weighted-envelope.md`, main checkout).
+
 **Consequences — know these before reading a map.** This is alternative B above, whose rejection
 reasons still hold as facts: on the worked example the peak moves to v7 (always deep, 59 Hz), not to
 v3 (47 Hz); v6 (always shallow) drops from 63.3 to 7.8 Hz. The value is a depth-attenuated rate,
