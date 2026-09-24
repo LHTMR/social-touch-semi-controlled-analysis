@@ -76,8 +76,10 @@ tasks:
       # so the viewer draws the same vertex assignment the pipeline writes to disk.
       # Keep in step with tasks.spatial_map_single_touch.options.contact_depth_field
       # in the processing DAG config.
+      # blocks_contact_interpolated is the parent repo's terminal stage: the
+      # blocks_rf_centered files plus the interpolated contact depth field.
       contact_depth_field:
-        blocks_stage_dir: blocks_rf_centered
+        blocks_stage_dir: blocks_contact_interpolated
     depends_on: []
 
   # Single-Touch RF Explorer: per-touch RF heatmap viewer on the 3D forearm model.

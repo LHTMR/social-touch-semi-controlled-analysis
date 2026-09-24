@@ -107,12 +107,17 @@ TERMINAL_RF_CENTERED_SPACES: tuple[str, ...] = (
 
 # The three post-projection forearm PLYs that are transformed *in place, in file
 # order*, with no reordering, filtering or count change — so ``vertex_id`` indexes
-# all of them identically. Any other blocks directory has no documented in-place
-# forearm counterpart and must be given an explicit path by the caller.
+# all of them identically. ``blocks_contact_interpolated`` is the terminal stage
+# after ``blocks_rf_centered``: its measured sidecar is a byte copy of the
+# ``blocks_rf_centered`` one and its interpolated depth field indexes the same
+# ``forearm_rf_centered`` PLY (the upstream stage reads exactly that file). Any
+# other blocks directory has no documented in-place forearm counterpart and must be
+# given an explicit path by the caller.
 _BLOCKS_TO_FOREARM_DIR: dict[str, str] = {
     "blocks_deduped": "forearm_deduped",
     "blocks_pca_calibrated": "forearm_pca_calibrated",
     "blocks_rf_centered": "forearm_rf_centered",
+    "blocks_contact_interpolated": "forearm_rf_centered",
 }
 
 # The sidecar naming rule is a *substitution* of this marker, not the stripping of a
@@ -212,7 +217,9 @@ def forearm_ply_path_for_sidecar(sidecar_path: Path, session_id: str) -> Path:
     post-projection stages, returning
     ``<merged_root>/<forearm_dir>/<session_id>_forearm.ply``. Only
     ``blocks_deduped``, ``blocks_pca_calibrated`` and ``blocks_rf_centered`` have a
-    forearm PLY that is transformed in place in file order, so only those are mapped.
+    forearm PLY that is transformed in place in file order, so only those are mapped,
+    plus ``blocks_contact_interpolated``, whose parquets index the
+    ``forearm_rf_centered`` PLY.
 
     Raises ``ValueError`` naming the directory for any other stage — the caller must
     then pass ``forearm_ply_path=`` explicitly rather than have a forearm guessed.

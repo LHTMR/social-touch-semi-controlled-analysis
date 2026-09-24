@@ -163,7 +163,7 @@ class TestProcessingDagConfig:
         """Phase 2.5's nested block and its explanatory comment are still there."""
         data = _load_round_trip(PROCESSING_DAG)
         block = data["tasks"][STAGE]["options"]["contact_depth_field"]
-        assert block["blocks_stage_dir"] == "blocks_rf_centered"
+        assert block["blocks_stage_dir"] == "blocks_contact_interpolated"
         assert "block_csv_stem_suffix" not in block
         text = PROCESSING_DAG.read_text(encoding="utf-8")
         assert "Where the per-vertex contact-depth-field parquet sidecars live" in text

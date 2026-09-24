@@ -184,6 +184,8 @@ def test_depth_field_path_for_csv_without_marker_raises(tmp_path: Path) -> None:
         ("blocks_deduped", "forearm_deduped"),
         ("blocks_pca_calibrated", "forearm_pca_calibrated"),
         ("blocks_rf_centered", "forearm_rf_centered"),
+        # The terminal interpolation stage indexes the rf_centered forearm.
+        ("blocks_contact_interpolated", "forearm_rf_centered"),
     ],
 )
 def test_forearm_ply_path_for_sidecar_maps_known_dirs(

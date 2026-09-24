@@ -22,7 +22,7 @@ Usage
         --session 2022-06-15_ST14-02 \\
         --merged-root  "<db>/3_merged" \\
         --prepared-csv "<db>/4_analysed/preparation/<session>_prepared.csv" \\
-        [--blocks-stage-dir blocks_rf_centered] \\
+        [--blocks-stage-dir blocks_contact_interpolated] \\
         [--neuron-mode iff]
 
 Every path is an argument. Nothing is discovered, defaulted or guessed.
@@ -90,7 +90,7 @@ def main() -> None:
     parser.add_argument("--session", required=True)
     parser.add_argument("--merged-root", required=True, type=Path)
     parser.add_argument("--prepared-csv", required=True, type=Path)
-    parser.add_argument("--blocks-stage-dir", default="blocks_rf_centered")
+    parser.add_argument("--blocks-stage-dir", default="blocks_contact_interpolated")
     parser.add_argument("--neuron-mode", default="iff", choices=("iff", "spike"))
     args = parser.parse_args()
 

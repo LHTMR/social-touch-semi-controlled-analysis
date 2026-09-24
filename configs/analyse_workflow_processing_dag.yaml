@@ -72,8 +72,10 @@ tasks:
       # suffix -- nothing is appended to it here.
       # vertex_id exists only from 'blocks_projected' onward -- pointing this at an
       # earlier stage raises rather than falling back to nearest-vertex snapping.
+      # blocks_contact_interpolated is the parent repo's terminal stage: the
+      # blocks_rf_centered files plus the interpolated contact depth field.
       contact_depth_field:
-        blocks_stage_dir: blocks_rf_centered
+        blocks_stage_dir: blocks_contact_interpolated
     depends_on: [touch_prepare_sessions]
 
   # Stage 2a (Series Transforms): Per-session kinematics, pressure, and MoS computation.

@@ -19,6 +19,13 @@ _EXCLUDE_FROM_AGGREGATION = frozenset({
     'spike_elicited', 'session_id',
     # Frame indexing
     'frame', 'frame_id', 'Unnamed: 0',
+    # Join keys to the contact depth fields: the Kinect frame key and the
+    # per-block positional CSV row (``block_row``, the interpolated parquet's
+    # ``row``). Row numbers, not measurements.
+    'frame_index', 'block_row',
+    # Provenance flag of the contact interpolation stage (bool, which counts as
+    # numeric in pandas): says whether a row's contact was filled, not what it was.
+    'contact_points_is_interpolated',
     # Source metadata
     'source_block_file', 'contact_area_metadata',
     # Nerve event marker (binary, not a continuous signal)

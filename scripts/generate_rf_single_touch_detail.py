@@ -54,7 +54,7 @@ from analysis.receptive_field_mapping.pipelines.rf_single_touch_pipeline import 
 SESSION = "2022-06-17_ST16-02"
 BLOCK, TRIAL, TOUCH = 3, 7, 81  # touch #166 in the population ordering
 # Depth-field sidecar location, mirroring the DAG config key of the same name.
-BLOCKS_STAGE_DIR = 'blocks_rf_centered'
+BLOCKS_STAGE_DIR = 'blocks_contact_interpolated'
 CMAP = "inferno"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
