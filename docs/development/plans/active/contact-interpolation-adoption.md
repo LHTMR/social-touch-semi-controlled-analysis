@@ -112,7 +112,9 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
 * **D5 — Duplicates.** Measured rows keep duplicate `(row, vertex_id)` entries
   verbatim, exactly as commit `a29b4ba` did for sidecar rows: each is one contact
   point, summed downstream by `np.add.at`. Filled rows are unique per
-  `(row, vertex_id)` by construction.
+  `(row, vertex_id)` by construction. *Amended 2026-09-24 (D13):* the loaders still
+  carry them verbatim, but the single-touch estimator collapses each
+  `(row, vertex_id)` to its deepest entry before weighting.
 * **D6 — `frame_index` is excluded from feature aggregation** together with
   `block_row` and `contact_points_is_interpolated`. It is a join key that was
   silently aggregated into features before this change; excluding it changes
@@ -142,6 +144,15 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
 * **D12 — Cache invalidation.** Playback, population and explorer caches are
   version-bumped (6 / 7 / 2) and are also rejected when a parquet they were built
   from is newer or missing, or was read from another blocks directory.
+* **D13 — Single-touch estimator divides by the penetrating-frame count (2026-09-24).**
+  Per touch and vertex, `sum(w * IFF)` over the 1 kHz rows on which the vertex has
+  `signed_depth_mm < 0`, divided by the number of those rows `n_pen`; grazing entries
+  count in neither; duplicate entries of one row collapse to the deepest; the max map
+  uses the same rows. Recorded as `rf_estimator` in the `.npz` files and the summary,
+  with per-vertex `rf_n_penetrating_frames`; readers refuse files without it. Full
+  rationale and consequences: `depth-weighted-iff-attribution.md`, decision D-npen.
+  On this branch a "frame" is a CSV row (measured or filled), so `n_pen` counts
+  filled rows too.
 
 ## Implementation Plan
 
