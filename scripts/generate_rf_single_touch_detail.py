@@ -7,8 +7,9 @@ a median-footprint ``stroke_proximal`` -- and shows, step by step, how the raw
 
 * ``03a_touch_frames.png``       -- the touch's contact frames (contacts sweep
                                     across the arm; colour = that frame's IFF).
-* ``03b_grouping_averaging.png`` -- the reduction itself: Σ w·IFF, Σ w, and
-                                    mean = Σ w·IFF / Σ w.
+* ``03b_grouping_averaging.png`` -- the reduction itself: Σ w·IFF, n_pen (frames
+                                    in which the vertex was pressed in), and
+                                    value = Σ w·IFF / n_pen.
 * ``03c_attributes.png``         -- this touch's stimulus / kinematic / mechanical
                                     / neural attributes.
 
@@ -16,8 +17,9 @@ Panel 03b does **not** re-implement the reduction: it *calls*
 ``rf_single_touch_pipeline._compute_touch_rf`` and plots what that returns, so the
 figure and ``single_touch_rf_maps_mean.npz`` cannot disagree. It previously kept
 its own inline copy of the mean branch, which stopped matching the saved map the
-moment depth weighting landed. ``Σ w·IFF`` is recovered as ``mean × weight_sum``
-rather than accumulated a second time, for the same reason.
+moment depth weighting landed. ``Σ w·IFF`` is recovered as
+``mean × n_penetrating_frames`` rather than accumulated a second time, for the
+same reason.
 
 ``--depth-weight-alpha`` is **required**: it is the exponent of the per-contact-point
 depth weighting and has no default anywhere in the call chain. Pass the same value
@@ -137,7 +139,7 @@ def generate_frames(ev, forearm_xyz, R) -> None:
 
 
 def generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha: float) -> None:
-    """Plot the pipeline's own reduction: Σ w·IFF, Σ w, and their ratio.
+    """Plot the pipeline's own reduction: Σ w·IFF, n_pen, and their ratio.
 
     Calls ``_compute_touch_rf`` — the single function the DAG stage uses — rather
     than reproducing it, so this figure is the saved ``.npz`` drawn, not a second
@@ -150,23 +152,25 @@ def generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha: float) -
             f"contacted vertices for touch ({BLOCK},{TRIAL},{TOUCH})."
         )
 
-    # All four lists of a TouchRFMaps cover the same vertices in the same order,
+    # All five lists of a TouchRFMaps cover the same vertices in the same order,
     # so they zip positionally.
     contacted = np.array([i for i, _ in maps.mean_pairs], dtype=np.int64)
     mean = np.array([v for _, v in maps.mean_pairs], dtype=np.float64)
-    wsum_c = np.array([v for _, v in maps.weight_sum_pairs], dtype=np.float64)
-    # Σ w·IFF is the numerator the estimator already divided by Σ w. Recovering it
-    # by multiplication keeps the figure a view of the pipeline's arithmetic; a
+    n_pen = np.array(
+        [v for _, v in maps.n_penetrating_frames_pairs], dtype=np.float64
+    )
+    # Σ w·IFF is the numerator the estimator already divided by n_pen. Recovering
+    # it by multiplication keeps the figure a view of the pipeline's arithmetic; a
     # second accumulation loop here is what made this script stale before.
-    sum_c = mean * wsum_c
+    sum_c = mean * n_pen
 
     bg2d = _project(forearm_xyz, R)
     p2d = _project(forearm_xyz[contacted], R)
 
     panels = [
         ("Σ w·IFF  (weighted sum)", sum_c, "summed w·IFF (Hz)"),
-        ("Σ w  (weight sum)", wsum_c, "summed contact weight"),
-        ("mean = Σ w·IFF / Σ w", mean, "mean IFF (Hz)"),
+        ("n_pen  (frames pressed in)", n_pen, "penetrating frames"),
+        ("value = Σ w·IFF / n_pen", mean, "depth-weighted IFF (Hz)"),
     ]
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.6))
     for ax, (title, vals, clabel) in zip(axes, panels):
@@ -178,8 +182,8 @@ def generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha: float) -
 
     fig.suptitle(
         f"Reducing the touch (depth_weight_alpha = {depth_weight_alpha:g}): every "
-        f"contacted vertex accumulates w·IFF over the frames that touch it, then "
-        f"Σ w·IFF ÷ Σ w → {len(contacted)} per-vertex mean values",
+        f"vertex accumulates w·IFF over the frames that press it in, then "
+        f"Σ w·IFF ÷ n_pen → {len(contacted)} per-vertex values",
         fontsize=13,
     )
     fig.tight_layout()
@@ -187,7 +191,7 @@ def generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha: float) -
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"[gen ] 03b_grouping_averaging.png  ({len(contacted)} vertices, "
-          f"max Σw {wsum_c.max():.2f}, alpha={depth_weight_alpha:g})")
+          f"max n_pen {int(n_pen.max())}, alpha={depth_weight_alpha:g})")
 
 
 def _fmt(v, unit=""):

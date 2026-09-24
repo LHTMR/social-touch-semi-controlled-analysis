@@ -21,7 +21,11 @@ _SRC = Path(__file__).parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from analysis.pipeline.shared_constants import NERVE_FREQ_COL, NERVE_SPIKE_COL  # noqa: E402
+from analysis.pipeline.shared_constants import (  # noqa: E402
+    NERVE_FREQ_COL,
+    NERVE_SPIKE_COL,
+    SINGLE_TOUCH_RF_ESTIMATOR,
+)
 from analysis.receptive_field_mapping.data import rf_explorer_data  # noqa: E402
 from analysis.receptive_field_mapping.data import touch_population_data as tpop  # noqa: E402
 from analysis.receptive_field_mapping.data.interpolated_contacts import (  # noqa: E402
@@ -122,7 +126,8 @@ class TestPopulation:
         data = self._load(env)
         npz = tmp_path / "rf.npz"
         np.savez(npz, touch_id_map={("04", 1, 1): 0, ("04", 1, 2): 1},
-                 rf_data={0: [(5, 2.0)], 1: []}, neuron_mode="iff")
+                 rf_data={0: [(5, 2.0)], 1: []}, neuron_mode="iff",
+                 rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR)
         rf = tpop.load_population_rf_data(npz, data.touch_triple_keys, 40)
         np.testing.assert_array_equal(rf.rf_vertex_indices[0], [5])
 

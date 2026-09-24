@@ -255,7 +255,7 @@ class TestIndependentOfDepthWeightAlpha:
         iff_accum, _ = replay_touch_frames(
             touch, len(touch.frame_depths), WORKED_EXAMPLE_N_VERTICES, alpha
         )
-        return mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum)
+        return mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count)
 
     def test_the_right_panel_really_does_move_with_alpha(self):
         touch = worked_example_touch()

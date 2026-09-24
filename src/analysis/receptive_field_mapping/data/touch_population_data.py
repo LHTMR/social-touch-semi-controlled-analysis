@@ -25,7 +25,11 @@ from .interpolated_contacts import (
     require_block_row_column,
 )
 from .rf_data_loader import load_forearm_vertices
-from analysis.pipeline.shared_constants import NERVE_SPIKE_COL, NERVE_FREQ_COL
+from analysis.pipeline.shared_constants import (
+    NERVE_SPIKE_COL,
+    NERVE_FREQ_COL,
+    require_single_touch_rf_estimator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -821,6 +825,8 @@ def load_population_rf_data(
             f"load_population_rf_data: .npz at {npz_path} is missing required "
             f"field(s): {missing}"
         )
+
+    require_single_touch_rf_estimator(npz, npz_path)
 
     touch_id_map_raw: dict = npz["touch_id_map"].item()
     rf_data: dict = npz["rf_data"].item()

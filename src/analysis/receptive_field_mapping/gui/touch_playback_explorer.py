@@ -54,7 +54,7 @@ from analysis.receptive_field_mapping.data.contact_depth_field_io import (
 )
 from analysis.receptive_field_mapping.data.touch_playback_data import PlaybackData, TouchEvent
 from analysis.receptive_field_mapping.data.touch_frame_weights import (
-    touch_frame_weights,
+    touch_frame_penetrating_contacts,
     touch_label,
 )
 from analysis.receptive_field_mapping.data.vertex_accumulator import (
@@ -65,7 +65,7 @@ from analysis.receptive_field_mapping.data.vertex_accumulator import (
 from analysis.receptive_field_mapping.data.vertex_estimate import (
     NoEstimateCounts,
     count_no_estimate,
-    weighted_mean_or_nan,
+    weighted_sum_over_penetrating_frames_or_nan,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,13 +77,15 @@ logger = logging.getLogger(__name__)
 #
 # The window keeps one accumulator per displayed channel (IFF and spike).
 # Both are fed the same contact points with the same weights, so their
-# ``weight_sum`` arrays are identical and either one is *the* per-vertex
-# weight sum; ``iff_accum.weight_sum`` is used throughout.
+# ``point_count`` arrays are identical and either one is *the* per-vertex
+# count of penetrating frames ``n_pen``; ``iff_accum.point_count`` is used
+# throughout.
 #
-# The heatmap drawn here is the **same weighted mean** the pipeline writes to
-# ``single_touch_rf_maps_mean.npz``: same depth -> weight conversion
-# (``touch_frame_weights``), same reduction (``vertex_accumulator``) and same
-# estimator (``vertex_estimate``), at the same ``depth_weight_alpha``. That
+# The heatmap drawn here is the **same estimator** the pipeline writes to
+# ``single_touch_rf_maps_mean.npz`` (``sum(w * value) / n_pen``): same frame
+# reduction and depth -> weight conversion (``touch_frame_penetrating_contacts``),
+# same reduction (``vertex_accumulator``) and same estimator
+# (``vertex_estimate``), at the same ``depth_weight_alpha``. That
 # agreement is the entire reason the nine duplicated accumulator blocks were
 # merged in the first place — a viewer drawing a different map from the one on
 # disk is the failure mode that actively misleads — so nothing in this module may
@@ -103,19 +105,21 @@ def accumulate_touch_frame(
     frame_idx: int,
     depth_weight_alpha: float,
 ) -> None:
-    """Credit frame ``frame_idx``'s IFF and spike value to every vertex it touched.
+    """Credit frame ``frame_idx``'s IFF and spike value to every vertex it pressed in.
 
     The frame's neuron value is a single scalar broadcast across the frame's
-    contact points, and each point carries the weight ``touch_frame_weights``
+    **penetrating** vertices, one entry per vertex (duplicates collapsed to the
+    deepest), each carrying the weight ``touch_frame_penetrating_contacts``
     derives from its penetration depth: a vertex pressed to 47% of the frame's
     maximum depth is credited with 47% of that frame's firing rate at
-    ``depth_weight_alpha = 1``.
+    ``depth_weight_alpha = 1``, and counted once towards its ``n_pen``. A vertex
+    listed but not pressed in (grazing) is credited nothing and not counted.
 
     ``depth_weight_alpha`` is **required** — there is no default at any level of
     this call chain, so a viewer that forgot to thread it through is a
     ``TypeError`` rather than a window silently drawing a different map from the
-    saved one. ``0.0`` gives every point weight ``1.0`` and reproduces the
-    unweighted heatmap exactly, through this same code path.
+    saved one. ``0.0`` gives every penetrating vertex weight ``1.0``, so the
+    heatmap is the plain mean over the frames in which each vertex was pressed in.
 
     An empty frame is a no-op: it has no maximum depth, so there are no weights
     to ask for (``vertex_weights`` raises on an empty array by design).
@@ -123,12 +127,18 @@ def accumulate_touch_frame(
     verts = touch.frame_vertex_indices[frame_idx]
     if len(verts) == 0:
         return
-    weights = touch_frame_weights(touch, frame_idx, depth_weight_alpha)
+    contacts = touch_frame_penetrating_contacts(touch, frame_idx, depth_weight_alpha)
     accumulate_vertex_values_into(
-        iff_accum, verts, float(touch.frame_iff[frame_idx]), weights
+        iff_accum,
+        contacts.vertex_idx,
+        float(touch.frame_iff[frame_idx]),
+        contacts.weights,
     )
     accumulate_vertex_values_into(
-        spike_accum, verts, float(touch.frame_spikes[frame_idx]), weights
+        spike_accum,
+        contacts.vertex_idx,
+        float(touch.frame_spikes[frame_idx]),
+        contacts.weights,
     )
 
 
@@ -144,42 +154,37 @@ def replay_touch_frames(
 
 
 def mean_heatmap_scalars(
-    value_sum: np.ndarray, weight_sum: np.ndarray
+    value_sum: np.ndarray, n_penetrating: np.ndarray
 ) -> np.ndarray:
-    """Per-vertex weighted mean; NaN wherever there is **no estimate**.
+    """Per-vertex ``sum(w * value) / n_pen``; NaN wherever there is **no estimate**.
 
-    Delegates to ``data.vertex_estimate.weighted_mean_or_nan`` — the same
-    function ``_compute_touch_rf`` divides with — so the map on screen and the
-    map on disk cannot drift apart, and the vertices this leaves NaN are exactly
-    the vertices the pipeline omits from the saved ``.npz``.
+    Delegates to
+    ``data.vertex_estimate.weighted_sum_over_penetrating_frames_or_nan`` — the
+    same function ``_compute_touch_rf`` divides with — so the map on screen and
+    the map on disk cannot drift apart, and the vertices this leaves NaN are
+    exactly the vertices the pipeline omits from the saved ``.npz``.
 
-    The divisor is the **weight sum**, not the frame count, so the number stays a
-    firing rate in Hz whatever the weights were. The parameter is named for what
-    it now holds: at ``depth_weight_alpha = 0`` every weight is ``1.0`` and it
-    *is* the contact count, but above 0 it is not, and keeping the old name would
-    have made an old screenshot and a new one silently incomparable.
+    The divisor is ``n_pen``, the number of frames replayed so far in which the
+    vertex was pressed in (the accumulator's ``point_count``), not the weight sum:
+    shallow presses attenuate the value rather than being normalised away.
 
     NaN is painted grey by the right-hand plotter (``nan_color``) and means **no
     estimate** — never "zero response". Three facts land on it, and the plotter
     cannot tell them apart because none of them is a measurement: the vertex was
-    never contacted; it was contacted but every frame that touched it was
-    grazing, so its total weight is 0 at this alpha; or every contributing
-    frame's neuron value was NaN. A grazing-only vertex must **not** be painted
-    as a low-but-real value — it has no penetration evidence at all, and the
-    weighted estimator is undefined there rather than small. The window's
-    "no estimate" counter reports the second and third cases, which are the two
-    the pipeline also counts.
+    never contacted; it was listed but never pressed in (``n_pen == 0``); or
+    every contributing frame's neuron value was NaN. The window's "no estimate"
+    counter reports the second and third cases, which are the two the pipeline
+    also counts.
     """
-    return weighted_mean_or_nan(value_sum, weight_sum)
+    return weighted_sum_over_penetrating_frames_or_nan(value_sum, n_penetrating)
 
 
 def contacted_vertices(touch: TouchEvent, n_frames: int) -> np.ndarray:
     """Vertices touched at least once in frames ``[0, n_frames)`` of *touch*.
 
-    Read off the frame vertex lists, never from ``weight_sum > 0``: those two
-    agree at ``depth_weight_alpha = 0`` and part company above it, and telling
-    "never contacted" apart from "contacted but weightless" is the entire point
-    of asking. Same rule as ``_compute_touch_rf``'s contacted set, so the counts
+    Read off the frame vertex lists — grazing entries included — never from
+    ``point_count > 0``: telling "never contacted" apart from "listed but never
+    pressed in" is the entire point of asking. Same rule as ``_compute_touch_rf``'s contacted set, so the counts
     below and the pipeline's counts are over the same population.
     """
     lists = [
@@ -194,7 +199,7 @@ def contacted_vertices(touch: TouchEvent, n_frames: int) -> np.ndarray:
 
 def no_estimate_summary(
     value_sum: np.ndarray,
-    weight_sum: np.ndarray,
+    n_penetrating: np.ndarray,
     touch: TouchEvent,
     n_frames: int,
 ) -> NoEstimateCounts:
@@ -208,7 +213,7 @@ def no_estimate_summary(
     same thing.
     """
     idx = contacted_vertices(touch, n_frames)
-    return count_no_estimate(value_sum[idx], weight_sum[idx])
+    return count_no_estimate(value_sum[idx], n_penetrating[idx])
 
 
 # ----------------------------------------------------------------------
@@ -623,9 +628,9 @@ class TouchPlaybackExplorer(QMainWindow):
         self._no_estimate_label = QLabel("No estimate: 0")
         self._no_estimate_label.setFixedWidth(230)
         self._no_estimate_label.setToolTip(
-            "Contacted vertices with no weighted mean, painted grey and omitted "
-            "from the saved map. 'grazing' = every frame that touched the vertex "
-            "was grazing, so its total weight is 0 at this depth_weight_alpha; "
+            "Contacted vertices with no estimate, painted grey and omitted "
+            "from the saved map. 'never pressed in' = listed on some frame but "
+            "never with penetration > 0, so there is no frame to average over; "
             "'no neural value' = every contributing frame's IFF was NaN. Neither "
             "is a zero response — nothing was measured there."
         )
@@ -924,7 +929,7 @@ class TouchPlaybackExplorer(QMainWindow):
         channel = (
             self._iff_accum if self._heatmap_mode == "iff" else self._spike_accum
         )
-        scalars = mean_heatmap_scalars(channel.value_sum, self._iff_accum.weight_sum)
+        scalars = mean_heatmap_scalars(channel.value_sum, self._iff_accum.point_count)
         self._forearm_cloud_right["heatmap"] = scalars
         self._forearm_cloud_right.Modified()
         self._update_no_estimate_label(channel)
@@ -941,13 +946,14 @@ class TouchPlaybackExplorer(QMainWindow):
             return
         counts = no_estimate_summary(
             channel.value_sum,
-            self._iff_accum.weight_sum,
+            self._iff_accum.point_count,
             self._current_touch,
             self._current_frame + 1,
         )
         self._no_estimate_label.setText(
             f"No estimate: {counts.total} vtx "
-            f"({counts.zero_weight} grazing, {counts.nan_value} no neural value)"
+            f"({counts.no_penetrating_frame} never pressed in, "
+            f"{counts.nan_value} no neural value)"
         )
 
     def _on_heatmap_mode_changed(self, index: int) -> None:
@@ -1396,7 +1402,7 @@ class TouchPlaybackExplorer(QMainWindow):
 
                     channel = iff_accum if self._heatmap_mode == "iff" else spike_accum
                     scalars = mean_heatmap_scalars(
-                        channel.value_sum, iff_accum.weight_sum
+                        channel.value_sum, iff_accum.point_count
                     )
                     cloud_right["heatmap"] = scalars
                     cloud_right.Modified()
