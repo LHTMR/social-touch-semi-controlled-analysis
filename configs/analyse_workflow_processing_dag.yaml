@@ -254,7 +254,7 @@ tasks:
       # building the per-gesture fields, so the correction propagates into the
       # NPZ heatmaps (raises if a session's stroke-axis JSON is absent — no silent
       # fallback). When false (default), the upstream 3D labels are used unchanged.
-      use_manual_stroke_axis: false
+      use_manual_stroke_axis: true
     depends_on: [spatial_map_single_touch, spatial_precompute_slim_uv, 
         spatial_configure_stroke_axis]
 
