@@ -19,6 +19,9 @@ from _vendor.session_config_resolver import resolve_session_configs
 from _vendor.kinect_config import KinectConfigFileHandler, KinectConfig
 
 from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
+from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (
+    validate_boundary_iff_metrics,
+)
 from analysis.touch_analytics import generate_ap_efficacy_matrix, generate_session_summary
 from analysis.touch_analytics.preparation_pipeline import run_preparation
 from analysis.touch_analytics.series_pipeline import run_series_transforms
@@ -1869,6 +1872,7 @@ def main() -> int:
         )
 
     dag_handler = DagConfigHandler(dag_config_path)
+    validate_boundary_iff_metrics(dag_handler.tasks)
     entries = dag_handler.get_parameter('kinect_configs')
     block_files = resolve_session_configs(entries, configs_dir / "kinect_configs")
 

@@ -50,6 +50,7 @@ _stub("analysis.receptive_field_mapping.pipelines")
 
 from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (  # noqa: E402
     boundary_stage_is_up_to_date,
+    validate_boundary_iff_metrics,
     validate_boundary_params,
 )
 
@@ -117,3 +118,57 @@ class TestStaleness:
         sentinel = _write(tmp_path / "done.json", mtime=2000)
         with pytest.raises(FileNotFoundError):
             boundary_stage_is_up_to_date(inputs, sentinel, force=False)
+
+
+# ---------------------------------------------------------------------------
+# validate_boundary_iff_metrics — DAG-level agreement of iff_metric
+# ---------------------------------------------------------------------------
+
+def _dag_tasks(barrier_metric="mean", consumer_metric="mean", consumer_enabled=True,
+               barrier_enabled=True):
+    return {
+        "spatial_extract_boundaries": {
+            "enabled": barrier_enabled, "options": {"iff_metric": barrier_metric},
+            "depends_on": [],
+        },
+        "spatial_compare_boundaries": {
+            "enabled": consumer_enabled, "options": {"iff_metric": consumer_metric},
+            "depends_on": ["spatial_extract_boundaries"],
+        },
+        "stimulus_response_instruction_tuning": {
+            # not a boundary consumer: its 'both' must be ignored
+            "enabled": True, "options": {"iff_metric": "both"}, "depends_on": [],
+        },
+    }
+
+
+class TestValidateBoundaryIffMetrics:
+    def test_matching_metrics_pass(self):
+        validate_boundary_iff_metrics(_dag_tasks("mean", "mean"))
+
+    def test_consumer_subset_of_both_passes(self):
+        validate_boundary_iff_metrics(_dag_tasks("both", "max"))
+
+    def test_both_consumer_against_mean_barrier_names_both_keys(self):
+        with pytest.raises(ValueError) as err:
+            validate_boundary_iff_metrics(_dag_tasks("mean", "both"))
+        msg = str(err.value)
+        assert "tasks.spatial_compare_boundaries.options.iff_metric='both'" in msg
+        assert "tasks.spatial_extract_boundaries.options.iff_metric='mean'" in msg
+        assert "['max']" in msg
+
+    def test_disabled_consumer_is_not_checked(self):
+        validate_boundary_iff_metrics(_dag_tasks("mean", "both", consumer_enabled=False))
+
+    def test_disabled_barrier_is_not_checked(self):
+        validate_boundary_iff_metrics(_dag_tasks("mean", "both", barrier_enabled=False))
+
+    def test_missing_iff_metric_on_consumer_raises(self):
+        tasks = _dag_tasks()
+        del tasks["spatial_compare_boundaries"]["options"]["iff_metric"]
+        with pytest.raises(ValueError, match="is not set"):
+            validate_boundary_iff_metrics(tasks)
+
+    def test_unknown_metric_raises(self):
+        with pytest.raises(ValueError, match="expected one of"):
+            validate_boundary_iff_metrics(_dag_tasks("mean", "median"))
