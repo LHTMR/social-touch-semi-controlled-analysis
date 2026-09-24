@@ -34,8 +34,9 @@ block/trial/touch IDs; `touch_compute_series` adds kinematics (velocity, pressur
 
 **Step by step.** From the raw merged CSV to per-touch contacts on the surface:
 
-1. **Prepare** (`touch_prepare_sessions`) — synthesise `block_order_id`, and cubic-interpolate
-   NaN gaps inside each touch group → `<session>_prepared.csv`.
+1. **Prepare** (`touch_prepare_sessions`) — synthesise `block_order_id`, record each row's
+   position in its block CSV as `block_row` (before any row is dropped), and linearly
+   interpolate NaN gaps inside each touch group → `<session>_prepared.csv`.
 2. **Series transforms** (`touch_compute_series`) — derive hand velocity/acceleration,
    pressure, and MoS strain/stress per 1 kHz row → `<session>_series_augmented.csv`
    (this is where every touch *attribute* below comes from).
@@ -47,10 +48,14 @@ block/trial/touch IDs; `touch_compute_series` adds kinematics (velocity, pressur
 5. **Load the forearm point cloud** — the RF-centred PLY vertices (`.npy`-cached).
 6. **Group into single touches** — group rows by `(block_order_id, trial_id, single_touch_id)`;
    each group collects its contact-point strings, per-frame IFF, spikes, and gesture type.
-7. **Parse contacts with 30 Hz dedup** — the `contact_points` string only updates ~30 Hz
-   inside the 1 kHz stream, so each unique frame is parsed once, then expanded back to all rows.
-8. **Snap to the surface** — one global KD-tree maps every contact point to its nearest
-   forearm vertex (≤ 15 mm).
+7. **Read the contact vertices** — each row's contact vertices are the entries of the
+   interpolated contact depth field on that row, joined on (`block_order_id`, `block_row`)
+   (see the [data contract](../data-contracts/contact-depth-field.md)). Rows between two
+   contacting Kinect frames carry upstream's surface morph; rows in onset/offset/skip gaps
+   carry nothing.
+8. **No snapping** — `vertex_id` is the upstream answer. (Before the interpolated field was
+   adopted, a KD-tree snapped forward-filled `contact_points` to the nearest vertex within
+   15 mm; the figures below predate that change.)
 
 The result is, per touch: which vertices were touched on each frame, and the IFF/spike at
 that frame — the input to Stage 1.

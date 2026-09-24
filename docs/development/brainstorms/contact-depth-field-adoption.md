@@ -10,6 +10,11 @@ building receptive-field maps. Today every vertex in a contact patch receives id
 
 Authoritative spec: [`docs/data-contracts/contact-depth-field.md`](../../data-contracts/contact-depth-field.md).
 
+> **2026-09-24:** the receptive-field loaders no longer read the measured sidecar by
+> `frame_index`; they read the upstream *interpolated* contact depth field by
+> (`block_order_id`, `block_row`). See the data contract's *Interpolated contact depth field*
+> section and `docs/development/plans/active/contact-interpolation-adoption.md`.
+
 ---
 
 ## 1. What was built (uncommitted, on `feature/port-stroke-centroid-baseline`)

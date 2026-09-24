@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-24
 **Author:** the repository author
-**Status:** In Progress
+**Status:** In Progress — P1-P6 implemented on the branch
 **Base Branch:** `feature/depth-weighted-iff-attribution` (commit `4086411`)
 **Branch:** `feature/contact-interpolation-adoption`
 
@@ -81,6 +81,7 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
 * Vendoring upstream code (upstream is unmerged; a local reader mirrors it).
 * Re-deriving anything from `contact_points` text for the RF paths.
 * The preparation viewer's contact-point display (see Decision D7).
+* `rf_cluster_pipeline` (see Decision D10).
 * Per-block streaming of the whole RF accumulation (see Risks).
 
 ## Decisions
@@ -99,10 +100,15 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
   by their `row` min/max statistics and checks global sortedness from them. A row
   group without statistics raises (the producer's writer always writes them).
 * **D4 — Coordinate spaces.** Accepted: the two the upstream contract allows
-  (`rf_centered`, `pca_calibrated`), read from metadata, recorded in provenance.
-  `kinect_space_1` is no longer accepted in the RF paths (upstream refuses it too).
-  Callers that genuinely need the RF-centred origin raise on `pca_calibrated`
-  (listed in the P5 notes below).
+  (`rf_centered`, `pca_calibrated`), read from metadata, recorded in provenance
+  (playback summary JSON, `PopulationData.coordinate_spaces`,
+  `ExplorerData.coordinate_spaces`). `kinect_space_1` is no longer accepted in the
+  RF paths (upstream refuses it too). A code search of `receptive_field_mapping`
+  and the scripts found **no caller that uses the origin as the RF centre**: the
+  loaders use vertex indices, SLIM centres come from IFF-weighted centroids, metrics
+  measure from centroids. So no caller raises on `pca_calibrated`; the only
+  absolute-position values are the `mean_contact_x/y/z` touch features, outside the
+  RF package. This is a code-reading result, not checked on data.
 * **D5 — Duplicates.** Measured rows keep duplicate `(row, vertex_id)` entries
   verbatim, exactly as commit `a29b4ba` did for sidecar rows: each is one contact
   point, summed downstream by `np.add.at`. Filled rows are unique per
@@ -117,6 +123,25 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
   preparation output, not vertex geometry). Both unchanged.
 * **D8 — `TouchEvent.frame_is_measured`** is a new required field, one bool per
   contact point, aligned with `frame_vertex_indices`. No default (fail-fast).
+* **D9 — One config block per DAG.** `parameters.contact_depth_field.blocks_stage_dir`
+  in each DAG YAML feeds every task that reads contact vertices (nine processing
+  nodes, four viewers); the task-level blocks of `spatial_map_single_touch` and
+  `explore_touch_playback` were folded into it. Nine copies of one key per YAML
+  would be nine chances to disagree. The workflow scripts raise if it is absent.
+* **D10 — `rf_cluster_pipeline` left on `contact_points`.** It reads the raw
+  aggregated CSV and merges on `(block_order_id, trial_id, single_touch_id)`, which
+  in the raw CSV are populated only on Kinect rows (per the comment on
+  `GROUP_FFILL_COLUMNS` in `preparation/interpolation.py`), so its per-touch
+  forward-fill does not carry geometry into gap rows that survive the key merge.
+  Moving it to the interpolated field means first deciding its 1 kHz touch
+  membership (e.g. reading the prepared CSV), which changes spike attribution.
+  Deferred. Inferred from code comments; not verified on data.
+* **D11 — Provenance field name kept.** `DepthFieldProvenance.sidecar_path` (and
+  the summary JSON key) now names the interpolated parquet; the name is kept so
+  scripts and saved summaries stay comparable.
+* **D12 — Cache invalidation.** Playback, population and explorer caches are
+  version-bumped (6 / 7 / 2) and are also rejected when a parquet they were built
+  from is newer or missing, or was read from another blocks directory.
 
 ## Implementation Plan
 
@@ -151,7 +176,8 @@ and `code/src/postprocessing/depth_field_stage_io.py` (code reading only):
 ### P5 — KDTree retirement + coordinate space
 * `load_population_data` / `load_explorer_data` take `depth_blocks_dir` and read
   vertex ids off the parquet; caches bumped; every caller threads the configured
-  blocks stage dir.
+  blocks stage dir (D9). `load_population_rf_data` compares block ids numerically
+  (the single-touch npz now carries `'04'`, the population keys `4`).
 
 ### P6 — Docs
 * `docs/data-contracts/contact-depth-field.md`: interpolated-parquet section, join

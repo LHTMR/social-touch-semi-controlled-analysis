@@ -6,6 +6,12 @@
 **Contract written:** 2026-08-20
 **Status of the data:** produced for all 11 sessions / 99 blocks
 
+> **Update 2026-09-24 — interpolated contact depth field.** The parent repo's
+> new terminal stage, `blocks_contact_interpolated/`, adds a second, *interpolated*
+> field keyed by the CSV's positional row. Every receptive-field loader of this
+> repo now reads contacts from it, not from the measured sidecar described first
+> below. See [Interpolated contact depth field](#interpolated-contact-depth-field-blocks_contact_interpolated).
+
 ---
 
 ## What is newly available
@@ -285,6 +291,116 @@ blocks, load lazily and bound residency rather than accumulating.
 
 ---
 
+## Interpolated contact depth field (`blocks_contact_interpolated/`)
+
+Produced by the parent repo's terminal postprocessing stage
+(`code/src/postprocessing/contact_interpolation/`, branch `feature/contact-interpolation`),
+read here by `data/contact_depth_field_interpolated_io.py` (strict, streaming) and
+`data/interpolated_contacts.py` (the join every loader uses).
+
+### What it adds
+
+Between two **consecutive** Kinect frames (`frame_index` differs by exactly 1) that **both**
+carry contact, every nerve-rate CSV row is filled with the contact morphed along the forearm
+surface: each point is snapped to a real forearm-PLY vertex, and its depth is blended along
+the morph (deepest wins where two morph paths land on one vertex). Onset, offset, frame-skip
+and no-contact gaps are left **empty**; nothing is extrapolated. Rows with no `time_nerve`
+get no entry.
+
+Worked example, frames 10 and 11 in contact, frame 12 not:
+
+| CSV row | entries |
+|---|---|
+| 330 (anchor of frame 10) | the measured sidecar rows of frame 10, verbatim, `is_measured=True` |
+| 331 … 362 | the morph from frame 10 to frame 11, one step per row, `is_measured=False` |
+| 363 (anchor of frame 11) | the measured rows of frame 11, `is_measured=True` |
+| 364 … 396 | **none** — offset gap, no contact |
+
+### Files, per session merged root `3_merged/<session>/`
+
+| File | Content |
+|---|---|
+| `blocks_contact_interpolated/<block>_merged_data_pca-xyz.csv` | the `blocks_rf_centered` CSV byte for byte, plus a last column `contact_points_is_interpolated` (`True`/`False`). `contact_points` itself is unchanged: measured only, empty between Kinect frames |
+| `blocks_contact_interpolated/<block>_contact_depth_field_pca-xyz.parquet` | byte copy of the measured sidecar (this document's first half) |
+| `blocks_contact_interpolated/<block>_contact_depth_field_interpolated_pca-xyz.parquet` | the interpolated field, schema below |
+| `<session>_semicontrolled_aggregated_session.csv` | carries `contact_points_is_interpolated`, `source_block_file`, `block_order_id` |
+| `<session>_semicontrolled_aggregated_contact_depth_field_interpolated.parquet` | the block parquets concatenated, plus `source_block_file` and `block_order_id` (string, e.g. `"04"`) |
+
+The block parquet name is the CSV name with `_merged_data` replaced by
+`_contact_depth_field_interpolated`. Its reference forearm is
+`forearm_rf_centered/<session>_forearm.ply`, so `forearm_ply_path_for_sidecar` maps
+`blocks_contact_interpolated` there.
+
+### Schema — `contact_depth_field_interpolated`, version `2`
+
+Columns exactly, in this order (nothing is cast on read):
+
+| Column | Dtype | Meaning |
+|---|---|---|
+| `row` | int32 | 0-based position of the row in the **block CSV**, header excluded. The join key |
+| `time_nerve` | float64 | the CSV's `time_nerve` on that row, s |
+| `x`, `y`, `z` | float32 | measured: as in the sidecar; filled: the forearm vertex, mm |
+| `signed_depth_mm` | float64 | negative = penetrating |
+| `vertex_id` | int32 | index into the reference forearm PLY |
+| `is_measured` | bool | `True` on a Kinect anchor row, `False` on a filled one |
+
+Sorted by `row`. Measured rows keep duplicate `(row, vertex_id)` entries, each one contact
+point; filled rows hold one entry per distinct `(row, vertex_id)`. Version `1` of the same
+schema name is the standalone tool's output and is refused.
+
+Required metadata: `coordinate_space`, `reference_ply`, `reference_ply_vertex_count`,
+`dedup_epsilon`, `units` (`mm`), `sign_convention` (`negative_is_penetrating`),
+`pipeline_stage`, `schema`, `schema_version`, `source_schema_version`, `produced_by`,
+`source_commit`, `merged_csv`, `contact_mode` (`single`/`multi`/`none`), `gap_counts`
+(JSON map of integer counts), plus `param_*`. `coordinate_space` is `rf_centered` or
+`pca_calibrated` — 7 of the 11 sessions are `pca_calibrated` by design (RF-centring
+passthrough). The session parquet (`contact_depth_field_interpolated_session`, version `1`)
+carries the same carried keys plus `blocks` (JSON list of the blocks).
+
+### Join rules
+
+- **Key: `(block_order_id, row)`.** `row` is per block. On the aggregated session CSV,
+  `row = csv.groupby("block_order_id", sort=False).cumcount()`, computed on the CSV **as
+  read**, before any row is dropped. Preparation stores it as the column **`block_row`** of
+  the prepared and series CSVs (`preparation/block_id.py::add_block_row_column`), and checks
+  that every block is one contiguous run with a single `source_block_file`.
+- **`block_order_id` is a string** (`"04"`). Read it with `dtype={"block_order_id": str}`
+  everywhere a key is built; read as a number it becomes `4` and the join misses.
+- The loaders open the block parquet named from the CSV's own `source_block_file` in the
+  configured stage directory, and raise if the file's `block-order-NN` differs from the row's
+  `block_order_id`. The configured directory is the one `parameters.contact_depth_field`
+  block of each DAG config.
+- **A row without entries has no contact.** Never forward-fill a previous row into it, and
+  never re-snap anything to the mesh: the upstream stage already decided which gaps are
+  interpolable. (The *Do not forward-fill* rule above still stands for consumers; the fill
+  that now exists is upstream's geodesic morph, recorded row by row and flagged
+  `is_measured=False`.)
+- A whole-hand block holds 100-150 M entries. Read by row group and column subset:
+  `read_block_rows` reads only the row groups whose `row` statistics intersect the wanted
+  rows, and raises if a row group has no statistics.
+- `contact_points_is_interpolated` is a bool column, which pandas counts as numeric; it is
+  denylisted from every feature aggregation, as are `block_row` and `frame_index`.
+
+### Consumers in this repo
+
+| Loader | Reads |
+|---|---|
+| `touch_playback_data.load_playback_data` (single-touch RF maps, playback GUI) | position, `vertex_id`, `signed_depth_mm`, `is_measured` → `TouchEvent.frame_*` |
+| `touch_population_data.load_population_data` (baseline, response fields, boundaries, tuning, grids, population GUI) | `vertex_id` |
+| `rf_explorer_data.load_explorer_data` (feature-space explorer) | `vertex_id` |
+
+`rf_cluster_pipeline` still parses `contact_points` from the aggregated CSV; see the
+adoption plan (`docs/development/plans/active/contact-interpolation-adoption.md`, D10).
+
+### Not verified here
+
+The rules above are mirrored from the producer's code and its output contract; no real file
+was read while adopting them (the database is out of bounds for this work). The first run on
+real data is the first end-to-end check of the join (`block_row` versus `row`) and of the
+metadata values.
+
+---
+
 ## What has *not* been verified
 
 Stated plainly so nobody builds on a false assumption:
@@ -317,3 +433,11 @@ In the producer repo, `social-touch-semi-controlled`:
 
 `depth_field_path_for_csv()` in `depth_field_stage_io.py` implements the sidecar naming rule if you
 would rather port it than reimplement it.
+
+Interpolated field (branch `feature/contact-interpolation`):
+
+| What | Where |
+|---|---|
+| Format, schemas, readers/writers | `code/src/postprocessing/contact_interpolation/interpolated_depth_field_io.py` |
+| The stage (one block in, four files out) | `code/src/postprocessing/contact_interpolation/pipeline_stage.py` |
+| Interpolated path rule | `interpolated_depth_field_path_for_csv()` in `code/src/postprocessing/depth_field_stage_io.py` |
