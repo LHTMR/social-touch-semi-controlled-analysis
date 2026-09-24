@@ -331,7 +331,7 @@ The block parquet name is the CSV name with `_merged_data` replaced by
 `forearm_rf_centered/<session>_forearm.ply`, so `forearm_ply_path_for_sidecar` maps
 `blocks_contact_interpolated` there.
 
-### Schema — `contact_depth_field_interpolated`, version `2`
+### Schema — `contact_depth_field_interpolated`, version `3`
 
 Columns exactly, in this order (nothing is cast on read):
 
@@ -343,10 +343,14 @@ Columns exactly, in this order (nothing is cast on read):
 | `signed_depth_mm` | float64 | negative = penetrating |
 | `vertex_id` | int32 | index into the reference forearm PLY |
 | `is_measured` | bool | `True` on a Kinect anchor row, `False` on a filled one |
+| `touch_id` | int32 | the stage CSV's `in_valid_touch` on that row: the validated touch it belongs to, `0` = none |
 
 Sorted by `row`. Measured rows keep duplicate `(row, vertex_id)` entries, each one contact
 point; filled rows hold one entry per distinct `(row, vertex_id)`. Version `1` of the same
-schema name is the standalone tool's output and is refused.
+schema name is the standalone tool's output and is refused. Version `2` is the producer's
+output before its Decision 54 (parent commit `23f4382`, 2026-09-24: no `touch_id`, and gaps
+filled across touch boundaries; since then a gap is filled only when both anchor frames carry
+the same `single_touch_id > 0`); it is refused with a message to recompute.
 
 Required metadata: `coordinate_space`, `reference_ply`, `reference_ply_vertex_count`,
 `dedup_epsilon`, `units` (`mm`), `sign_convention` (`negative_is_penetrating`),
@@ -354,8 +358,8 @@ Required metadata: `coordinate_space`, `reference_ply`, `reference_ply_vertex_co
 `source_commit`, `merged_csv`, `contact_mode` (`single`/`multi`/`none`), `gap_counts`
 (JSON map of integer counts), plus `param_*`. `coordinate_space` is `rf_centered` or
 `pca_calibrated` — 7 of the 11 sessions are `pca_calibrated` by design (RF-centring
-passthrough). The session parquet (`contact_depth_field_interpolated_session`, version `1`)
-carries the same carried keys plus `blocks` (JSON list of the blocks).
+passthrough). The session parquet (`contact_depth_field_interpolated_session`, version `2`; version `1`
+is pre-Decision 54 and refused) carries the same carried keys plus `blocks` (JSON list of the blocks).
 
 ### Join rules
 

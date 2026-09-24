@@ -74,7 +74,7 @@ def block_metadata(**overrides: str) -> dict[str, str]:
         "sign_convention": "negative_is_penetrating",
         "pipeline_stage": "postprocessing",
         "schema": "contact_depth_field_interpolated",
-        "schema_version": "2",
+        "schema_version": "3",
         "source_schema_version": "2",
         "produced_by": "postprocessing.contact_interpolation.pipeline_stage",
         "source_commit": "0000000",
@@ -92,6 +92,7 @@ def entries(
     vertex_ids: Sequence[int],
     depths: Sequence[float] | None = None,
     measured: Sequence[bool] | None = None,
+    touch_ids: Sequence[int] | None = None,
 ) -> dict[str, np.ndarray]:
     """Column arrays of a block table; x is the vertex position (vertex k at x=k)."""
     n = len(rows)
@@ -108,6 +109,9 @@ def entries(
         "vertex_id": vid,
         "is_measured": np.asarray(
             measured if measured is not None else [True] * n, dtype=bool
+        ),
+        "touch_id": np.asarray(
+            touch_ids if touch_ids is not None else [1] * n, dtype=np.int32
         ),
     }
 
@@ -139,7 +143,7 @@ def session_metadata(block_ids: Sequence[str], **overrides: str) -> dict[str, st
                "merged_csv": block_csv_name(b), "contact_mode": "single",
                "gap_counts": {}, "n_rows": 0} for b in block_ids]
     meta = {**carried, "schema": "contact_depth_field_interpolated_session",
-            "schema_version": "1", "produced_by": "_4_merging.aggregate_blocks_session",
+            "schema_version": "2", "produced_by": "_4_merging.aggregate_blocks_session",
             "blocks": json.dumps(blocks)}
     meta.update(overrides)
     return meta

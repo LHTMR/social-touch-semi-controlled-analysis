@@ -10,7 +10,7 @@ authoritative description is ``docs/data-contracts/contact-depth-field.md``
 Two artifacts:
 
 1. **Per block**, ``<block>_contact_depth_field_interpolated_pca-xyz.parquet``,
-   schema ``contact_depth_field_interpolated`` version ``2``
+   schema ``contact_depth_field_interpolated`` version ``3``
    (:data:`BLOCK_COLUMN_DTYPES`, exact names, order and dtypes)::
 
        row              int32    0-based positional row of the block CSV
@@ -19,14 +19,19 @@ Two artifacts:
        signed_depth_mm  float64  negative = penetrating
        vertex_id        int32    index into the reference forearm PLY
        is_measured      bool     True on anchor (Kinect-frame) rows
+       touch_id         int32    the stage CSV's ``in_valid_touch`` on that row:
+                                 the validated touch it belongs to, 0 = none
 
    Sorted by ``row``. Measured rows are the measured sidecar's rows verbatim,
    duplicates of ``(row, vertex_id)`` included; filled rows hold one entry per
    distinct ``(row, vertex_id)``. A CSV row with no entry has **no contact** (a
    gap left empty, or outside the nerve-recorded span); it is not missing data.
+   Version 2 is the producer's output before its Decision 54 (no ``touch_id``, and
+   gaps filled across touch boundaries); it is refused with a message to recompute.
 
 2. **Per session**, ``<session>_semicontrolled_aggregated_contact_depth_field_interpolated.parquet``,
-   schema ``contact_depth_field_interpolated_session`` version ``1``: the block
+   schema ``contact_depth_field_interpolated_session`` version ``2`` (version 1:
+   before Decision 54, no ``touch_id``; refused, with a message to recompute): the block
    tables concatenated in block order, ``row`` kept per block, plus
    ``source_block_file`` and ``block_order_id`` (a string such as ``"04"``).
 
@@ -93,13 +98,23 @@ __all__ = [
 ]
 
 BLOCK_SCHEMA = "contact_depth_field_interpolated"
-BLOCK_SCHEMA_VERSION = "2"
+BLOCK_SCHEMA_VERSION = "3"
 # Version 1 of the same schema name is the standalone tool's output (per-vertex
 # aggregated anchors, its own morph); it is refused, as the producer refuses it.
 SUPPORTED_BLOCK_SCHEMA_VERSIONS = frozenset({BLOCK_SCHEMA_VERSION})
 SESSION_SCHEMA = "contact_depth_field_interpolated_session"
-SESSION_SCHEMA_VERSION = "1"
+SESSION_SCHEMA_VERSION = "2"
 SUPPORTED_SESSION_SCHEMA_VERSIONS = frozenset({SESSION_SCHEMA_VERSION})
+# The producer's own earlier outputs, from before its Decision 54 (touch_id column,
+# gaps filled within one validated touch only). Refused with a message to
+# recompute, never read. Block version 1 is the standalone tool's, refused above.
+OUTDATED_BLOCK_SCHEMA_VERSIONS = frozenset({"2"})
+OUTDATED_SESSION_SCHEMA_VERSIONS = frozenset({"1"})
+RECOMPUTE_HINT = (
+    "it was written before the producer's Decision 54 (no touch_id column; gaps "
+    "filled across touch boundaries). Recompute it in the parent repository: rerun "
+    "interpolate_contacts_on_forearm with force_processing: true, then aggregate_session"
+)
 
 UNITS = "mm"
 SIGN_CONVENTION = "negative_is_penetrating"
@@ -134,6 +149,7 @@ BLOCK_COLUMN_DTYPES: Dict[str, np.dtype] = {
     "signed_depth_mm": np.dtype(np.float64),
     "vertex_id": np.dtype(np.int32),
     "is_measured": np.dtype(bool),
+    "touch_id": np.dtype(np.int32),
 }
 BLOCK_ARROW_SCHEMA = pa.schema([
     pa.field(ROW_COL, pa.int32()),
@@ -144,6 +160,7 @@ BLOCK_ARROW_SCHEMA = pa.schema([
     pa.field("signed_depth_mm", pa.float64()),
     pa.field("vertex_id", pa.int32()),
     pa.field("is_measured", pa.bool_()),
+    pa.field("touch_id", pa.int32()),
 ])
 SESSION_COLUMNS: Tuple[str, ...] = tuple(BLOCK_COLUMN_DTYPES) + (
     SOURCE_BLOCK_FILE_COL, BLOCK_ORDER_ID_COL,
@@ -234,9 +251,19 @@ def _require_carried_values(metadata: Mapping[str, str], source: str) -> None:
         )
 
 
+def _refuse_outdated_version(version: str, supported, outdated, source: str) -> None:
+    if version in outdated:
+        raise InterpolatedDepthFieldError(
+            f"{source}: schema_version {version!r} is outdated (this reader accepts "
+            f"only {sorted(supported)}); {RECOMPUTE_HINT}"
+        )
+
+
 def _validate_block_metadata(metadata: Mapping[str, str], source: str) -> None:
     _require_keys(metadata, BLOCK_REQUIRED_KEYS, source)
     _require_value(metadata, "schema", BLOCK_SCHEMA, source)
+    _refuse_outdated_version(metadata["schema_version"], SUPPORTED_BLOCK_SCHEMA_VERSIONS,
+                             OUTDATED_BLOCK_SCHEMA_VERSIONS, source)
     if metadata["schema_version"] not in SUPPORTED_BLOCK_SCHEMA_VERSIONS:
         raise InterpolatedDepthFieldError(
             f"{source}: schema_version {metadata['schema_version']!r} not in "
@@ -256,6 +283,8 @@ def _validate_block_metadata(metadata: Mapping[str, str], source: str) -> None:
 def _validate_session_metadata(metadata: Mapping[str, str], source: str) -> List[dict]:
     _require_keys(metadata, SESSION_REQUIRED_KEYS, source)
     _require_value(metadata, "schema", SESSION_SCHEMA, source)
+    _refuse_outdated_version(metadata["schema_version"], SUPPORTED_SESSION_SCHEMA_VERSIONS,
+                             OUTDATED_SESSION_SCHEMA_VERSIONS, source)
     if metadata["schema_version"] not in SUPPORTED_SESSION_SCHEMA_VERSIONS:
         raise InterpolatedDepthFieldError(
             f"{source}: schema_version {metadata['schema_version']!r} not in "
@@ -355,6 +384,10 @@ def _check_group_values(
                 f"{source}: vertex_id in [{lo}, {hi}] but the reference forearm has "
                 f"{vertex_count} vertices (reference_ply_vertex_count; row group {group})"
             )
+    if "touch_id" in arrays and len(arrays["touch_id"]) and int(arrays["touch_id"].min()) < 0:
+        raise InterpolatedDepthFieldError(
+            f"{source}: negative touch_id (row group {group}); 0 means no validated touch"
+        )
     rows = arrays[ROW_COL]
     if len(rows) and (int(rows[0]) < 0 or (np.diff(rows) < 0).any()):
         raise InterpolatedDepthFieldError(
