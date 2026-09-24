@@ -5,19 +5,39 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-import re
 import time
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
-from scipy.spatial import cKDTree
 
+from .interpolated_contacts import (
+    BLOCK_ROW_COL,
+    SOURCE_BLOCK_FILE_COL,
+    load_block_contacts,
+    require_block_row_column,
+)
 from .rf_data_loader import load_forearm_vertices
 from .rf_extraction_io import RF_CAMERA_SETTINGS_FILENAME, load_rf_camera_rotation
-from analysis.pipeline.shared_constants import NERVE_SPIKE_COL, CONTACT_POINTS_COL, NERVE_FREQ_COL
+from analysis.pipeline.shared_constants import NERVE_SPIKE_COL, NERVE_FREQ_COL
 
 logger = logging.getLogger(__name__)
+
+# v2: ``cp_vertex_idx`` comes off the interpolated contact depth field, joined on
+# (block_order_id, block_row), instead of KDTree snapping of forward-filled
+# contact_points with a 15 mm cut-off. Unversioned (v1) caches are not reused.
+_EXPLORER_CACHE_SCHEMA_VERSION = 2
+
+_REQUIRED_COLUMNS = (
+    "block_order_id",
+    "pressure",
+    "hand_velocity_signed",
+    "gesture_type",
+    NERVE_SPIKE_COL,
+    NERVE_FREQ_COL,
+    BLOCK_ROW_COL,
+    SOURCE_BLOCK_FILE_COL,
+)
 
 
 def _ts() -> str:
@@ -35,12 +55,13 @@ class ExplorerData:
     """Per-frame scatter data and per-contact-point vertex mapping.
 
     Source-frame arrays (``pressure``, ``velocity_signed``, ``gesture_types``,
-    ``spikes``, ``iff``) are indexed 0 … n_frames-1.
+    ``spikes``, ``iff``) are indexed 0 … n_frames-1: one per CSV row that has at
+    least one contact.
 
     Contact-point arrays (``cp_frame_idx``, ``cp_vertex_idx``) have length
     n_contact_pts ≥ n_frames.  ``cp_frame_idx[i]`` is the index into the
-    source-frame arrays for contact point ``i``; ``cp_vertex_idx[i]`` is the
-    nearest forearm vertex for that contact point.
+    source-frame arrays for contact point ``i``; ``cp_vertex_idx[i]`` is its
+    ``vertex_id`` in the interpolated contact depth field.
     """
 
     pressure: np.ndarray
@@ -51,6 +72,8 @@ class ExplorerData:
     cp_frame_idx: np.ndarray
     cp_vertex_idx: np.ndarray
     session_data: ExplorerSessionData
+    depth_field_paths: list                  # list[str], one per block read
+    coordinate_spaces: list                  # list[str], declared, aligned with the above
 
     @property
     def n_frames(self) -> int:
@@ -81,6 +104,9 @@ def _save_explorer_cache(series_csv_path: Path, data: ExplorerData) -> None:
     try:
         np.savez_compressed(
             cache_path,
+            cache_schema_version=np.array(_EXPLORER_CACHE_SCHEMA_VERSION, dtype=np.int64),
+            depth_field_paths=np.array(data.depth_field_paths, dtype=str),
+            coordinate_spaces=np.array(data.coordinate_spaces, dtype=str),
             pressure=data.pressure,
             velocity_signed=data.velocity_signed,
             gesture_type_codes=codes.astype(np.int32),
@@ -102,6 +128,7 @@ def _load_explorer_cache(
     series_csv_path: Path,
     forearm_ply_path: Path,
     camera_settings_json: Path,
+    depth_blocks_dir: Path,
 ) -> Optional[ExplorerData]:
     """Load the .npz sidecar cache for *series_csv_path* when it is fresh.
 
@@ -131,19 +158,26 @@ def _load_explorer_cache(
 
     npz = np.load(cache_path, allow_pickle=True)
 
-    if "cp_frame_idx" not in npz:
+    if ("cache_schema_version" not in npz
+            or int(npz["cache_schema_version"]) != _EXPLORER_CACHE_SCHEMA_VERSION):
         logger.debug(
-            "_load_explorer_cache: old-format cache (no cp_frame_idx) for %s — recomputing",
+            "_load_explorer_cache: schema version mismatch for %s — recomputing",
             series_csv_path.name,
         )
         return None
 
-    if "iff" not in npz:
-        logger.debug(
-            "_load_explorer_cache: old-format cache (no iff) for %s — recomputing",
-            series_csv_path.name,
+    depth_field_paths = [str(p) for p in npz["depth_field_paths"]]
+    coordinate_spaces = [str(s) for s in npz["coordinate_spaces"]]
+    if len(depth_field_paths) != len(coordinate_spaces):
+        raise ValueError(
+            f"_load_explorer_cache: depth-field provenance arrays disagree in length: "
+            f"{cache_path}"
         )
-        return None
+    for parquet in map(Path, depth_field_paths):
+        if parquet.parent != Path(depth_blocks_dir):
+            return None
+        if not parquet.exists() or parquet.stat().st_mtime > cache_mtime:
+            return None
 
     pressure = npz["pressure"]
     velocity_signed = npz["velocity_signed"]
@@ -209,19 +243,38 @@ def _load_explorer_cache(
         cp_frame_idx=cp_frame_idx.astype(np.int64),
         cp_vertex_idx=cp_vertex_idx.astype(np.int64),
         session_data=session_data,
+        depth_field_paths=depth_field_paths,
+        coordinate_spaces=coordinate_spaces,
     )
 
 
 def load_explorer_data(
     series_csv_path: Path,
     forearm_ply_path: Path,
+    *,
+    depth_blocks_dir: Path,
 ) -> ExplorerData:
+    """Per-frame scatter data and per-contact-point vertex ids for the RF explorer.
+
+    One source frame per CSV row that has at least one entry in its block's
+    interpolated contact depth field (joined on ``block_order_id``,
+    ``block_row``); one contact point per entry, carrying that entry's
+    ``vertex_id``. No nearest-vertex snapping, no distance cut-off, no
+    forward-fill: rows without entries are not frames. *depth_blocks_dir* is the
+    configured blocks stage directory under the session merged root.
+
+    Raises ``ValueError`` on missing columns, a session without contacts or any
+    depth-field contract violation; ``FileNotFoundError`` for a missing parquet.
+    """
     session_id = series_csv_path.stem.removesuffix("_series_augmented")
     camera_settings_dir = series_csv_path.parent.parent / "rf_camera_settings"
     camera_settings_json = camera_settings_dir / RF_CAMERA_SETTINGS_FILENAME
+    depth_blocks_dir = Path(depth_blocks_dir)
 
     t_session = time.perf_counter()
-    cached = _load_explorer_cache(series_csv_path, forearm_ply_path, camera_settings_json)
+    cached = _load_explorer_cache(
+        series_csv_path, forearm_ply_path, camera_settings_json, depth_blocks_dir
+    )
     if cached is not None:
         print(f"{_ts()} | [RF Explorer] [{series_csv_path.stem}]: cache hit ({time.perf_counter() - t_session:.2f}s)", flush=True)
         return cached
@@ -229,104 +282,25 @@ def load_explorer_data(
     tag = series_csv_path.stem
     print(f"{_ts()} | [RF Explorer] [{tag}]: computing (cache miss)...", flush=True)
     t = time.perf_counter()
-    df = pd.read_csv(series_csv_path)
+    # block_order_id is a zero-padded label ('04') and half of the join key.
+    df = pd.read_csv(series_csv_path, dtype={"block_order_id": str})
     print(f"{_ts()} | [RF Explorer] [{tag}]   CSV read: {time.perf_counter() - t:.1f}s  rows={len(df)}", flush=True)
 
-    for required_col in (CONTACT_POINTS_COL, NERVE_FREQ_COL):
-        if required_col not in df.columns:
-            raise ValueError(
-                f"load_explorer_data: '{required_col}' column missing from {series_csv_path}"
-            )
-
-    cp_raw = df[CONTACT_POINTS_COL].fillna("[]").values
-
-    # "[[x y z] [x y z] ...]" → count('[') = n_pts + 1 (outer bracket).
-    t = time.perf_counter()
-    n_rows = len(cp_raw)
-    progress_step = max(n_rows // 5, 1)
-    pts_per_row = np.empty(n_rows, dtype=np.int64)
-    for i, s in enumerate(cp_raw):
-        pts_per_row[i] = s.count('[') - 1
-        if (i + 1) % progress_step == 0:
-            print(f"{_ts()} | [RF Explorer] [{tag}]   bracket count: {i + 1}/{n_rows} rows", flush=True)
-    print(f"{_ts()} | [RF Explorer] [{tag}]   bracket count: {time.perf_counter() - t:.1f}s", flush=True)
-
-    valid_mask = pts_per_row > 0
-    if not valid_mask.any():
+    missing_cols = [c for c in _REQUIRED_COLUMNS if c not in df.columns]
+    if missing_cols:
         raise ValueError(
-            f"load_explorer_data: no valid contact points found in {series_csv_path}"
+            f"load_explorer_data: required column(s) missing from {series_csv_path}: "
+            f"{missing_cols}"
         )
-    df = df[valid_mask].reset_index(drop=True)
-    pts_per_row = pts_per_row[valid_mask]
-    cp_raw = cp_raw[valid_mask]
-
-    pressure = df["pressure"].to_numpy(dtype=np.float64)
-    velocity_signed = df["hand_velocity_signed"].to_numpy(dtype=np.float64)
-    gesture_types = df["gesture_type"].to_numpy(dtype=object)
-    spikes = df[NERVE_SPIKE_COL].to_numpy(dtype=bool)
-    iff = df["Nerve_freq"].to_numpy(dtype=np.float64)
-
-    # Deduplicate forward-filled contact_points to unique 30Hz frames.
-    n_valid = len(cp_raw)
-    change_mask = np.empty(n_valid, dtype=bool)
-    change_mask[0] = True
-    change_mask[1:] = cp_raw[1:] != cp_raw[:-1]
-    unique_indices = np.where(change_mask)[0]
-    n_unique = len(unique_indices)
-    run_lengths = np.empty(n_unique, dtype=np.int64)
-    run_lengths[:-1] = np.diff(unique_indices)
-    run_lengths[-1] = n_valid - unique_indices[-1]
-    unique_pts_per_row = pts_per_row[unique_indices]
-    unique_cp_raw = cp_raw[unique_indices]
-    print(
-        f"{_ts()} | [RF Explorer] [{tag}]   dedup: {n_valid} -> {n_unique} unique frames "
-        f"(avg run {run_lengths.mean():.1f})",
-        flush=True,
-    )
-
-    # Parse only unique 30Hz frames into pre-allocated array (no intermediate list).
-    t = time.perf_counter()
-    _bracket_re = re.compile(r'\[([^\[\]]+)\]')
-    total_unique_pts = int(unique_pts_per_row.sum())
-    if total_unique_pts == 0:
-        raise ValueError(
-            f"load_explorer_data: no contact point coordinates parsed from {series_csv_path}"
-        )
-    all_pts = np.empty((total_unique_pts, 3), dtype=np.float64)
-    offset = 0
-    progress_step = max(n_unique // 5, 1)
-    for i, s in enumerate(unique_cp_raw):
-        for m in _bracket_re.findall(s):
-            coords = m.split()
-            all_pts[offset, 0] = float(coords[0])
-            all_pts[offset, 1] = float(coords[1])
-            all_pts[offset, 2] = float(coords[2])
-            offset += 1
-        if (i + 1) % progress_step == 0:
-            print(f"{_ts()} | [RF Explorer] [{tag}]   contact parse: {i + 1}/{n_unique} unique frames", flush=True)
-    all_pts = all_pts[:offset]
-    print(f"{_ts()} | [RF Explorer] [{tag}]   contact points: {time.perf_counter() - t:.1f}s  pts={len(all_pts)}", flush=True)
-
-    nan_mask = np.any(np.isnan(all_pts), axis=1)
-    if nan_mask.any():
-        logger.warning(
-            "load_explorer_data: dropping %d contact point(s) with NaN coordinates in %s",
-            nan_mask.sum(), series_csv_path.name,
-        )
-        # Recount per unique group after NaN removal.
-        unique_group_per_pt = np.repeat(np.arange(n_unique, dtype=np.int64), unique_pts_per_row)
-        keep = ~nan_mask
-        all_pts = all_pts[keep]
-        unique_pts_per_row = np.bincount(
-            unique_group_per_pt[keep], minlength=n_unique
-        ).astype(np.int64)
-        if len(all_pts) == 0:
+    for col in ("block_order_id", SOURCE_BLOCK_FILE_COL):
+        if df[col].isna().any():
             raise ValueError(
-                f"load_explorer_data: all contact points have NaN coordinates in {series_csv_path}"
+                f"load_explorer_data: {col} is NaN for {int(df[col].isna().sum())} "
+                f"row(s) in {series_csv_path}"
             )
+    require_block_row_column(df, f"load_explorer_data ({series_csv_path})")
 
     t = time.perf_counter()
-    print(f"{_ts()} | [RF Explorer] [{tag}]   loading forearm mesh...", flush=True)
     vertices = load_forearm_vertices(forearm_ply_path)
     if vertices is None:
         raise ValueError(
@@ -334,78 +308,70 @@ def load_explorer_data(
         )
     print(f"{_ts()} | [RF Explorer] [{tag}]   forearm mesh: {time.perf_counter() - t:.1f}s  verts={len(vertices)}", flush=True)
 
+    # --- Join every row to its block's interpolated depth field ---
+    t = time.perf_counter()
+    positions_parts: list[np.ndarray] = []   # df positions of rows with contact
+    counts_parts: list[np.ndarray] = []      # entries per such row
+    vertex_parts: list[np.ndarray] = []      # their vertex ids, row by row
+    depth_field_paths: list[str] = []
+    coordinate_spaces: list[str] = []
+    for source_block_file, block_df in df.groupby(SOURCE_BLOCK_FILE_COL, sort=True):
+        block_ids = block_df["block_order_id"].unique()
+        if len(block_ids) != 1:
+            raise ValueError(
+                f"load_explorer_data: {SOURCE_BLOCK_FILE_COL}={source_block_file!r} "
+                f"carries block_order_id values {sorted(block_ids)} in {series_csv_path}."
+            )
+        rows = block_df[BLOCK_ROW_COL].to_numpy(dtype=np.int64)
+        order = np.argsort(rows, kind="stable")
+        sorted_rows = rows[order]
+        if len(sorted_rows) > 1 and (np.diff(sorted_rows) == 0).any():
+            raise ValueError(
+                f"load_explorer_data: duplicated {BLOCK_ROW_COL} value(s) in block "
+                f"{source_block_file!r} of {series_csv_path}."
+            )
+        contacts = load_block_contacts(
+            depth_blocks_dir, str(source_block_file), str(block_ids[0]), sorted_rows,
+            len(vertices), with_geometry=False,
+        )
+        depth_field_paths.append(str(contacts.parquet_path))
+        coordinate_spaces.append(contacts.coordinate_space)
+        starts, ends = contacts.bounds(rows)          # in CSV order
+        counts = (ends - starts).astype(np.int64)
+        has = counts > 0
+        positions = block_df.index.to_numpy()[has]
+        positions_parts.append(positions)
+        counts_parts.append(counts[has])
+        vertex_parts.extend(
+            contacts.vertex_id[s:e].astype(np.int64) for s, e in zip(starts[has], ends[has])
+        )
+    print(f"{_ts()} | [RF Explorer] [{tag}]   depth-field join: {time.perf_counter() - t:.1f}s", flush=True)
+
+    positions = np.concatenate(positions_parts) if positions_parts else np.empty(0, np.int64)
+    if len(positions) == 0:
+        raise ValueError(
+            f"load_explorer_data: no row of {series_csv_path} has an entry in its "
+            f"interpolated contact depth field."
+        )
+    counts = np.concatenate(counts_parts)
+    # Back to CSV row order: frames are sorted by their position in the CSV.
+    frame_order = np.argsort(positions, kind="stable")
+    positions = positions[frame_order]
+    counts = counts[frame_order]
+    cp_vertex_idx = np.concatenate([vertex_parts[i] for i in frame_order])
+    cp_frame_idx = np.repeat(np.arange(len(positions), dtype=np.int64), counts)
+
+    frames = df.loc[positions]
+    pressure = frames["pressure"].to_numpy(dtype=np.float64)
+    velocity_signed = frames["hand_velocity_signed"].to_numpy(dtype=np.float64)
+    gesture_types = frames["gesture_type"].to_numpy(dtype=object)
+    spikes = frames[NERVE_SPIKE_COL].to_numpy(dtype=bool)
+    iff = frames[NERVE_FREQ_COL].to_numpy(dtype=np.float64)
+
     t = time.perf_counter()
     rotation = load_rf_camera_rotation(camera_settings_dir, session_id)
     rotated_vertices = (rotation @ vertices.T).T
-    rotated_contacts = (rotation @ all_pts.T).T
     print(f"{_ts()} | [RF Explorer] [{tag}]   rotation: {time.perf_counter() - t:.1f}s", flush=True)
-
-    t_kdtree = time.perf_counter()
-    tree = cKDTree(rotated_vertices)
-    distances, unique_vertex_idx = tree.query(rotated_contacts)
-    print(f"{_ts()} | [RF Explorer] [{tag}]   KDTree: {time.perf_counter() - t_kdtree:.1f}s  queries={len(rotated_contacts)}", flush=True)
-
-    # Filter contact points whose nearest vertex is > 15mm away.
-    bad_pts = distances > 15.0
-    if np.any(bad_pts):
-        logger.warning(
-            "load_explorer_data: dropping %d contact point(s) with nearest-vertex "
-            "distance > 15mm (max=%.2f mm) — likely mesh sparsity at contact boundary",
-            bad_pts.sum(), distances[bad_pts].max(),
-        )
-        good_pts = ~bad_pts
-        unique_vertex_idx = unique_vertex_idx[good_pts]
-        unique_group_per_pt = np.repeat(np.arange(n_unique, dtype=np.int64), unique_pts_per_row)
-        unique_pts_per_row = np.bincount(
-            unique_group_per_pt[good_pts], minlength=n_unique
-        ).astype(np.int64)
-
-    # Expand unique-level vertex indices to full 1kHz resolution.
-    # Each unique group's vertex block is tiled by its run_length.
-    full_pts_per_row = np.repeat(unique_pts_per_row, run_lengths)
-    surviving_row_mask = full_pts_per_row > 0
-
-    if not surviving_row_mask.any():
-        raise ValueError(
-            f"load_explorer_data: all frames were dropped after distance filtering "
-            f"for {series_csv_path}"
-        )
-
-    # Drop frames that lost all contact points.
-    if not surviving_row_mask.all():
-        n_dropped = int(n_valid - surviving_row_mask.sum())
-        logger.warning(
-            "load_explorer_data: dropping %d source frame(s) whose contact points "
-            "all exceeded the 15mm distance threshold",
-            n_dropped,
-        )
-        pressure = pressure[surviving_row_mask]
-        velocity_signed = velocity_signed[surviving_row_mask]
-        gesture_types = gesture_types[surviving_row_mask]
-        spikes = spikes[surviving_row_mask]
-        iff = iff[surviving_row_mask]
-        full_pts_per_row = full_pts_per_row[surviving_row_mask]
-
-    # Build cp_frame_idx: maps each contact point to its 1kHz frame index.
-    n_surviving = int(surviving_row_mask.sum())
-    cp_frame_idx = np.repeat(np.arange(n_surviving, dtype=np.int64), full_pts_per_row)
-
-    # Build cp_vertex_idx by tiling each unique group's vertex block.
-    offsets = np.zeros(n_unique + 1, dtype=np.int64)
-    np.cumsum(unique_pts_per_row, out=offsets[1:])
-    parts = []
-    for u in range(n_unique):
-        k = unique_pts_per_row[u]
-        if k == 0:
-            continue
-        block = unique_vertex_idx[offsets[u]:offsets[u] + k]
-        parts.append(np.tile(block, run_lengths[u]))
-    cp_vertex_idx = np.concatenate(parts).astype(np.int64)
-
-    session_data = ExplorerSessionData(
-        forearm_vertices=rotated_vertices,
-        tangent_rotation=rotation,
-    )
 
     result = ExplorerData(
         pressure=pressure,
@@ -415,7 +381,12 @@ def load_explorer_data(
         iff=iff,
         cp_frame_idx=cp_frame_idx,
         cp_vertex_idx=cp_vertex_idx,
-        session_data=session_data,
+        session_data=ExplorerSessionData(
+            forearm_vertices=rotated_vertices,
+            tangent_rotation=rotation,
+        ),
+        depth_field_paths=depth_field_paths,
+        coordinate_spaces=coordinate_spaces,
     )
 
     t = time.perf_counter()

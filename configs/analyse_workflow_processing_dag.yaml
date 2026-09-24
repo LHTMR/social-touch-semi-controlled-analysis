@@ -14,6 +14,22 @@ parameters:
   # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
   neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
 
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
 tasks:
   # ============================================================
   # Processing Tasks — produce files, run unattended
@@ -63,20 +79,7 @@ tasks:
       # value is recorded in single_touch_rf_summary.json, so changing it makes
       # the stage out-of-date and two runs distinguishable on disk.
       depth_weight_alpha: 1.0
-      # Where the interpolated contact depth fields live
-      # (<block>_contact_depth_field_interpolated_pca-xyz.parquet). Every contact
-      # point of a CSV row -- position, vertex_id, depth, is_measured -- is read off
-      # these, joined on (block_order_id, block_row); a row without entries has no
-      # contact, and nothing is forward-filled or snapped to the mesh.
-      # The session merged root is the directory of the aggregated session CSV the DAG
-      # already resolved, so it is not repeated here; this key says which stage
-      # subdirectory under it to read. The parquet basename is derived from the CSV's
-      # own source_block_file column -- nothing is appended to it here.
-      # blocks_contact_interpolated is the parent repo's terminal stage: the
-      # blocks_rf_centered files plus the interpolated contact depth field; any
-      # other stage has no such parquet and raises.
-      contact_depth_field:
-        blocks_stage_dir: blocks_contact_interpolated
+      # Contact vertices come from parameters.contact_depth_field.
     depends_on: [touch_prepare_sessions]
 
   # Stage 2a (Series Transforms): Per-session kinematics, pressure, and MoS computation.

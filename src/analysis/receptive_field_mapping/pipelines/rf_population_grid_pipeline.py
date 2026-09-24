@@ -303,7 +303,16 @@ def run_population_rf_grid(
 
         logger.info("Processing session: %s", session_id)
 
-        pop_data = load_population_data(series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir)
+        if "depth_blocks_dir" not in item:
+            raise ValueError(
+                f"run_population_rf_grid: item for session {session_id!r} has no "
+                f"'depth_blocks_dir' (the blocks directory holding its interpolated "
+                f"contact depth fields)."
+            )
+        pop_data = load_population_data(
+            series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir,
+            depth_blocks_dir=Path(item["depth_blocks_dir"]),
+        )
         n_vertices = len(pop_data.forearm_vertices)
         rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_vertices)
 

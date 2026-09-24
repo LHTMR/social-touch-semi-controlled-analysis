@@ -46,6 +46,9 @@ from analysis.receptive_field_mapping.data.touch_frame_weights import (
     touch_frame_weights,
     touch_label as _touch_label,
 )
+from analysis.receptive_field_mapping.data.interpolated_contacts import (
+    require_blocks_stage_dir,
+)
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     PLAYBACK_CACHE_SCHEMA_VERSION,
     PlaybackData,
@@ -279,30 +282,13 @@ _BLOCKS_STAGE_DIR_KEY = "blocks_stage_dir"
 
 
 def _require_depth_field_config(contact_depth_field: Optional[dict]) -> str:
-    """Validate the ``contact_depth_field`` option block and return its value.
+    """Validate the ``contact_depth_field`` config block and return its value.
 
     Raises ``ValueError`` when the block is absent or the key is missing. There is
     deliberately no default: guessing a blocks stage would silently decide which
     vertices every contact point is credited to.
     """
-    if not isinstance(contact_depth_field, dict):
-        raise ValueError(
-            "run_single_touch_rf_mapping: 'contact_depth_field' options block is "
-            f"required, got {contact_depth_field!r}. Add it under "
-            "tasks.spatial_map_single_touch.options in the processing DAG config with "
-            f"the key {_BLOCKS_STAGE_DIR_KEY!r}."
-        )
-    if _BLOCKS_STAGE_DIR_KEY not in contact_depth_field:
-        raise ValueError(
-            f"run_single_touch_rf_mapping: 'contact_depth_field' is missing key "
-            f"{_BLOCKS_STAGE_DIR_KEY!r}. Present keys: {sorted(contact_depth_field)}."
-        )
-    blocks_stage_dir = str(contact_depth_field[_BLOCKS_STAGE_DIR_KEY])
-    if not blocks_stage_dir:
-        raise ValueError(
-            f"run_single_touch_rf_mapping: {_BLOCKS_STAGE_DIR_KEY!r} is empty."
-        )
-    return blocks_stage_dir
+    return require_blocks_stage_dir(contact_depth_field, "run_single_touch_rf_mapping")
 
 
 def run_single_touch_rf_mapping(

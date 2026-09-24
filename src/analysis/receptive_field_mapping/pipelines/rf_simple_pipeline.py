@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.receptive_field_mapping.rendering.rf_cluster_visualizer import (
     RFRenderContext,
     render_forearm_heatmap,
@@ -58,8 +59,13 @@ def run_simple_rf_mapping(
     show_interactive: bool = False,
     projection_method: Optional[str] = None,
     save_diagnostics: bool = False,
+    *,
+    contact_depth_field: dict,
 ) -> List[Path]:
     """Extract raw spike-associated contact positions and render forearm heatmaps.
+
+    *contact_depth_field* names the blocks stage holding the interpolated contact
+    depth fields the contact vertices are read off.
 
     For each session in ``input_items``:
     1. Loads per-touch population data via ``load_population_data()`` from the
@@ -132,7 +138,12 @@ def run_simple_rf_mapping(
         print(f"[RF Simple] {session_id}: processing...")
 
         # --- Load population data ---
-        pop_data = load_population_data(series_csv_path, forearm_ply_path)
+        pop_data = load_population_data(
+            series_csv_path, forearm_ply_path,
+            depth_blocks_dir=depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field, "run_simple_rf_mapping"
+            ),
+        )
 
         # --- Extract spike contact vertices ---
         spike_vertex_indices = pop_data.cp_vertex_idx[pop_data.cp_spike]

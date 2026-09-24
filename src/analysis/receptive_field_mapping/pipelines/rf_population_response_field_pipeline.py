@@ -22,6 +22,7 @@ from typing import List, Tuple
 
 import numpy as np
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.pipeline.shared_constants import session_id_from_path
 from analysis.receptive_field_mapping.data.rf_boundary_io import (
     boundary_method_output_dir,
@@ -72,6 +73,7 @@ def run_population_response_field_extraction(
     *,
     boundary_method: str,
     method_params: dict,
+    contact_depth_field: dict,
     min_overlap_pct: float = 25.0,
     force_processing: bool = False,
     median_filter_size: int | None = None,
@@ -242,6 +244,10 @@ def run_population_response_field_extraction(
 
         inputs = load_boundary_inputs(
             session_id, session_output_dir, sentinel, input_paths,
+            depth_blocks_dir=depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field,
+                "run_population_response_field_extraction",
+            ),
         )
         # Consume the param-free per-gesture fields from the shared NPZ (byte-
         # identical to recomputing them from `inputs`). SLIM vertex colours + the

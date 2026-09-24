@@ -42,8 +42,10 @@ __all__ = [
     "SOURCE_BLOCK_FILE_COL",
     "BlockContacts",
     "block_order_id_of_file",
+    "depth_blocks_dir_for",
     "load_block_contacts",
     "require_block_row_column",
+    "require_blocks_stage_dir",
 ]
 
 #: The positional per-block row key of the prepared/series CSVs (the parquet's
@@ -53,6 +55,57 @@ BLOCK_ROW_COL = "block_row"
 SOURCE_BLOCK_FILE_COL = "source_block_file"
 
 _BLOCK_ID_IN_FILE = re.compile(r"_block-order-(\d+)_")
+
+
+#: Key of the ``contact_depth_field`` config block naming the blocks stage
+#: subdirectory (under the session merged root) that holds the interpolated
+#: contact depth fields.
+BLOCKS_STAGE_DIR_KEY = "blocks_stage_dir"
+
+
+def require_blocks_stage_dir(contact_depth_field, caller: str) -> str:
+    """Validate a ``contact_depth_field`` config block and return its stage dir.
+
+    The block is ``{"blocks_stage_dir": "blocks_contact_interpolated"}``, set once
+    per DAG config under ``parameters.contact_depth_field``. There is deliberately
+    no default: guessing a blocks stage would silently decide which vertices every
+    contact point is credited to. Raises ``ValueError`` naming *caller* when the
+    block is absent, lacks the key, or the value is empty.
+    """
+    if not isinstance(contact_depth_field, dict):
+        raise ValueError(
+            f"{caller}: the 'contact_depth_field' config block is required, got "
+            f"{contact_depth_field!r}. Set parameters.contact_depth_field."
+            f"{BLOCKS_STAGE_DIR_KEY} in the DAG config (the stage holding the "
+            f"interpolated contact depth fields, e.g. 'blocks_contact_interpolated')."
+        )
+    if BLOCKS_STAGE_DIR_KEY not in contact_depth_field:
+        raise ValueError(
+            f"{caller}: 'contact_depth_field' is missing key {BLOCKS_STAGE_DIR_KEY!r}. "
+            f"Present keys: {sorted(contact_depth_field)}."
+        )
+    blocks_stage_dir = str(contact_depth_field[BLOCKS_STAGE_DIR_KEY])
+    if not blocks_stage_dir:
+        raise ValueError(f"{caller}: {BLOCKS_STAGE_DIR_KEY!r} is empty.")
+    return blocks_stage_dir
+
+
+def depth_blocks_dir_for(session_merged_root: Path, contact_depth_field, caller: str) -> Path:
+    """``<session merged root>/<blocks_stage_dir>``, which must exist.
+
+    *session_merged_root* is the directory of the aggregated session CSV the DAG
+    resolved (``csv_path.parent``); the stage subdirectory under it comes from
+    config. Nothing is composed from repo knowledge of the layout.
+    """
+    blocks_stage_dir = require_blocks_stage_dir(contact_depth_field, caller)
+    depth_blocks_dir = Path(session_merged_root) / blocks_stage_dir
+    if not depth_blocks_dir.is_dir():
+        raise ValueError(
+            f"{caller}: contact-depth-field blocks directory not found: "
+            f"{depth_blocks_dir} (session merged root {session_merged_root}, "
+            f"{BLOCKS_STAGE_DIR_KEY}={blocks_stage_dir!r})."
+        )
+    return depth_blocks_dir
 
 
 def block_order_id_of_file(source_block_file: str) -> str:

@@ -1,12 +1,14 @@
 """Per-touch population data model and loader for the Touch Population Explorer GUI.
 
-Groups 1kHz frame-level contact points, IFF, and spike values by single touch,
-applies KDTree vertex snapping (with 15mm threshold), and stores the result in
-flat numpy arrays for vectorised heatmap aggregation.
+Groups 1kHz frame-level contact points, IFF, and spike values by single touch
+and stores them in flat numpy arrays for vectorised heatmap aggregation. The
+contact vertices of each CSV row are the interpolated contact depth field's
+entries on that row, joined on (``block_order_id``, ``block_row``) — see
+:mod:`.interpolated_contacts`. There is no nearest-vertex snapping and no
+forward-fill: a row without entries has no contact.
 """
 
 import logging
-import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,26 +17,33 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 import pandas as pd
-from scipy.spatial import cKDTree
 
+from .interpolated_contacts import (
+    BLOCK_ROW_COL,
+    SOURCE_BLOCK_FILE_COL,
+    load_block_contacts,
+    require_block_row_column,
+)
 from .rf_data_loader import load_forearm_vertices
-from analysis.pipeline.shared_constants import NERVE_SPIKE_COL, NERVE_FREQ_COL, CONTACT_POINTS_COL
+from analysis.pipeline.shared_constants import NERVE_SPIKE_COL, NERVE_FREQ_COL
 
 logger = logging.getLogger(__name__)
 
-_CACHE_SCHEMA_VERSION = 6
+# v7: contact vertices come off the interpolated contact depth field instead of
+# KDTree snapping of forward-filled contact_points (15 mm cut-off); a v6 cache is a
+# different answer on every gap row and at every touch boundary.
+_CACHE_SCHEMA_VERSION = 7
 
 _REQUIRED_COLUMNS = (
-    CONTACT_POINTS_COL,
     "block_order_id",
     "trial_id",
     "single_touch_id",
     NERVE_SPIKE_COL,
     NERVE_FREQ_COL,
     "gesture_type",
+    BLOCK_ROW_COL,
+    SOURCE_BLOCK_FILE_COL,
 )
-
-_bracket_re = re.compile(r'\[([^\[\]]+)\]')
 
 
 def _ts() -> str:
@@ -70,6 +79,11 @@ class PopulationData:
     cp_touch_idx: np.ndarray            # (C,) int64 — owning touch index (0..T-1)
     cp_iff: np.ndarray                  # (C,) float32 — IFF at that frame
     cp_spike: np.ndarray                # (C,) bool — spike at that frame
+
+    # Provenance, one entry per block: the interpolated depth field read and the
+    # coordinate space its metadata declares ('rf_centered' or 'pca_calibrated').
+    depth_field_paths: list             # list[str]
+    coordinate_spaces: list             # list[str], aligned with depth_field_paths
 
     def get_feature_array(self, name: str) -> np.ndarray:
         """Return the per-touch array for *name*.
@@ -130,6 +144,8 @@ def _save_population_cache(series_csv_path: Path, data: PopulationData) -> None:
             vertex_contact_count=np.bincount(
                 data.cp_vertex_idx, minlength=len(data.forearm_vertices),
             ).astype(np.float64),
+            depth_field_paths=np.array(data.depth_field_paths, dtype=str),
+            coordinate_spaces=np.array(data.coordinate_spaces, dtype=str),
         )
     except Exception as exc:
         logger.warning(
@@ -140,12 +156,14 @@ def _save_population_cache(series_csv_path: Path, data: PopulationData) -> None:
 def _load_population_cache(
     series_csv_path: Path,
     forearm_ply_path: Path,
+    depth_blocks_dir: Path,
 ) -> Optional[PopulationData]:
     """Load the .npz sidecar cache for *series_csv_path* when it is fresh.
 
     Returns a ``PopulationData`` on a valid cache hit, or ``None`` when:
     - the cache file does not exist,
-    - the cache is older than either source file (mtime check),
+    - the cache is older than either source file or any depth-field parquet it
+      was built from (mtime check), or was built from another blocks directory,
     - the schema version does not match.
 
     Raises ``ValueError`` on shape mismatches (corrupt cache).
@@ -182,14 +200,27 @@ def _load_population_cache(
         "spike_elicited",
         "feature_names", "feature_matrix",
         "cp_vertex_idx", "cp_touch_idx", "cp_iff", "cp_spike",
+        "depth_field_paths", "coordinate_spaces",
     )
     missing = [k for k in required_keys if k not in npz]
     if missing:
-        logger.debug(
-            "_load_population_cache: old-format cache (missing %s) for %s — recomputing",
-            missing, series_csv_path.name,
+        raise ValueError(
+            f"_load_population_cache: cache declares schema version "
+            f"{_CACHE_SCHEMA_VERSION} but lacks {missing}: {cache_path}"
         )
-        return None
+
+    depth_field_paths = [str(p) for p in npz["depth_field_paths"]]
+    coordinate_spaces = [str(s) for s in npz["coordinate_spaces"]]
+    if len(depth_field_paths) != len(coordinate_spaces):
+        raise ValueError(
+            f"_load_population_cache: depth-field provenance arrays disagree in "
+            f"length: {cache_path}"
+        )
+    for parquet in map(Path, depth_field_paths):
+        if parquet.parent != Path(depth_blocks_dir):
+            return None
+        if not parquet.exists() or parquet.stat().st_mtime > cache_mtime:
+            return None
 
     forearm_vertices = npz["forearm_vertices"]
     touch_triple_keys = npz["touch_triple_keys"]
@@ -260,7 +291,20 @@ def _load_population_cache(
         cp_touch_idx=cp_touch_idx.astype(np.int64, copy=False),
         cp_iff=cp_iff.astype(np.float32, copy=False),
         cp_spike=cp_spike.astype(bool, copy=False),
+        depth_field_paths=depth_field_paths,
+        coordinate_spaces=coordinate_spaces,
     )
+
+
+def _ranges_to_index(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
+    """Concatenate ``arange(s, e)`` for every ``(s, e)`` pair, vectorised."""
+    counts = (ends - starts).astype(np.int64)
+    total = int(counts.sum())
+    if total == 0:
+        return np.empty(0, dtype=np.int64)
+    offsets = np.zeros(len(counts), dtype=np.int64)
+    np.cumsum(counts[:-1], out=offsets[1:])
+    return np.repeat(starts.astype(np.int64) - offsets, counts) + np.arange(total, dtype=np.int64)
 
 
 def load_viewer_session_data(
@@ -433,13 +477,20 @@ def load_population_data(
     series_csv_path: Path,
     forearm_ply_path: Path,
     touch_features_dir: Optional[Path] = None,
+    *,
+    depth_blocks_dir: Path,
 ) -> PopulationData:
     """Load per-touch population data from *series_csv_path* + *forearm_ply_path*.
 
-    Applies 30Hz-to-1kHz deduplication when parsing contact_points, then
-    tangent-plane rotation and KDTree vertex snapping (15mm threshold) on
-    the unique contact positions.  Per-touch scalars (spike_elicited) are
-    derived from frame data within each touch group.
+    Every CSV row of a touch contributes one contact point per entry of the
+    block's interpolated contact depth field on that row (joined on
+    ``block_order_id``, ``block_row``), each carrying that row's IFF and spike.
+    ``vertex_id`` is the upstream answer — no nearest-vertex snapping, no 15 mm
+    cut-off, no forward-fill; a row without entries contributes nothing.
+    Per-touch scalars (``spike_elicited``) are derived from the rows of each touch.
+
+    *depth_blocks_dir* is the configured blocks stage directory
+    (``blocks_contact_interpolated``) under the session merged root.
 
     When *touch_features_dir* is provided, scans recursively for matching
     Stage 3 CSVs and merges numeric feature columns into ``feature_matrix``.
@@ -448,11 +499,13 @@ def load_population_data(
     Subsequent calls with an up-to-date cache skip all computation.
 
     Raises ``ValueError`` on missing required columns, empty data after
-    filtering, or forearm loading failure.
+    filtering, forearm loading failure or any depth-field contract violation;
+    ``FileNotFoundError`` when a block's interpolated depth field is absent.
     """
     t_session = time.perf_counter()
+    depth_blocks_dir = Path(depth_blocks_dir)
 
-    cached = _load_population_cache(series_csv_path, forearm_ply_path)
+    cached = _load_population_cache(series_csv_path, forearm_ply_path, depth_blocks_dir)
     if cached is not None:
         needs_features = (
             touch_features_dir is not None
@@ -498,7 +551,8 @@ def load_population_data(
 
     # --- Read CSV ---
     t = time.perf_counter()
-    df = pd.read_csv(series_csv_path)
+    # block_order_id is a zero-padded label ('04') and half of the join key.
+    df = pd.read_csv(series_csv_path, dtype={"block_order_id": str})
     print(
         f"{_ts()} | [Population] [{tag}]   CSV read: {time.perf_counter() - t:.1f}s  "
         f"rows={len(df)}",
@@ -519,13 +573,13 @@ def load_population_data(
             f"load_population_data: no rows with trial_id > 0 and single_touch_id > 0 "
             f"in {series_csv_path}"
         )
-
-    nan_block_mask = df["block_order_id"].isna()
-    if nan_block_mask.any():
-        raise ValueError(
-            f"load_population_data: block_order_id is NaN for {nan_block_mask.sum()} rows "
-            f"with trial_id > 0 and single_touch_id > 0 in {series_csv_path}"
-        )
+    for col in ("block_order_id", SOURCE_BLOCK_FILE_COL):
+        if df[col].isna().any():
+            raise ValueError(
+                f"load_population_data: {col} is NaN for {int(df[col].isna().sum())} "
+                f"touch row(s) in {series_csv_path}"
+            )
+    require_block_row_column(df, f"load_population_data ({series_csv_path})")
 
     print(
         f"{_ts()} | [Population] [{tag}]   after filter: {len(df)} rows", flush=True
@@ -533,7 +587,6 @@ def load_population_data(
 
     # --- Load forearm mesh ---
     t = time.perf_counter()
-    print(f"{_ts()} | [Population] [{tag}]   loading forearm mesh...", flush=True)
     vertices = load_forearm_vertices(forearm_ply_path)
     if vertices is None:
         raise ValueError(
@@ -545,262 +598,84 @@ def load_population_data(
         flush=True,
     )
 
-    # --- Group by (block_order_id, trial_id, single_touch_id) ---
+    # --- Join every touch row to its block's interpolated depth field ---
     t = time.perf_counter()
     group_keys = ["block_order_id", "trial_id", "single_touch_id"]
+    touch_records: list[dict] = []
+    depth_field_paths: list[str] = []
+    coordinate_spaces: list[str] = []
+    for source_block_file, block_df in df.groupby(SOURCE_BLOCK_FILE_COL, sort=True):
+        block_ids = block_df["block_order_id"].unique()
+        if len(block_ids) != 1:
+            raise ValueError(
+                f"load_population_data: {SOURCE_BLOCK_FILE_COL}={source_block_file!r} "
+                f"carries block_order_id values {sorted(block_ids)} in {series_csv_path}."
+            )
+        rows = block_df[BLOCK_ROW_COL].to_numpy(dtype=np.int64)
+        unique_rows = np.unique(rows)
+        if len(unique_rows) != len(rows):
+            raise ValueError(
+                f"load_population_data: duplicated {BLOCK_ROW_COL} value(s) in block "
+                f"{source_block_file!r} of {series_csv_path}."
+            )
+        contacts = load_block_contacts(
+            depth_blocks_dir, str(source_block_file), str(block_ids[0]), unique_rows,
+            len(vertices), with_geometry=False,
+        )
+        depth_field_paths.append(str(contacts.parquet_path))
+        coordinate_spaces.append(contacts.coordinate_space)
 
-    # Collect per-touch scalars and raw contact point strings.
-    touch_records = []
-    for (block_order_id, trial_id, single_touch_id), grp in df.groupby(group_keys, sort=True):
-        cp_strings = grp[CONTACT_POINTS_COL].fillna("[]").values
-        spikes_arr = grp[NERVE_SPIKE_COL].to_numpy(dtype=bool)
-        iff_arr = grp[NERVE_FREQ_COL].to_numpy(dtype=np.float64)
-        gesture_type = str(grp["gesture_type"].iloc[0])
-
-        touch_records.append({
-            "block_order_id": int(block_order_id),
-            "trial_id": int(trial_id),
-            "single_touch_id": int(single_touch_id),
-            "gesture_type": gesture_type,
-            "spike_elicited": bool(spikes_arr.any()),
-            "cp_strings": cp_strings,
-            "spikes_arr": spikes_arr,
-            "iff_arr": iff_arr,
-        })
-
+        for (block_order_id, trial_id, single_touch_id), grp in block_df.groupby(
+            group_keys, sort=True
+        ):
+            touch_rows = grp[BLOCK_ROW_COL].to_numpy(dtype=np.int64)
+            if len(touch_rows) > 1 and (np.diff(touch_rows) <= 0).any():
+                raise ValueError(
+                    f"load_population_data: touch (block={block_order_id}, "
+                    f"trial={trial_id}, touch={single_touch_id}) has {BLOCK_ROW_COL} "
+                    f"values that are not strictly increasing in {series_csv_path}."
+                )
+            spikes_arr = grp[NERVE_SPIKE_COL].to_numpy(dtype=bool)
+            iff_arr = grp[NERVE_FREQ_COL].to_numpy(dtype=np.float64)
+            starts, ends = contacts.bounds(touch_rows)
+            counts = ends - starts
+            touch_records.append({
+                "block_order_id": int(block_order_id),
+                "trial_id": int(trial_id),
+                "single_touch_id": int(single_touch_id),
+                "gesture_type": str(grp["gesture_type"].iloc[0]),
+                "spike_elicited": bool(spikes_arr.any()),
+                "cp_vertex_idx": contacts.vertex_id[_ranges_to_index(starts, ends)].astype(np.int64),
+                "cp_iff": np.repeat(iff_arr, counts).astype(np.float32),
+                "cp_spike": np.repeat(spikes_arr, counts),
+            })
+    touch_records.sort(key=lambda r: (r["block_order_id"], r["trial_id"], r["single_touch_id"]))
     print(
-        f"{_ts()} | [Population] [{tag}]   grouping: {time.perf_counter() - t:.1f}s  "
-        f"touches={len(touch_records)}",
+        f"{_ts()} | [Population] [{tag}]   depth-field join: "
+        f"{time.perf_counter() - t:.1f}s  touches={len(touch_records)}",
         flush=True,
     )
-
-    if not touch_records:
-        raise ValueError(
-            f"load_population_data: no touch groups found after filtering "
-            f"for {series_csv_path}"
-        )
 
     T = len(touch_records)
-
-    # --- Parse contact points with 30Hz deduplication (unique-frame-only parsing) ---
-    # For each touch, deduplicate consecutive identical cp_strings (30Hz run-length
-    # encoded within 1kHz rows), parse unique frames only, then record per-contact-point
-    # IFF/spike by expanding back to all 1kHz rows.
-    t = time.perf_counter()
-
-    all_cp_vertex_idx_parts: list[np.ndarray] = []
-    all_cp_touch_idx_parts: list[np.ndarray] = []
-    all_cp_iff_parts: list[np.ndarray] = []
-    all_cp_spike_parts: list[np.ndarray] = []
-
-    # We collect all unique 3D contact points across all touches for a single
-    # global KDTree query + tangent plane rotation (requires the centroid to be
-    # known first).  We record offsets so we can scatter vertex indices back.
-    global_unique_pts_parts: list[np.ndarray] = []    # (Ku, 3) per unique frame
-    global_frame_touch_idx: list[int] = []             # touch index per unique frame
-    global_frame_local_idx: list[int] = []             # frame index within touch
-    global_pts_per_unique_frame: list[int] = []        # n_pts for each unique frame
-
-    # Per-touch metadata needed later for contact-point expansion.
-    per_touch_n_unique: list[int] = []
-    per_touch_run_lengths: list[np.ndarray] = []
-    per_touch_unique_frame_start: list[int] = []       # index into global_unique_* lists
-    per_touch_unique_pts_per_frame: list[np.ndarray] = []
-
-    global_unique_frame_count = 0
-
-    for ti, rec in enumerate(touch_records):
-        cp_strings = rec["cp_strings"]
-        n_rows = len(cp_strings)
-
-        # Deduplicate consecutive identical strings.
-        change_mask = np.empty(n_rows, dtype=bool)
-        change_mask[0] = True
-        change_mask[1:] = cp_strings[1:] != cp_strings[:-1]
-        unique_indices = np.where(change_mask)[0]
-        n_unique = len(unique_indices)
-
-        run_lengths = np.empty(n_unique, dtype=np.int64)
-        run_lengths[:-1] = np.diff(unique_indices)
-        run_lengths[-1] = n_rows - unique_indices[-1]
-
-        unique_cp_raw = cp_strings[unique_indices]
-
-        per_touch_n_unique.append(n_unique)
-        per_touch_run_lengths.append(run_lengths)
-        per_touch_unique_frame_start.append(global_unique_frame_count)
-
-        unique_pts_per_frame = np.zeros(n_unique, dtype=np.int64)
-        for ui, s in enumerate(unique_cp_raw):
-            pts_list: list[list[float]] = []
-            for m in _bracket_re.findall(str(s)):
-                parts = m.split()
-                if len(parts) == 3:
-                    try:
-                        pts_list.append([float(parts[0]), float(parts[1]), float(parts[2])])
-                    except ValueError:
-                        pass
-            if pts_list:
-                pts_arr = np.array(pts_list, dtype=np.float64)
-                global_unique_pts_parts.append(pts_arr)
-                n_pts = len(pts_arr)
-            else:
-                n_pts = 0
-            unique_pts_per_frame[ui] = n_pts
-            global_frame_touch_idx.append(ti)
-            global_frame_local_idx.append(ui)
-            global_pts_per_unique_frame.append(n_pts)
-            global_unique_frame_count += 1
-
-        per_touch_unique_pts_per_frame.append(unique_pts_per_frame)
-
-    print(
-        f"{_ts()} | [Population] [{tag}]   contact parse: {time.perf_counter() - t:.1f}s  "
-        f"unique_frames={global_unique_frame_count}",
-        flush=True,
-    )
-
-    if not global_unique_pts_parts:
-        raise ValueError(
-            f"load_population_data: no contact point coordinates parsed from {series_csv_path}"
-        )
-
-    all_pts = np.concatenate(global_unique_pts_parts, axis=0)
-
-    nan_mask = np.any(np.isnan(all_pts), axis=1)
-    if nan_mask.any():
-        logger.warning(
-            "load_population_data: dropping %d contact point(s) with NaN coordinates",
-            nan_mask.sum(),
-        )
-        all_pts = all_pts[~nan_mask]
-        if len(all_pts) == 0:
-            raise ValueError(
-                f"load_population_data: all contact points have NaN coordinates in "
-                f"{series_csv_path}"
-            )
-
-    # --- KDTree vertex snapping with 15mm threshold ---
-    t_kd = time.perf_counter()
-    tree = cKDTree(vertices)
-    distances, vertex_indices = tree.query(all_pts)
-    print(
-        f"{_ts()} | [Population] [{tag}]   KDTree: {time.perf_counter() - t_kd:.1f}s  "
-        f"queries={len(all_pts)}",
-        flush=True,
-    )
-
-    bad_pts = distances > 15.0
-    if bad_pts.any():
-        logger.warning(
-            "load_population_data: dropping %d contact point(s) with nearest-vertex "
-            "distance > 15mm (max=%.2f mm)",
-            bad_pts.sum(), distances[bad_pts].max(),
-        )
-
-    # Build a per-unique-frame array mapping unique-frame index to its vertex block.
-    # global_unique_pts_parts may exclude frames that had zero pts; we need to
-    # reconstruct per-unique-frame vertex arrays from the flat vertex_indices,
-    # accounting for NaN-dropped and distance-filtered points.
-    # Strategy: walk the flat arrays using per-frame sizes (before filtering),
-    # mark filtered points as invalid, then rebuild per-frame vertex lists.
-
-    # Sizes of each unique frame (including ones with 0 pts).
-    pts_per_uf = np.array(global_pts_per_unique_frame, dtype=np.int64)  # length = n_unique_frames
-
-    # Cumulative sizes only for frames with pts > 0.
-    sizes_with_pts = pts_per_uf[pts_per_uf > 0]
-    offsets_in_flat = np.zeros(len(sizes_with_pts) + 1, dtype=np.int64)
-    np.cumsum(sizes_with_pts, out=offsets_in_flat[1:])
-
-    # For each unique frame (including zero-pt frames), record their vertex blocks.
-    uf_vertex_blocks: list[Optional[np.ndarray]] = [None] * global_unique_frame_count
-    flat_idx = 0
-    for ufi in range(global_unique_frame_count):
-        n_pts = int(pts_per_uf[ufi])
-        if n_pts == 0:
-            uf_vertex_blocks[ufi] = np.empty(0, dtype=np.int64)
-            continue
-        start = int(offsets_in_flat[flat_idx])
-        end = int(offsets_in_flat[flat_idx + 1])
-        vtx_block = vertex_indices[start:end].astype(np.int64)
-        good_mask = ~bad_pts[start:end]
-        uf_vertex_blocks[ufi] = vtx_block[good_mask]
-        flat_idx += 1
-
-    # --- Build flat cp_* arrays per touch ---
-    t = time.perf_counter()
-
     gesture_types_arr = np.empty(T, dtype=object)
     spike_elicited_arr = np.empty(T, dtype=bool)
-
     for ti, rec in enumerate(touch_records):
         gesture_types_arr[ti] = rec["gesture_type"]
         spike_elicited_arr[ti] = rec["spike_elicited"]
 
-    for ti, rec in enumerate(touch_records):
-        n_unique = per_touch_n_unique[ti]
-        run_lengths = per_touch_run_lengths[ti]
-        unique_pts_per_frame = per_touch_unique_pts_per_frame[ti]
-        uf_start = per_touch_unique_frame_start[ti]
-        spikes_arr = rec["spikes_arr"]
-        iff_arr = rec["iff_arr"]
-
-        # Map each 1kHz row to a unique-frame index.
-        # row_unique_frame[row] = unique frame index (local within touch)
-        row_unique_frame = np.repeat(np.arange(n_unique, dtype=np.int64), run_lengths)
-
-        # For each unique frame in this touch, expand its vertex block by run_length
-        # and record IFF/spike at each cp from the corresponding 1kHz rows.
-        touch_vtx_parts: list[np.ndarray] = []
-        touch_iff_parts: list[np.ndarray] = []
-        touch_spike_parts: list[np.ndarray] = []
-
-        row_offset = 0
-        for ui in range(n_unique):
-            rl = int(run_lengths[ui])
-            ufi = uf_start + ui
-            vtx_block = uf_vertex_blocks[ufi]
-            n_vtx = len(vtx_block)
-
-            if n_vtx == 0:
-                row_offset += rl
-                continue
-
-            # For each of the rl 1kHz rows in this run, emit n_vtx contact points.
-            for row_in_run in range(rl):
-                row_idx = row_offset + row_in_run
-                spike_val = bool(spikes_arr[row_idx])
-                iff_val = float(iff_arr[row_idx])
-                touch_vtx_parts.append(vtx_block)
-                touch_iff_parts.append(np.full(n_vtx, iff_val, dtype=np.float32))
-                touch_spike_parts.append(np.full(n_vtx, spike_val, dtype=bool))
-
-            row_offset += rl
-
-        if touch_vtx_parts:
-            all_cp_vertex_idx_parts.append(np.concatenate(touch_vtx_parts))
-            all_cp_iff_parts.append(np.concatenate(touch_iff_parts))
-            all_cp_spike_parts.append(np.concatenate(touch_spike_parts))
-            all_cp_touch_idx_parts.append(
-                np.full(len(all_cp_vertex_idx_parts[-1]), ti, dtype=np.int64)
-            )
-
-    print(
-        f"{_ts()} | [Population] [{tag}]   cp arrays: {time.perf_counter() - t:.1f}s",
-        flush=True,
-    )
-
-    if all_cp_vertex_idx_parts:
-        cp_vertex_idx = np.concatenate(all_cp_vertex_idx_parts).astype(np.int64)
-        cp_touch_idx = np.concatenate(all_cp_touch_idx_parts).astype(np.int64)
-        cp_iff = np.concatenate(all_cp_iff_parts).astype(np.float32, copy=False)
-        cp_spike = np.concatenate(all_cp_spike_parts).astype(bool)
-    else:
+    cp_vertex_idx = np.concatenate([r["cp_vertex_idx"] for r in touch_records])
+    if len(cp_vertex_idx) == 0:
         raise ValueError(
-            f"load_population_data: all contact points were dropped after distance "
-            f"filtering for {series_csv_path}"
+            f"load_population_data: no touch row of {series_csv_path} has an entry in "
+            f"its interpolated contact depth field; a session without a single contact "
+            f"is not a population to map."
         )
+    cp_touch_idx = np.concatenate([
+        np.full(len(r["cp_vertex_idx"]), ti, dtype=np.int64)
+        for ti, r in enumerate(touch_records)
+    ])
+    cp_iff = np.concatenate([r["cp_iff"] for r in touch_records]).astype(np.float32, copy=False)
+    cp_spike = np.concatenate([r["cp_spike"] for r in touch_records]).astype(bool)
 
     # --- Stage 3 feature merge (optional) ---
     touch_keys = np.array(
@@ -841,6 +716,8 @@ def load_population_data(
         cp_touch_idx=cp_touch_idx,
         cp_iff=cp_iff,
         cp_spike=cp_spike,
+        depth_field_paths=depth_field_paths,
+        coordinate_spaces=coordinate_spaces,
     )
 
     t = time.perf_counter()
@@ -950,13 +827,19 @@ def load_population_rf_data(
     neuron_mode: str = str(npz["neuron_mode"])
 
     # Normalize touch_id_map keys: numpy pickle preserves numpy scalar types
-    # (numpy.str_, numpy.int64, etc.) rather than plain Python types.  Mirror
-    # the normalization in single_touch_rf_explorer.py: block_order_id → str,
-    # trial_id and single_touch_id → int.
+    # (numpy.str_, numpy.int64, etc.) rather than plain Python types. All three
+    # become int here: block_order_id is compared as a number because the npz
+    # keys carry the CSV's zero-padded label ('04') and the population keys an
+    # int64 (4).
     touch_id_map: dict = {
-        (str(k[0]), int(k[1]), int(k[2])): int(v)
+        (int(k[0]), int(k[1]), int(k[2])): int(v)
         for k, v in touch_id_map_raw.items()
     }
+    if len(touch_id_map) != len(touch_id_map_raw):
+        raise ValueError(
+            f"load_population_rf_data: touch_id_map of {npz_path} holds block ids "
+            f"that collide once read as numbers (e.g. '4' and '04')."
+        )
 
     T = len(touch_triple_keys)
     rf_vertex_indices: list = []
@@ -964,7 +847,7 @@ def load_population_rf_data(
 
     for ti in range(T):
         row = touch_triple_keys[ti]
-        key = (str(int(row[0])), int(row[1]), int(row[2]))
+        key = (int(row[0]), int(row[1]), int(row[2]))
         if key not in touch_id_map:
             raise ValueError(
                 f"load_population_rf_data: touch key {key} (touch index {ti}) "

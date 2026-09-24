@@ -31,6 +31,7 @@ import pandas as pd
 from scipy.interpolate import griddata
 from scipy.spatial import KDTree
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.pipeline.output_dirs import (
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
@@ -576,7 +577,9 @@ def _load_session_heavy_data(meta: dict, npz_filename: str) -> dict:
     npz_path = meta["npz_path"]
     slim_cache_path = meta["slim_cache_path"]
 
-    pop_data = load_population_data(series_csv_path, forearm_ply_path)
+    pop_data = load_population_data(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=meta["depth_blocks_dir"]
+    )
     n_verts = len(pop_data.forearm_vertices)
     rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_verts)
 
@@ -818,6 +821,11 @@ def run_spatial_tuning(
             "feature_df":       feature_df,
             "series_csv_path":  series_csv_path,
             "forearm_ply_path": forearm_ply_path,
+            # Interpolated contact depth fields; options["contact_depth_field"] is
+            # required (no default: it decides every contact vertex).
+            "depth_blocks_dir": depth_blocks_dir_for(
+                csv_path.parent, options.get("contact_depth_field"), "run_spatial_tuning"
+            ),
             "npz_path":         npz_path,
             "slim_cache_path":  slim_cache_path,
         })
