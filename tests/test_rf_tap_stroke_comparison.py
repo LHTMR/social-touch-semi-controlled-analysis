@@ -539,23 +539,9 @@ class TestDeltaSignConvention:
         assert row['delta_iff_at_centroid'] == pytest.approx(25.0 - 20.0)
 
 
-_NAN_BRANCH_UNREACHABLE = pytest.mark.xfail(
-    strict=True,
-    raises=FileNotFoundError,
-    reason=(
-        "Under the per-method layout a gesture with no boundary is absent from the "
-        "method records, so BoundaryNpzView exposes neither its contour nor its "
-        "centroid; the pipeline's missing-centroid guard skips the whole session "
-        "before the 'no boundary -> NaN metrics' branch can run (no summary CSV). "
-        "Production decision pending: drop the dead NaN branch or relax the guard."
-    ),
-)
-
-
 class TestEdgeCases:
     """Task 6.4: test sessions with missing tap or stroke boundary."""
 
-    @_NAN_BRANCH_UNREACHABLE
     def test_missing_tap_contour_produces_nan_metrics(
         self, tmp_path: Path, caplog,
     ) -> None:
@@ -576,7 +562,6 @@ class TestEdgeCases:
         assert any("no boundary" in r.message.lower() or "missing" in r.message.lower()
                     for r in caplog.records)
 
-    @_NAN_BRANCH_UNREACHABLE
     def test_missing_stroke_contour_produces_nan_metrics(
         self, tmp_path: Path, caplog,
     ) -> None:
@@ -594,23 +579,23 @@ class TestEdgeCases:
         assert pd.isna(df['area_mm2_stroke'].iloc[0])
         assert pd.isna(df['contour_overlap_iou'].iloc[0])
 
-    def test_missing_centroid_skips_session(
-        self, tmp_path: Path, caplog,
-    ) -> None:
-        """When a required gesture has no boundary record (hence no centroid),
-        the session is skipped entirely."""
-        csv_path, db_path, _ = _make_session_config(
-            tmp_path, session_id="ST14-01",
-            exclude_contour_gtype="tap",
-        )
-        output_dir = tmp_path / "output"
-        with caplog.at_level(logging.WARNING):
-            _run_pipeline([(csv_path, db_path)], output_dir)
+    def test_contour_without_centroid_raises(self, tmp_path: Path) -> None:
+        """A gesture whose boundary contour is present but whose centroid is
+        missing is corrupt input (not an absent gesture) and must raise."""
+        from analysis.receptive_field_mapping.data import rf_boundary_io
 
-        # Session was skipped — pipeline returns early; no CSV written
-        csv_path_out = _method_out(output_dir) / 'rf_tap_stroke_comparison_summary.csv'
-        assert not csv_path_out.exists()
-        assert any("missing" in r.message.lower() for r in caplog.records)
+        csv_path, db_path, _ = _make_session_config(tmp_path, session_id="ST14-01")
+        real_view = rf_boundary_io.load_boundary_npz_view
+
+        def _view_without_tap_centroid(*args, **kwargs):
+            view = real_view(*args, **kwargs)
+            del view._bkeys['boundary_centroid_uv_tap']
+            return view
+
+        with patch(f"{_PIPELINE_MOD}.load_boundary_npz_view",
+                   side_effect=_view_without_tap_centroid):
+            with pytest.raises(KeyError, match="inconsistent boundary data"):
+                _run_pipeline([(csv_path, db_path)], tmp_path / "output")
 
     def test_empty_session_configs_raises(self, tmp_path: Path) -> None:
         """Passing empty session_configs should raise ValueError."""

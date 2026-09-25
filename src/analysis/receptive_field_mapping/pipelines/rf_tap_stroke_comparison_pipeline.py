@@ -170,18 +170,35 @@ def _run_for_method(
         )
         uv_to_mm = compute_uv_to_mm_scale(forearm_uv, forearm_V, forearm_faces)
 
-        missing = [g for g in _REQUIRED_GTYPES if f'boundary_centroid_uv_{g}' not in npz]
-        if missing:
-            for mg in missing:
-                logger.warning(
-                    "[RF Tap-Stroke Comparison] %s: missing centroid for '%s' — skipping session.",
-                    session_id, mg,
+        nan = float('nan')
+        # A gesture with no boundary is a legitimate data state ("this session has
+        # no tap boundary"): its contour AND centroid are both absent from the
+        # method records. The session is kept and every metric depending on that
+        # gesture becomes NaN, so the absence is visible in the summary CSV.
+        # Contour present without centroid (or vice versa) is corrupt input → raise.
+        _centroids: dict[str, np.ndarray] = {}
+        for _g in _REQUIRED_GTYPES:
+            _has_contour = f'boundary_contour_uv_{_g}' in npz
+            _has_centroid = f'boundary_centroid_uv_{_g}' in npz
+            if _has_contour != _has_centroid:
+                raise KeyError(
+                    f"[RF Tap-Stroke Comparison] {session_id} [{method_name}]: gesture "
+                    f"'{_g}' has boundary_contour_uv={_has_contour} but "
+                    f"boundary_centroid_uv={_has_centroid} — inconsistent boundary data."
                 )
-            continue
+            if _has_centroid:
+                _centroids[_g] = npz[f'boundary_centroid_uv_{_g}'].astype(np.float64)
+            else:
+                logger.warning(
+                    "[RF Tap-Stroke Comparison] %s [%s]: no '%s' boundary — session kept, "
+                    "'%s' centroid and dependent metrics will be NaN.",
+                    session_id, method_name, _g, _g,
+                )
+                _centroids[_g] = np.full(2, nan, dtype=np.float64)
 
-        centroid_all = npz['boundary_centroid_uv_all'].astype(np.float64)
-        centroid_tap = npz['boundary_centroid_uv_tap'].astype(np.float64)
-        centroid_stroke = npz['boundary_centroid_uv_stroke'].astype(np.float64)
+        centroid_all = _centroids['all']
+        centroid_tap = _centroids['tap']
+        centroid_stroke = _centroids['stroke']
 
         offset_tap = (centroid_tap - centroid_all) * uv_to_mm
         offset_stroke = (centroid_stroke - centroid_all) * uv_to_mm
@@ -218,7 +235,6 @@ def _run_for_method(
             centroid_hotspot_distance_mm_all = None
 
         # Extract boundary scalar metrics for both tap and stroke
-        nan = float('nan')
         _dir_metrics: dict[str, dict] = {}
         for _gtype in _COMPARED_GTYPES:
             _contour_key = f'boundary_contour_uv_{_gtype}'
@@ -275,8 +291,8 @@ def _run_for_method(
                 }
             else:
                 logger.warning(
-                    "[RF Tap-Stroke Comparison] %s: no boundary for '%s' — metrics will be NaN.",
-                    session_id, _gtype,
+                    "[RF Tap-Stroke Comparison] %s [%s]: no boundary for '%s' — metrics will be NaN.",
+                    session_id, method_name, _gtype,
                 )
                 _dir_metrics[_gtype] = {
                     'area_mm2': nan,
@@ -660,8 +676,6 @@ def _run_for_method(
     longest_title = max(all_titles, key=len) if all_titles else ""
     standalone_figwidth = compute_standalone_figwidth(longest_title)
 
-    aggregate_mm_limits = _compute_aggregate_mm_limits(valid_data)
-
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Write summary CSV
@@ -771,24 +785,34 @@ def _run_for_method(
         radius_uv = radius_mm / scale
         margin = radius_uv * circular_crop_margin
 
-        _all_gu, _all_gv, _all_gz, session_centroid, _, _, session_peak, _all_contour = d['gestures_with_centroid']['all']
-        session_contour_center = compute_highest_contour_center(_all_gu, _all_gv, _all_gz, n_levels=6)
+        # Circular crops are centred on the session-fixed 'all' boundary; without
+        # it there is no crop centre, so only the crops are skipped (logged).
+        has_all_boundary = 'all' in d['gestures_with_centroid']
+        if has_all_boundary:
+            _all_gu, _all_gv, _all_gz, session_centroid, _, _, session_peak, _all_contour = d['gestures_with_centroid']['all']
+            session_contour_center = compute_highest_contour_center(_all_gu, _all_gv, _all_gz, n_levels=6)
 
-        session_crop_centers: list[np.ndarray] = [session_centroid]
-        if session_peak is not None:
-            session_crop_centers.append(session_peak)
-        if session_contour_center is not None:
-            session_crop_centers.append(session_contour_center)
+            session_crop_centers: list[np.ndarray] = [session_centroid]
+            if session_peak is not None:
+                session_crop_centers.append(session_peak)
+            if session_contour_center is not None:
+                session_crop_centers.append(session_contour_center)
 
-        centers_arr = np.array(session_crop_centers)
-        shared_crop_xlim = (
-            float(centers_arr[:, 0].min()) - radius_uv - margin,
-            float(centers_arr[:, 0].max()) + radius_uv + margin,
-        )
-        shared_crop_ylim = (
-            float(centers_arr[:, 1].min()) - radius_uv - margin,
-            float(centers_arr[:, 1].max()) + radius_uv + margin,
-        )
+            centers_arr = np.array(session_crop_centers)
+            shared_crop_xlim = (
+                float(centers_arr[:, 0].min()) - radius_uv - margin,
+                float(centers_arr[:, 0].max()) + radius_uv + margin,
+            )
+            shared_crop_ylim = (
+                float(centers_arr[:, 1].min()) - radius_uv - margin,
+                float(centers_arr[:, 1].max()) + radius_uv + margin,
+            )
+        else:
+            logger.warning(
+                "[RF Tap-Stroke Comparison] %s [%s]: no 'all' boundary — skipping "
+                "session-centred circular crops.",
+                session_id, method_name,
+            )
 
         for gtype, (grid_u, grid_v, grid_z, centroid_uv_gtype, n_touches, _threshold, peak_uv_gtype, contour_uv_gtype) in d['gestures_with_centroid'].items():
             render_center_marked_heatmap(
@@ -835,6 +859,8 @@ def _run_for_method(
                 )
 
             # Circular crops — circle center is session-fixed (from 'all' gesture)
+            if not has_all_boundary:
+                continue
             centroid_crop_dir = session_output_dir / 'centroid'
             peak_crop_dir = session_output_dir / 'peak'
             contour_center_crop_dir = session_output_dir / 'contour_center'
@@ -957,20 +983,37 @@ def _run_for_method(
         session_colors = scheme.session_color
         neuron_type_legend = scheme.type_color
 
-    # Centroid aggregate scatter
-    session_centroids = {
-        d['session_id']: {
-            'tap': d['offset_tap'],
-            'stroke': d['offset_stroke'],
+    # Centroid aggregate scatter — only sessions where all/tap/stroke all have a
+    # boundary (finite offsets); the others stay in the CSV as NaN rows.
+    centroid_valid_data: list[dict] = []
+    for d in valid_data:
+        if np.all(np.isfinite(d['offset_tap'])) and np.all(np.isfinite(d['offset_stroke'])):
+            centroid_valid_data.append(d)
+        else:
+            logger.warning(
+                "[RF Tap-Stroke Comparison] %s [%s]: missing gesture boundary — "
+                "excluded from centroid aggregate plot (NaN row kept in CSV).",
+                d['session_id'], method_name,
+            )
+    if centroid_valid_data:
+        session_centroids = {
+            d['session_id']: {
+                'tap': d['offset_tap'],
+                'stroke': d['offset_stroke'],
+            }
+            for d in centroid_valid_data
         }
-        for d in valid_data
-    }
-
-    render_tap_stroke_aggregate(
-        session_centroids=session_centroids,
-        output_path=output_dir / 'rf_center_tap_stroke_aggregate.png',
-        mm_limits=aggregate_mm_limits,
-    )
+        render_tap_stroke_aggregate(
+            session_centroids=session_centroids,
+            output_path=output_dir / 'rf_center_tap_stroke_aggregate.png',
+            mm_limits=_compute_aggregate_mm_limits(centroid_valid_data),
+        )
+    else:
+        logger.warning(
+            "[RF Tap-Stroke Comparison] [%s]: no session has all three gesture "
+            "boundaries — skipping centroid aggregate plot.",
+            method_name,
+        )
 
     # Hotspot aggregate scatter
     hotspot_valid_data = [d for d in valid_data if d['hotspot_available']]
