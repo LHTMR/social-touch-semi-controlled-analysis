@@ -38,6 +38,15 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 from scipy.spatial import cKDTree
 
 from _vendor.path_tools import get_project_data_root
+from analysis.pipeline.output_dirs import (
+    SPATIAL_EXTRACT_BOUNDARIES,
+    SPATIAL_EXTRACT_RF_PROFILES,
+    SPATIAL_MAP_SINGLE_TOUCH,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
+    SPATIAL_SET_CAMERA,
+    TOUCH_COMPUTE_SERIES,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.rf_data_loader import (
     load_forearm_vertex_colors,
     load_forearm_vertices,
@@ -69,11 +78,11 @@ def _require(path: Path) -> Path:
     return path
 
 
-def _copy_curated(analysed: Path) -> None:
+def _copy_curated(database_path: Path) -> None:
     """Copy the PNGs the pipeline already wrote into ``figures/`` with stable names."""
-    boundaries = analysed / "spatial_extract_boundaries" / "iff_mean" / SESSION
-    slim_uv = analysed / "spatial_slim_uv" / SESSION
-    profiles = analysed / "spatial_extract_rf_profiles" / "iff_mean" / SESSION
+    boundaries = analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean" / SESSION
+    slim_uv = analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV) / SESSION
+    profiles = analysed_dir(database_path, SPATIAL_EXTRACT_RF_PROFILES) / "iff_mean" / SESSION
 
     # source -> curated destination name
     copy_map = {
@@ -322,16 +331,15 @@ def main() -> None:
             "generate_rf_workflow_doc_figures: project data root not resolved."
         )
     data_root = Path(data_root)
-    analysed = _require(data_root / "4_analysed")
 
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
     # --- Curate the PNGs the pipeline already wrote ---
-    _copy_curated(analysed)
+    _copy_curated(data_root)
 
     # --- Load the inputs needed for the two generated figures ---
     series_csv = _require(
-        analysed / "touch_compute_series" / f"{SESSION}_series_augmented.csv"
+        analysed_dir(data_root, TOUCH_COMPUTE_SERIES) / f"{SESSION}_series_augmented.csv"
     )
     session_dir = data_root / "3_merged" / SESSION / "forearm_rf_centered"
     forearm_ply = resolve_forearm_ply(session_dir, SESSION)
@@ -351,18 +359,20 @@ def main() -> None:
     n_verts = len(pop_data.forearm_vertices)
 
     mean_npz = _require(
-        analysed / "spatial_map_single_touch" / SESSION / "single_touch_rf_maps_mean.npz"
+        analysed_dir(data_root, SPATIAL_MAP_SINGLE_TOUCH) / SESSION
+        / "single_touch_rf_maps_mean.npz"
     )
     rf_data = load_population_rf_data(mean_npz, pop_data.touch_triple_keys, n_verts)
 
     slim_cache_path = _require(
-        analysed / "spatial_slim_uv" / SESSION / f"{SESSION}_slim_uv.npz"
+        analysed_dir(data_root, SPATIAL_PRECOMPUTE_SLIM_UV) / SESSION
+        / f"{SESSION}_slim_uv.npz"
     )
     cache = load_slim_uv_cache(slim_cache_path)
 
     # Camera rotation is purely for view orientation; fall back to the raw axes
     # if this session was never assigned a camera (documented, cosmetic only).
-    camera_dir = analysed / "spatial_set_camera"
+    camera_dir = analysed_dir(data_root, SPATIAL_SET_CAMERA)
     try:
         camera_R = load_rf_camera_rotation(camera_dir, SESSION)
     except ValueError as exc:

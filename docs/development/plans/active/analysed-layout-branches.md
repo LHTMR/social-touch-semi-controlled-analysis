@@ -147,7 +147,7 @@ timestamps.
       nested renames, 9_viewer moves, log written, dry run touches nothing.
 - [ ] The full test suite passes. Collection errors from the missing `data`
       subpackage were already there before this work and are not caused by it.
-- [ ] `configs/analyse_workflow_dag.yaml` is gone and
+- [x] `configs/analyse_workflow_dag.yaml` is gone and
       `tests/test_rf_boundary_dag_wiring.py` asserts 2 live DAG yaml files.
 
 ## Definitions
@@ -540,10 +540,13 @@ commit leaves a removed name (`SPATIAL_SLIM_UV`, `RENAME_MAPPING`) imported.
 **Dependencies:** None
 
 ### Phase 2: DAG hygiene
+**Started:** 2026-09-25
+**Completed:** 2026-09-25
+
 **Goal:** The DAG declares every folder it reads, comments and descriptions
 match the new layout, and dead config is gone.
 
-- [ ] 2.1 Add `depends_on` edges in `configs/analyse_workflow_processing_dag.yaml`:
+- [x] 2.1 Add `depends_on` edges in `configs/analyse_workflow_processing_dag.yaml`:
       `stimulus_response_tuning` and `stimulus_response_instruction_tuning` ←
       `touch_prepare_sessions` (`:563`, `:580`);
       `spatial_map_baseline` ← `spatial_precompute_slim_uv` (read at
@@ -553,19 +556,19 @@ match the new layout, and dead config is gone.
       `cross_extract_grid_metrics`, `cross_compute_cluster_metrics`,
       `cross_render_cluster_rf` ← `spatial_precompute_slim_uv`
       (`analysis_workflow_processing.py:1098,1713,1753`).
-- [ ] 2.2 Trace every viewer node in `configs/analyse_workflow_viewers_dag.yaml`
+- [x] 2.2 Trace every viewer node in `configs/analyse_workflow_viewers_dag.yaml`
       to the folders it reads (after Phase 1 these are the explicit args in
       `analysis_workflow_viewers.py`) and add any missing `depends_on`.
-- [ ] 2.3 Rewrite the stale `# Output: 4_analysed/...` comments to the new
+- [x] 2.3 Rewrite the stale `# Output: 4_analysed/...` comments to the new
       short-name paths, for example `# Output: 4_analysed/2_spatial/40_build_response_fields/`
       (`analyse_workflow_processing_dag.yaml` about `:34,49,83,120,133,150,392,456,615,654,665,684,707,890`).
-- [ ] 2.4 Update folder mentions in the descriptions in `configs/analysis_task_registry.yaml`.
-- [ ] 2.5 Delete `configs/analyse_workflow_dag.yaml`, which has no production
+- [x] 2.4 Update folder mentions in the descriptions in `configs/analysis_task_registry.yaml`.
+- [x] 2.5 Delete `configs/analyse_workflow_dag.yaml`, which has no production
       loader. Remove the comments that point to it (`:3`/`:4` of the two live
       yamls). Change `tests/test_depth_weight_alpha_config.py:183` to load the
       live processing yaml. Change `tests/test_rf_boundary_dag_wiring.py:182-189`
       to assert exactly 2 `analyse_workflow*_dag.yaml` files.
-- [ ] 2.6 Replace hard-coded folder names with `output_dirs` constants plus
+- [x] 2.6 Replace hard-coded folder names with `output_dirs` constants plus
       `analysed_dir` in the doc-figure scripts:
       `generate_rf_single_touch_detail.py:291,316`,
       `generate_rf_workflow_doc_figures.py:74-76,334,354,359,365`,
@@ -574,6 +577,50 @@ match the new layout, and dead config is gone.
       `sandbox_gradient_ridge_boundary.py:2098`,
       `sandbox/contour_explorer/app.py:257`,
       `sandbox/single_peak_contour/app.py:413`.
+
+**Implementation notes (Phase 2):**
+- 2.1: besides the listed edges, three direct reads that were only implied
+  transitively got an edge, found by tracing every `analysed_dir(db, CONST)`
+  read in orchestration and stages against `LAYOUT.nodes`:
+  `spatial_build_response_fields` ← `touch_compute_series`
+  (`rf_boundary_io.resolve_boundary_input_paths` raises without the series
+  CSV; before this phase it was not even a transitive ancestor, it is now
+  implied only via `spatial_precompute_slim_uv` ← `spatial_set_camera`),
+  and `cross_map_feature_grid`, `cross_render_sessions` ←
+  `touch_compute_series` (read in their flows). None of the three changes
+  gating: `touch_compute_series` was already an ancestor.
+- 2.1 gating effect: a disabled, non-bypassed dependency blocks its
+  dependents (`dag_execution` row 4). `spatial_precompute_slim_uv` ←
+  `spatial_set_camera` therefore skips the whole spatial branch whenever
+  `spatial_set_camera` is disabled without `bypass: true`. The shipped toggles
+  are unaffected (`spatial_map_single_touch` is disabled, which already blocks
+  it). The camera is read only for the diagnostic renders
+  (`save_diagnostics`); the edge is kept unconditional as the plan specifies.
+- 2.1 not added: `spatial_extract_boundary__gradient` / `__inflection` read
+  `SPATIAL_TUNE_RF_CONTOURS` only when `use_tuned_params: true` (shipped
+  `false`, and tuned keys apply only to the radial schema); left as before.
+- 2.2: no in-DAG edge was missing. The only viewer-produced folder is
+  `9_viewer/explore_precompute_caches`, read by `explore_feature_space`, which
+  already depends on `explore_precompute_caches`. Every other viewer read
+  (camera, compute_series, single-touch maps, features, boundaries, cluster RF,
+  prepared CSVs) is a processing-DAG output; `DagPlan` rejects a `depends_on`
+  naming a task outside its own file, so these cannot be declared. The viewers
+  yaml header now says so.
+- 2.3: the `# Output:` / `# Saves to` comments now also show the sub-folders
+  each flow adds (`iff_<metric>/`, `[<group_name>/]`), and
+  `spatial_precompute_slim_uv` gained an `# Output:` line (the old "next to
+  the forearm PLY" wording was stale).
+- 2.4: also fixed the stale "next to the mesh" / "NPZ sidecar" wording for
+  `spatial_precompute_slim_uv` and `explore_precompute_caches`.
+- 2.5: `test_the_combined_reference_dag_does_not_define_this_stage` became
+  `test_only_the_processing_dag_defines_this_stage`: it globs the live
+  `analyse_workflow*_dag.yaml` files and asserts the processing DAG is the only
+  one declaring `spatial_map_single_touch` (same mirror guard, live files).
+- 2.6: sandboxes keep their hard-coded input block (sanctioned by the code
+  conventions) but now hold the database root and build the folder with
+  `analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES)`. The doc-figure
+  scripts' pre-existing camera `try/except ValueError` → raw-axes fallback was
+  left untouched (out of scope).
 
 **Files Modified:**
 - `configs/analyse_workflow_processing_dag.yaml`, `configs/analyse_workflow_viewers_dag.yaml` — edges, comments

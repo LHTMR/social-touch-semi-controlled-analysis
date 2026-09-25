@@ -83,6 +83,7 @@ from skimage.measure import find_contours
 from skimage.segmentation import watershed
 from skimage.feature import peak_local_max
 
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir
 from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
     compute_inflection_boundary,
     compute_laplacian_arrays,
@@ -2093,10 +2094,12 @@ def main() -> None:
     ST14_02 = "2022-06-15_ST14-02/2022-06-15_ST14-02_population_response_fields.npz"
     ST14_04 = "2022-06-15_ST14-04/2022-06-15_ST14-04_population_response_fields.npz"
 
-    NPZ_PATH = Path(
+    DATABASE_PATH = Path(
         "../"
-        "semi-controlled/4_analysed/spatial_extract_boundaries/iff_mean/" +
-        ST13_03
+        "semi-controlled"
+    )
+    NPZ_PATH = (
+        analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean" / ST13_03
     )
     
     

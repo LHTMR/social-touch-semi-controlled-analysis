@@ -185,7 +185,7 @@ _ALL_DAG_YAMLS = sorted((_REPO / "configs").glob("analyse_workflow*_dag.yaml"))
 def test_every_dag_config_is_discovered():
     # Guards the glob above: a renamed config must not silently drop out of the
     # bypass conformance check below.
-    assert len(_ALL_DAG_YAMLS) == 3, [p.name for p in _ALL_DAG_YAMLS]
+    assert len(_ALL_DAG_YAMLS) == 2, [p.name for p in _ALL_DAG_YAMLS]
 
 
 @pytest.mark.parametrize("dag_yaml", _ALL_DAG_YAMLS, ids=lambda p: p.name)

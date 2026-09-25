@@ -67,6 +67,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir
+
 from .cross_section_view import CrossSectionView
 from .data_loader import load_session_grid
 from .dual_surface_view import DualSurfaceView
@@ -252,10 +254,11 @@ class PreprocessingExplorer(QMainWindow):
 
 def run() -> None:
     # ----------------------- HARDCODED INPUT (edit me) -----------------------
-    DATA_ROOT = Path(
-        "F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data/"
-        "semi-controlled/4_analysed/spatial_extract_boundaries/iff_mean/"
+    DATABASE_PATH = Path(
+        "../"
+        "semi-controlled"
     )
+    DATA_ROOT = analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean"
     # (dropdown label, NPZ path relative to DATA_ROOT) — navigate these in the GUI.
     SESSIONS = [
         ("ST13-01", "2022-06-14_ST13-01/2022-06-14_ST13-01_population_response_fields.npz"),

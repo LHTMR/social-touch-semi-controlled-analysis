@@ -173,16 +173,19 @@ class TestProcessingDagConfig:
         data = _load_round_trip(path)
         assert "tasks" in data and data["tasks"]
 
-    def test_the_combined_reference_dag_does_not_define_this_stage(self):
+    def test_only_the_processing_dag_defines_this_stage(self):
         """Task 5.6's precondition, asserted rather than remembered.
 
-        ``configs/analyse_workflow_dag.yaml`` carries no ``spatial_map_single_touch``
-        task, so there is nothing to mirror the option into. If that ever changes,
-        this test fails and the mirror becomes required.
+        Of the live DAG configs (``configs/analyse_workflow*_dag.yaml``), only the
+        processing DAG declares ``spatial_map_single_touch``, so there is no
+        second task to mirror the option into. If another config ever declares
+        the stage, this test fails and the mirror becomes required.
         """
-        combined = REPO_ROOT / "configs" / "analyse_workflow_dag.yaml"
-        data = _load_round_trip(combined)
-        assert STAGE not in data["tasks"]
+        dag_yamls = sorted((REPO_ROOT / "configs").glob("analyse_workflow*_dag.yaml"))
+        defining = [
+            path for path in dag_yamls if STAGE in _load_round_trip(path)["tasks"]
+        ]
+        assert defining == [PROCESSING_DAG], [p.name for p in defining]
 
 
 class TestStageRegistryParams:

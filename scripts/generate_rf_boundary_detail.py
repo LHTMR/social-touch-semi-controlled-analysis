@@ -37,6 +37,7 @@ from scipy.ndimage import map_coordinates
 from scipy.signal import find_peaks
 
 from _vendor.path_tools import get_project_data_root
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir
 from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import find_peak_location
 from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (
     _compute_hessian_lmax,
@@ -218,7 +219,7 @@ def fig_envelope(grid_z, peak, unsnapped_rc, final_rc):
 def main() -> None:
     data_root = Path(get_project_data_root())
     npz_path = _require(
-        data_root / "4_analysed" / "spatial_extract_boundaries" / "iff_mean"
+        analysed_dir(data_root, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean"
         / SESSION / f"{SESSION}_population_response_fields.npz"
     )
     d = np.load(npz_path, allow_pickle=True)

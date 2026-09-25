@@ -44,6 +44,11 @@ import pandas as pd
 from matplotlib.colors import Normalize
 
 from _vendor.path_tools import get_project_data_root
+from analysis.pipeline.output_dirs import (
+    SPATIAL_SET_CAMERA,
+    TOUCH_COMPUTE_SERIES,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.receptive_field_mapping.data.rf_extraction_io import load_rf_camera_rotation
 from analysis.receptive_field_mapping.data.touch_playback_data import load_playback_data
@@ -287,8 +292,9 @@ def _parse_args() -> argparse.Namespace:
 
 def main(depth_weight_alpha: float) -> None:
     data_root = Path(get_project_data_root())
-    analysed = _require(data_root / "4_analysed")
-    csv_path = _require(analysed / "touch_compute_series" / f"{SESSION}_series_augmented.csv")
+    csv_path = _require(
+        analysed_dir(data_root, TOUCH_COMPUTE_SERIES) / f"{SESSION}_series_augmented.csv"
+    )
     ply = resolve_forearm_ply(data_root / "3_merged" / SESSION / "forearm_rf_centered", SESSION)
     if ply is None:
         raise FileNotFoundError("generate_rf_single_touch_detail: RF-centred PLY not found")
@@ -313,7 +319,7 @@ def main(depth_weight_alpha: float) -> None:
     ev = matches[0]
 
     try:
-        R = load_rf_camera_rotation(analysed / "spatial_set_camera", SESSION)
+        R = load_rf_camera_rotation(analysed_dir(data_root, SPATIAL_SET_CAMERA), SESSION)
     except ValueError as exc:
         print(f"[warn] no camera settings; using raw axes ({exc})")
         R = None

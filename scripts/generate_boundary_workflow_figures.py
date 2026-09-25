@@ -44,6 +44,7 @@ import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 from _vendor.path_tools import get_project_data_root
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir
 from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
     compute_laplacian_arrays,
     find_peak_location,
@@ -86,7 +87,7 @@ def _require(p: Path) -> Path:
 def _load_grid():
     data_root = Path(get_project_data_root())
     npz_path = _require(
-        data_root / "4_analysed" / "spatial_extract_boundaries" / "iff_mean"
+        analysed_dir(data_root, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean"
         / SESSION / f"{SESSION}_population_response_fields.npz"
     )
     d = np.load(npz_path, allow_pickle=True)
