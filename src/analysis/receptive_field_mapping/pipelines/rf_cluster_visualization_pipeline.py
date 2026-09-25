@@ -4,6 +4,7 @@ Reads extraction artifacts from output_dir and renders per-session heatmap PNGs.
 Never reads aggregated CSVs or the clustering directory.
 """
 
+import json
 import logging
 from pathlib import Path
 from typing import List, Optional, Tuple

@@ -3,56 +3,15 @@
 from __future__ import annotations
 
 import math
-import sys
-import types
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup and stubs
+# Imports under test
 # ---------------------------------------------------------------------------
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-# Stub the heavy package roots so only the module under test is loaded.
-_stub("utils")
-_stub("utils.should_process_task",
-      should_process_task=lambda **kw: True,
-      clean_task_outputs=lambda **kw: None)
-_stub("analysis")
-_stub("analysis.touch_analytics")
-_stub("analysis.touch_analytics.clustering_pipeline",
-      GESTURE_TYPES=["tap", "stroke_proximal", "stroke_distal"])
-_stub("analysis.receptive_field_mapping")
-
-# ---------------------------------------------------------------------------
-# Imports under test (after stubs are in place)
-# ---------------------------------------------------------------------------
-
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (  # noqa: E402
+from analysis.receptive_field_mapping.data.rf_population_heatmap import (
     apply_vertex_threshold,
     build_gesture_touch_indices,
     compute_rf_heatmap,

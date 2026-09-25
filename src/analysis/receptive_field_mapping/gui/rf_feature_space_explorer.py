@@ -72,7 +72,7 @@ def vertex_value_mean(
     return mean, n_contacts
 
 
-_GESTURE_TYPES_WITH_UNKNOWN_WITH_UNKNOWN = (*GESTURE_TYPES, 'stroke_unknown')
+_GESTURE_TYPES_WITH_UNKNOWN = (*GESTURE_TYPES, 'stroke_unknown')
 
 _GESTURE_COLORS = {
     "tap": "tab:blue",
