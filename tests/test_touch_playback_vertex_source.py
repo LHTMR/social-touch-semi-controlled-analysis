@@ -27,6 +27,10 @@ _SRC = Path(__file__).parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from analysis.pipeline.output_dirs import (  # noqa: E402
+    TOUCH_COMPUTE_SERIES,
+    analysed_dir,
+)
 from analysis.pipeline.shared_constants import (  # noqa: E402
     CONTACT_POINTS_COL,
     NERVE_FREQ_COL,
@@ -190,7 +194,7 @@ def env(tmp_path: Path):
     blocks_dir.mkdir(parents=True)
     ply_path = merged_root / f"{SESSION}_forearm.ply"
     verts = _write_forearm(ply_path)
-    csv_path = tmp_path / "4_analysed" / f"{SESSION}_series_augmented.csv"
+    csv_path = analysed_dir(tmp_path, TOUCH_COMPUTE_SERIES) / f"{SESSION}_series_augmented.csv"
     return {
         "merged_root": merged_root,
         "blocks_dir": blocks_dir,

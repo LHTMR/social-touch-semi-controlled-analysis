@@ -240,7 +240,8 @@ The closed contour feeds the shared metric machinery
 *The final receptive field for ST16-02 (peak ×, centroid +), with the derived metrics
 annotated.*
 
-The contour and metrics are written to `<session>_population_response_fields.npz` under the
+The contour and metrics are written to `<session>_population_response_fields.npz` (under
+`4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session>/<method>/`) under the
 `boundary_` prefix (`boundary_contour_uv_<gtype>`, `boundary_centroid_uv_<gtype>`,
 `boundary_peak_uv_<gtype>`, …), along with a `boundary_method` key recording which method
 produced them.

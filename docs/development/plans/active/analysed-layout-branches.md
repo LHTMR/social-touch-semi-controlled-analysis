@@ -125,20 +125,22 @@ timestamps.
       the Phase 1 sentinel inspection (task 1.5) finds stored absolute paths,
       which switches resolved decision 3 to deleting sentinels; a full
       recompute is then expected and stated in the hand-over.
-- [ ] Verification grep 1: no `.parent / <output_dirs constant>` joins and no
+      *(This and the listing criterion above need the user's `--apply` run on
+      the real database; open until then.)*
+- [x] Verification grep 1: no `.parent / <output_dirs constant>` joins and no
       `parent.parent / '<folder>'` joins anywhere in `src/` or `scripts/`
       (zero hits).
-- [ ] Verification grep 2: none of the old flat folder names or legacy names
+- [x] Verification grep 2: none of the old flat folder names or legacy names
       (for example `spatial_build_response_fields`, `rf_camera_settings` used as
       a folder, `touch_features`, `spatial_slim_uv`) is used as a *path* outside
       `scripts/migrate_output_dirs.py`: no path join with such a literal, and no
       `4_analysed/<old name>` path text in code, comments, yaml or docs (zero
       hits). The same strings used as DAG node names (yaml keys, `depends_on`
       lists, registry keys, log messages) are allowed.
-- [ ] Verification grep 3: the literal `'4_analysed'` / `"4_analysed"` appears
+- [x] Verification grep 3: the literal `'4_analysed'` / `"4_analysed"` appears
       only in `src/analysis/pipeline/output_dirs.py` (zero hits elsewhere in
       `src/`, `scripts/`, `sandbox/`).
-- [ ] `LAYOUT` unit tests pass: every constant is unique, has the right
+- [x] `LAYOUT` unit tests pass: every constant is unique, has the right
       group/number prefix, its short name equals one of its node names with the
       domain prefix stripped (documented exceptions only), no node appears in
       two rows, and no constant value contains a full node name.
@@ -147,6 +149,9 @@ timestamps.
       nested renames, 9_viewer moves, log written, dry run touches nothing.
 - [ ] The full test suite passes. Collection errors from the missing `data`
       subpackage were already there before this work and are not caused by it.
+      *(2026-09-25: not met as worded. 88 tests fail, but every one of them
+      also fails at the pre-Phase-1 baseline `cafc84f`, and nothing that passed
+      there fails now; no collection errors remain. See Phase 4 notes.)*
 - [x] `configs/analyse_workflow_dag.yaml` is gone and
       `tests/test_rf_boundary_dag_wiring.py` asserts 2 live DAG yaml files.
 
@@ -756,11 +761,14 @@ synthetic tree, plus the exact command handed to the user.
 `cross_render_sessions` sub-run names and the 9_viewer targets)
 
 ### Phase 4: Docs and verification greps
+**Started:** 2026-09-25
+**Completed:** 2026-09-25
+
 **Goal:** Docs describe the new layout, and the greps prove that no old path
 construction is left.
 
-- [ ] 4.1 Update the docs listed in the Documentation Plan.
-- [ ] 4.2 Run the three verification greps (below) over `src/`, `scripts/`,
+- [x] 4.1 Update the docs listed in the Documentation Plan.
+- [x] 4.2 Run the three verification greps (below) over `src/`, `scripts/`,
       `sandbox/`, `tests/`, `configs/` (and `docs/` for grep 2b). Each must
       return zero hits apart from the stated allowed file. This goes past the
       parent repo's `rf-output-dir-alignment.md` check, which only grepped
@@ -788,9 +796,82 @@ construction is left.
       must be checked by hand and shown not to be a path (for example a node
       name passed to `dict.get(...)` inside a `join(...)` call); list such hits
       in the phase commit message.
-- [ ] 4.3 Run the full test suite.
+- [x] 4.3 Run the full test suite.
 
-**Files Modified:** docs listed below
+**Implementation notes (Phase 4):**
+- 4.1: `docs/claude/architecture.md` gained an "Output layout" section (groups,
+  numbering, short-name rule, "only `output_dirs.py` knows the layout",
+  migration script, links to the parent-repo knowledge-base notes). The two
+  rf-boundary docs (active plan, 3 paths; brainstorm, 2 paths) now say
+  `4_analysed/2_spatial/50_extract_boundaries/`.
+  `docs/spatial_extract_boundaries/README.md` now states where the NPZ lands.
+  `docs/receptive_field_workflow/README.md` and
+  `docs/spatial_extract_boundaries/hessian_explainer.html` held no folder paths
+  (only node names, which are unchanged), so they were left as they are.
+  Plans under `docs/development/plans/completed/` are records and were not
+  edited (4 grep 2b hits there).
+- Test fixtures that modelled the real layout with `'4_analysed'` literals now
+  use `analysed_dir`: `tests/test_depth_weight_alpha_config.py` and
+  `tests/test_rf_depth_weighting_parity.py` (prepared CSVs under
+  `TOUCH_PREPARE_SESSIONS`, stage output under `SPATIAL_MAP_SINGLE_TOUCH`),
+  `tests/test_touch_playback_vertex_source.py` (series CSV under
+  `TOUCH_COMPUTE_SERIES`).
+- 4.2, commands as run (Git Bash; `rg` = ripgrep). `sandbox` is dropped from
+  the paths: there is no top-level `sandbox/`, the sandboxes live in
+  `scripts/sandbox/`, already covered by `scripts`. In 2b, `[/\\]` is written
+  `[/\x5c]` because the Windows argument passing turned `\\` into a lone `\`
+  (regex parse error); the match is the same.
+  ```
+  # 1  -> 0 hits
+  rg -n '\.parent(\.parent)?\s*/\s*([A-Z_]{3,}|['"][a-z_0-9]+['"])' src scripts | rg -v 'Path\(__file__\)'
+  # 2a -> 0 hits
+  rg -n '(/\s*|join(path)?\([^)]*)['"](OLD)['"]' src scripts tests --glob '!scripts/migrate_output_dirs.py' --glob '!tests/test_migrate_output_dirs.py' | rg -v 'REPO_ROOT / "docs" / "spatial_extract_boundaries"'
+  # 2b -> 0 hits
+  rg -n '4_analysed[/\x5c](OLD)' src scripts tests configs docs --glob '!scripts/migrate_output_dirs.py' --glob '!docs/development/plans/completed/**'
+  # 3  -> 0 hits
+  rg -n '['"]4_analysed['"]' src scripts tests --glob '!src/analysis/pipeline/output_dirs.py' --glob '!tests/test_migrate_output_dirs.py'
+  ```
+  (shell quoting of `['"]` shown simplified; `OLD` substituted literally.)
+  Exclusions and why:
+  - grep 1, `Path(__file__)` lines (5 hits, all in `scripts/`): four
+    `_SRC = Path(__file__).resolve().parent.parent / "src"` sys.path setups
+    and `sandbox_gradient_ridge_boundary.py:2170` (scratch folder next to the
+    script). They start from the source file, not from an output folder.
+    `src/` alone gives 0 hits with no filter.
+  - grep 2a, `REPO_ROOT / "docs" / "spatial_extract_boundaries"`
+    (`generate_boundary_workflow_pptx.py:31`,
+    `generate_boundary_workflow_figures.py:78`): the repo's docs folder, which
+    happens to carry the node name; not a `4_analysed` path.
+  - grep 2a and 3, `tests/test_migrate_output_dirs.py` (21 and 20 hits): it
+    builds the old flat tree that the migration consumes, which can only be
+    written with the old names (`analysed_dir` rejects them), and it pins the
+    root literal independently of the constant it checks. It is the test of the
+    one file the plan already allows.
+  - grep 2b, `docs/development/plans/completed/**` (4 hits in
+    `rf-radial-foot-boundary-island-cleaning.md`, `spatial-tune-rf-contours.md`,
+    `spatial-configure-stroke-axis.md`): historical records. This plan and the
+    other active plan give 0 hits, so the plan's broader
+    `docs/development/plans/**` exclusion was narrowed.
+- 4.3, failing-set check: a temporary worktree at `1c737b9~1` (`cafc84f`, the
+  commit before Phase 1) and the current tree were each run with
+  `python -m pytest -q -rf -p no:cacheprovider` (`pytest-randomly` is not
+  installed, so the order is fixed). Baseline: 96 failed / 1002 passed / 2
+  skipped. Now: 88 failed / 1057 passed / 3 skipped. No test fails now that
+  passed at baseline. The 8 that failed only at baseline are all in
+  `tests/test_depth_weight_alpha_config.py`, which passes 30/30 in isolation on
+  both trees (order-dependent at baseline). The 88 remaining failures are the
+  same test IDs at baseline: `test_vertex_weights.py` 31,
+  `test_rf_depth_weighting_parity.py` 24 (identical 24 in isolation on both
+  trees), `test_rf_tap_stroke_comparison.py` 21, `test_rf_grid_cell_metrics.py`
+  11, `test_rf_boundary_verification.py` 1. No collection errors.
+
+**Files Modified:**
+- `docs/claude/architecture.md` — output layout section
+- `docs/spatial_extract_boundaries/README.md` — NPZ location
+- `docs/development/plans/active/rf-boundary-plugin-architecture.md`,
+  `docs/development/brainstorms/rf-boundary-plugin-architecture.md` — boundary paths
+- `tests/test_depth_weight_alpha_config.py`, `tests/test_rf_depth_weighting_parity.py`,
+  `tests/test_touch_playback_vertex_source.py` — `analysed_dir` in fixtures
 
 **Dependencies:** Phases 1–3
 
@@ -863,14 +944,14 @@ All on a synthetic `tmp_path` tree built as in
 
 ## Documentation Plan
 
-- [ ] `docs/claude/architecture.md:24` — replace the flat folder description with the group layout and the rules "only `output_dirs.py` knows the layout; stages get resolved dirs" and "folder names are node names minus the domain prefix; look up a node's folder in `LAYOUT`".
-- [ ] `docs/spatial_extract_boundaries/README.md` and `docs/spatial_extract_boundaries/hessian_explainer.html` — update paths.
-- [ ] `docs/receptive_field_workflow/README.md` — update paths.
-- [ ] `docs/development/plans/active/rf-boundary-plugin-architecture.md` — update folder references.
-- [ ] `configs/analysis_task_registry.yaml` descriptions and the DAG yaml `# Output:` comments (Phase 2).
-- [ ] Module docstring of `output_dirs.py` — explain the groups, numbering (gaps of 10, shared numbers for parallel steps), the short-name rule and its exceptions, and the manual/viewer split.
+- [x] `docs/claude/architecture.md:24` — replace the flat folder description with the group layout and the rules "only `output_dirs.py` knows the layout; stages get resolved dirs" and "folder names are node names minus the domain prefix; look up a node's folder in `LAYOUT`".
+- [x] `docs/spatial_extract_boundaries/README.md` and `docs/spatial_extract_boundaries/hessian_explainer.html` — update paths.
+- [x] `docs/receptive_field_workflow/README.md` — update paths (none were stale; node names only).
+- [x] `docs/development/plans/active/rf-boundary-plugin-architecture.md` — update folder references.
+- [x] `configs/analysis_task_registry.yaml` descriptions and the DAG yaml `# Output:` comments (Phase 2).
+- [x] Module docstring of `output_dirs.py` — explain the groups, numbering (gaps of 10, shared numbers for parallel steps), the short-name rule and its exceptions, and the manual/viewer split.
 - [x] Docstring of `scripts/migrate_output_dirs.py` — hand-over commands and log format.
-- [ ] No CLAUDE.md change beyond the `architecture.md` link target.
+- [x] No CLAUDE.md change beyond the `architecture.md` link target.
 
 ---
 

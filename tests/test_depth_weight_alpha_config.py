@@ -39,6 +39,11 @@ import pytest
 from ruamel.yaml import YAML
 
 from _vendor import DagConfigHandler
+from analysis.pipeline.output_dirs import (
+    SPATIAL_MAP_SINGLE_TOUCH,
+    TOUCH_PREPARE_SESSIONS,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     PLAYBACK_CACHE_SCHEMA_VERSION,
     DepthFieldProvenance,
@@ -379,7 +384,7 @@ def rf_run(tmp_path, monkeypatch):
     csv_path = merged_root / f"{session_id}_semicontrolled_aggregated.csv"
     csv_path.write_text("placeholder\n", encoding="utf-8")
 
-    preparation_dir = tmp_path / "4_analysed" / "preparation"
+    preparation_dir = analysed_dir(tmp_path, TOUCH_PREPARE_SESSIONS)
     preparation_dir.mkdir(parents=True)
     (preparation_dir / f"{session_id}_prepared.csv").write_text("x\n", encoding="utf-8")
 
@@ -394,7 +399,7 @@ def rf_run(tmp_path, monkeypatch):
         lambda **_k: _fake_playback(fixtures.WORKED_EXAMPLE_N_VERTICES, sidecar),
     )
 
-    output_dir = tmp_path / "4_analysed" / "spatial_map_single_touch"
+    output_dir = analysed_dir(tmp_path, SPATIAL_MAP_SINGLE_TOUCH)
 
     def _run(alpha: float) -> dict:
         pipe.run_single_touch_rf_mapping(

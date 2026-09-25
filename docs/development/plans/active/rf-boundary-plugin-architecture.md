@@ -46,7 +46,7 @@ into one shared NPZ file under one prefix.
    contract. A factory dispatches by name — the only place algorithm identity is branched on.
 4. **Fan-out, stopping at extraction** — one generic extraction flow parameterized by `method`, driven
    per method node; each method writes its own tree
-   `4_analysed/spatial_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz` via one generic
+   `4_analysed/2_spatial/50_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz` via one generic
    contract-shaped writer; each method renders its own inspection figures into its folder.
 5. **Barrier fan-in** — retain `spatial_extract_boundaries` as a light join node depending on all enabled
    per-method nodes; downstream consumers keep `depends_on: [spatial_extract_boundaries]` unchanged.
@@ -178,7 +178,7 @@ src/analysis/receptive_field_mapping/
     rf_boundary_types.py   # BoundaryParams/Results de-methodized; params come from schema
 
 Output layout:
-4_analysed/spatial_extract_boundaries/<session_id>/
+4_analysed/2_spatial/50_extract_boundaries/<session_id>/
   radial/    <session_id>_boundary.npz   + inspection/ figures
   gradient/  <session_id>_boundary.npz   + inspection/ figures
   inflection/<session_id>_boundary.npz   + inspection/ figures
@@ -340,7 +340,7 @@ _Phase 4 completed 2026-07-18_
   `method_params.get("inflection_sigma")`. `save_boundary_outputs_npz(..., *, session_output_dir)` gained a
   keyword-only session-root arg.
 - **PER-METHOD OUTPUT LAYOUT (Phase 5 MUST read this):** each run now writes under
-  `4_analysed/spatial_extract_boundaries/iff_<metric>/<session_id>/<method>/` — this per-method dir holds
+  `4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/` — this per-method dir holds
   the figures, the monolithic `<session>_population_response_fields.npz`, the run sentinel
   (`<session>_population_response_fields_done.json`), **and** the boundary contour NPZ
   (`<session>_boundary.npz` + `run_metadata.json`). The contour NPZ is still written by the IO layer keyed

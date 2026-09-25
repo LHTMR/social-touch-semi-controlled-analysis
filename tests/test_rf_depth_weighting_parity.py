@@ -53,6 +53,11 @@ import rf_accumulator_fixtures as fixtures
 # value of a characterization baseline is that exactly one of it exists.
 from test_vertex_accumulator import _legacy_compute_touch_rf
 
+from analysis.pipeline.output_dirs import (
+    SPATIAL_MAP_SINGLE_TOUCH,
+    TOUCH_PREPARE_SESSIONS,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.touch_frame_weights import touch_frame_weights
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     DepthFieldProvenance,
@@ -345,7 +350,7 @@ def rf_stage(tmp_path, monkeypatch):
     csv_path = merged_root / f"{session_id}_semicontrolled_aggregated.csv"
     csv_path.write_text("placeholder\n", encoding="utf-8")
 
-    preparation_dir = tmp_path / "4_analysed" / "preparation"
+    preparation_dir = analysed_dir(tmp_path, TOUCH_PREPARE_SESSIONS)
     preparation_dir.mkdir(parents=True)
     (preparation_dir / f"{session_id}_prepared.csv").write_text("x\n", encoding="utf-8")
 
@@ -372,7 +377,7 @@ def rf_stage(tmp_path, monkeypatch):
     )
 
     def _run(alpha: float, run_name: str, legacy: bool = False) -> dict:
-        output_dir = tmp_path / "4_analysed" / run_name
+        output_dir = analysed_dir(tmp_path, SPATIAL_MAP_SINGLE_TOUCH) / run_name
         if legacy:
             monkeypatch.setattr(pipe, "_compute_touch_rf", _legacy_backed_compute)
         pipe.run_single_touch_rf_mapping(
