@@ -9,6 +9,7 @@ import errno
 import importlib.util
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -409,6 +410,22 @@ def test_cross_render_sessions_nested(flat_db: Path):
     # The canonical camera is untouched.
     camera = analysed_dir(flat_db, SPATIAL_SET_CAMERA) / "rf_camera_settings.json"
     assert camera.read_bytes() == CAMERA_JSON
+
+
+def test_readonly_entries_removed(flat_db: Path):
+    """OneDrive marks synced entries read-only; removals must still succeed."""
+    root = flat_db / "4_analysed"
+    session_dir = root / "spatial_slim_uv" / "S2"
+    camera_copy = root / "cross_render_sessions" / "spatial_set_camera" / "rf_camera_settings.json"
+    os.chmod(session_dir, stat.S_IREAD)
+    os.chmod(camera_copy, stat.S_IREAD)
+    assert not os.access(camera_copy, os.W_OK)
+    mig.migrate(flat_db, apply=True)
+    assert not os.path.lexists(root / "spatial_slim_uv")
+    crs = analysed_dir(flat_db, CROSS_RENDER_SESSIONS)
+    assert not os.path.lexists(crs / "spatial_set_camera")
+    configure = analysed_dir(flat_db, SPATIAL_CONFIGURE_SLIM_UV)
+    assert (configure / "S2" / "slim_uv_config.yaml").read_bytes() == b"n_iter: 20\n"
 
 
 def test_differing_camera_copy_raises(flat_db: Path):

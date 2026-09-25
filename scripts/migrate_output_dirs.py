@@ -514,6 +514,17 @@ def _rename(src: Path, dst: Path) -> None:
         raise
 
 
+def _clear_readonly(target: Path) -> None:
+    """Make *target* removable: clear the read-only bit (Windows attribute).
+
+    OneDrive marks synced files and folders read-only, and Windows refuses
+    ``os.rmdir``/``os.remove`` on a read-only entry. The target is never a
+    symlink here (checked before), so ``os.chmod`` acts on the entry itself.
+    """
+    mode = stat.S_IMODE(os.lstat(target).st_mode)
+    os.chmod(target, mode | stat.S_IWRITE)
+
+
 def _run_action(action: Action) -> tuple[int | None, int | None]:
     """Perform one step; return (mtime_before, mtime_after) in ns."""
     if action.kind == "move":
@@ -534,6 +545,8 @@ def _run_action(action: Action) -> tuple[int | None, int | None]:
             raise RuntimeError(f"Expected a symlink: {target}")
         before = os.lstat(target).st_mtime_ns
         with _KeepDirMtimes(target.parent):
+            if action.kind == "remove_copy_file":
+                _clear_readonly(target)
             os.unlink(target)
         return before, None
     if action.kind == "remove_empty_dir":
@@ -543,6 +556,7 @@ def _run_action(action: Action) -> tuple[int | None, int | None]:
             raise RuntimeError(f"Folder is not empty after its moves: {target} holds {leftover}")
         before = os.lstat(target).st_mtime_ns
         with _KeepDirMtimes(target.parent):
+            _clear_readonly(target)
             os.rmdir(target)
         return before, None
     if action.kind in ("already_done", "absent"):
