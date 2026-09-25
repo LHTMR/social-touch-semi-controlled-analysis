@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial import KDTree
 
+from analysis.pipeline.shared_constants import require_single_touch_rf_estimator
 from analysis.receptive_field_mapping.data.rf_data_loader import (
     load_forearm_vertices,
     load_forearm_vertex_colors,
@@ -157,6 +158,7 @@ def run_slim_pipeline_core(
         )
 
     npz = np.load(rf_maps_npz, allow_pickle=True)
+    require_single_touch_rf_estimator(npz, rf_maps_npz)
     rf_data: dict = npz["rf_data"].item()
 
     if not rf_data:

@@ -37,6 +37,8 @@ def _tiny_explorer_data() -> red.ExplorerData:
             forearm_vertices=np.zeros((2, 3)),
             tangent_rotation=np.eye(3),
         ),
+        depth_field_paths=[],
+        coordinate_spaces=[],
     )
 
 
@@ -86,6 +88,7 @@ def test_explorer_missing_camera_raises(tmp_path):
             series_csv, forearm_ply,
             camera_settings_dir=tmp_path / "missing_camera_dir",
             cache_dir=tmp_path / "caches",
+            depth_blocks_dir=tmp_path / "blocks",
         )
 
 

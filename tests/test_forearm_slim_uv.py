@@ -186,7 +186,9 @@ class TestPrecomputeForearmSlimUv:
             Destination path for the ``.npz`` file.
         """
         rf_data = {0: vertex_iff_pairs}
-        np.savez(path, rf_data=rf_data)
+        from analysis.pipeline.shared_constants import SINGLE_TOUCH_RF_ESTIMATOR
+
+        np.savez(path, rf_data=rf_data, rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR)
 
     def test_precompute_writes_cache(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -254,7 +256,9 @@ class TestPrecomputeForearmSlimUv:
         empty_npz = tmp_path / "empty_rf_maps.npz"
         self._write_ply(V, F, ply_path)
         # Empty rf_data dict — no touches recorded.
-        np.savez(empty_npz, rf_data={})
+        from analysis.pipeline.shared_constants import SINGLE_TOUCH_RF_ESTIMATOR
+
+        np.savez(empty_npz, rf_data={}, rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR)
 
         monkeypatch.setattr(
             _mod, "load_or_build_forearm_mesh",

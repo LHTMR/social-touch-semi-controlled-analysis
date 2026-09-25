@@ -13,6 +13,22 @@ parameters:
   # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
   neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
 
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
 tasks:
   # ============================================================
   # Processing Tasks — produce files, run unattended
@@ -62,17 +78,7 @@ tasks:
       # value is recorded in single_touch_rf_summary.json, so changing it makes
       # the stage out-of-date and two runs distinguishable on disk.
       depth_weight_alpha: 1.0
-      # Where the per-vertex contact-depth-field parquet sidecars live. Contact
-      # points take their vertex identity from these sidecars, joined on frame_index.
-      # The session merged root is the directory of the aggregated session CSV the DAG
-      # already resolved, so it is not repeated here; this key says which stage
-      # subdirectory under it to read. The sidecar basename is derived from the CSV's
-      # own source_block_file column, which already carries its producing stage's
-      # suffix -- nothing is appended to it here.
-      # vertex_id exists only from 'blocks_projected' onward -- pointing this at an
-      # earlier stage raises rather than falling back to nearest-vertex snapping.
-      contact_depth_field:
-        blocks_stage_dir: blocks_rf_centered
+      # Contact vertices come from parameters.contact_depth_field.
     depends_on: [touch_prepare_sessions]
 
   # Stage 2a (Series Transforms): Per-session kinematics, pressure, and MoS computation.
@@ -250,7 +256,7 @@ tasks:
       # building the per-gesture fields, so the correction propagates into the
       # NPZ heatmaps (raises if a session's stroke-axis JSON is absent — no silent
       # fallback). When false (default), the upstream 3D labels are used unchanged.
-      use_manual_stroke_axis: false
+      use_manual_stroke_axis: true
     depends_on: [spatial_map_single_touch, spatial_precompute_slim_uv, 
         spatial_configure_stroke_axis, touch_compute_series]
 
@@ -397,7 +403,7 @@ tasks:
     bypass: false
     options:
       force_processing: false
-      iff_metric: both
+      iff_metric: mean
       heatmap_space: linear
       cmap: inferno
       contour_color: red
@@ -415,7 +421,7 @@ tasks:
     bypass: false
     options:
       force_processing: false
-      iff_metric: both
+      iff_metric: mean
       heatmap_space: linear
       cmap: inferno
       contour_color: red
@@ -433,7 +439,7 @@ tasks:
     bypass: false
     options:
       force_processing: false
-      iff_metric: both
+      iff_metric: mean
       heatmap_space: linear
       cmap: inferno
       contour_color: red

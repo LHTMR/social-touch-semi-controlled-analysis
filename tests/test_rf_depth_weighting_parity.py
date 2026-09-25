@@ -1,18 +1,24 @@
-"""``depth_weight_alpha = 0`` is an exact no-op — and the viewer draws the saved map.
+"""The single-touch estimator, pinned by hand and against the unweighted baseline.
 
-What these tests prove
-----------------------
-At ``depth_weight_alpha = 0`` every contact weight is exactly ``1.0``, and the
-weighted estimator therefore reproduces the unweighted one **byte for byte** —
-not to a tolerance, not to ``rtol``, but under ``np.array_equal``. That is
-achievable only because there is no ``if alpha == 0`` fast path anywhere: the
-same reduction call runs, over the same values, in the same order, with a
-weights array whose entries happen to be ones. The comparison is made against
-the frozen pre-weighting transcription of the estimator
-(``test_vertex_accumulator._legacy_compute_touch_rf``) at the function level and
-against a legacy-backed run of the real stage at the **artifact** level, so the
-claim covers ``single_touch_rf_maps_mean.npz`` as written to disk and not only
-the arithmetic behind it.
+The estimator (``weighted_sum_over_penetrating_frames``)
+---------------------------------------------------------
+Per touch and vertex: ``sum(w * IFF)`` over the frames in which the vertex was
+pressed in (penetration > 0), divided by ``n_pen``, the number of those frames.
+Duplicate entries of a vertex on one frame are collapsed to the deepest first, and
+frames on which the vertex was listed but not pressed in (grazing) count in
+neither sum. ``TestTheEstimatorByHand`` pins it on a hand-computed touch.
+
+What the baseline tests prove
+-----------------------------
+At ``depth_weight_alpha = 0`` every penetrating weight is exactly ``1.0``, so the
+estimator is the plain unweighted mean over the frames in which each vertex was
+pressed in. It therefore reproduces the frozen pre-weighting transcription of the
+estimator (``test_vertex_accumulator._legacy_compute_touch_rf``) **byte for
+byte** once that transcription is handed the same frame set — the touch with
+duplicates collapsed to the deepest and grazing entries removed
+(``_penetrating_only``). On a touch with neither (the worked example) no
+preprocessing is needed at all. The claim is checked at the function level and,
+through a legacy-backed run of the real stage, at the **artifact** level.
 
 What these tests do **not** prove
 --------------------------------
@@ -58,7 +64,13 @@ from analysis.pipeline.output_dirs import (
     TOUCH_PREPARE_SESSIONS,
     analysed_dir,
 )
-from analysis.receptive_field_mapping.data.touch_frame_weights import touch_frame_weights
+from analysis.pipeline.shared_constants import (
+    SINGLE_TOUCH_RF_ESTIMATOR,
+    require_single_touch_rf_estimator,
+)
+from analysis.receptive_field_mapping.data.touch_frame_weights import (
+    touch_frame_penetrating_contacts,
+)
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     DepthFieldProvenance,
     PlaybackData,
@@ -130,12 +142,125 @@ _TOUCHES = [
 ]
 
 
+_penetrating_only = fixtures.penetrating_only_touch
+
+
 # ----------------------------------------------------------------------
-# 6.1 — the estimator itself
+# The estimator, by hand
+# ----------------------------------------------------------------------
+
+def _hand_touch(*, grazing_frame: bool, duplicate: bool) -> TouchEvent:
+    """v0 pressed in on four frames at weights 1, 1, 0.25, 0.25 (alpha = 1).
+
+    ================  =========  ===============================  =====
+    frame             IFF (Hz)   signed depths (negative = in)    w(v0)
+    ================  =========  ===============================  =====
+    0                 40         v0 -2.0                          1
+    1                 40         v0 -2.0                          1
+    2                 10         v0 -1.0, v1 -4.0                 0.25
+    3                 10         v0 -0.5, v1 -2.0, v2 0.0         0.25
+    4 (optional)      50         v0 +0.3, v1 -3.0, v2 +0.1        (grazing)
+    ================  =========  ===============================  =====
+
+    ``duplicate`` adds a second, shallower v0 entry (-0.5) to frame 2; collapsed
+    to the deepest it changes nothing. v2 is listed but never pressed in.
+    """
+    verts = [[0], [0], [0, 1], [0, 1, 2]]
+    depths = [[-2.0], [-2.0], [-1.0, -4.0], [-0.5, -2.0, 0.0]]
+    iff = [40.0, 40.0, 10.0, 10.0]
+    if duplicate:
+        verts[2] = [0, 1, 0]
+        depths[2] = [-1.0, -4.0, -0.5]
+    if grazing_frame:
+        verts.append([0, 1, 2])
+        depths.append([0.3, -3.0, 0.1])
+        iff.append(50.0)
+    frame_vertices = [np.array(v, dtype=np.int64) for v in verts]
+    return TouchEvent(
+        block_order_id="9",
+        trial_id=1,
+        single_touch_id=1,
+        gesture_type="tap",
+        frame_contact_pts=[np.zeros((len(v), 3)) for v in frame_vertices],
+        frame_vertex_indices=frame_vertices,
+        frame_depths=[np.array(d, dtype=np.float64) for d in depths],
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
+        frame_spikes=np.zeros(len(iff), dtype=bool),
+        frame_iff=np.array(iff, dtype=np.float64),
+    )
+
+
+class TestTheEstimatorByHand:
+    """``sum(w * IFF) / n_pen`` on numbers small enough to check on paper."""
+
+    @pytest.mark.parametrize("grazing_frame", [False, True])
+    @pytest.mark.parametrize("duplicate", [False, True])
+    def test_weighted_sum_over_penetrating_frames(self, grazing_frame, duplicate):
+        """(1*40 + 1*40 + 0.25*10 + 0.25*10) / 4 = 85 / 4 = 21.25.
+
+        Unchanged by a grazing frame (IFF 50: neither numerator nor count) and
+        by a duplicate entry (counted once). The weight-sum estimator this
+        replaced gave 85 / 2.5 = 34 Hz.
+        """
+        touch = _hand_touch(grazing_frame=grazing_frame, duplicate=duplicate)
+        maps = _compute_touch_rf(touch, 3, "iff", 1.0)
+        mean = dict(maps.mean_pairs)
+        n_pen = dict(maps.n_penetrating_frames_pairs)
+        assert mean[0] == 21.25
+        assert n_pen[0] == 4
+        assert dict(maps.weight_sum_pairs)[0] == 2.5
+        # v1 is the deepest point of every frame it is in -> w = 1 each.
+        if grazing_frame:
+            assert mean[1] == (10.0 + 10.0 + 50.0) / 3
+            assert n_pen[1] == 3
+        else:
+            assert mean[1] == 10.0
+            assert n_pen[1] == 2
+
+    @pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0, 2.0])
+    def test_a_grazing_only_vertex_has_no_estimate_and_is_counted(self, alpha):
+        """v2 is listed (depth 0.0 and +0.1) but never pressed in: NaN, counted.
+
+        At every alpha — including 0, where its *weight* would be 1.
+        """
+        touch = _hand_touch(grazing_frame=True, duplicate=True)
+        maps = _compute_touch_rf(touch, 3, "iff", alpha)
+        assert [i for i, _ in maps.mean_pairs] == [0, 1]
+        assert maps.n_no_estimate_no_penetrating_frame == 1
+        assert maps.n_no_estimate_nan_value == 0
+
+    def test_alpha_zero_is_the_plain_mean_over_penetrating_frames(self):
+        """w = 1 for every penetrating vertex: (40 + 40 + 10 + 10) / 4 = 25."""
+        touch = _hand_touch(grazing_frame=True, duplicate=True)
+        maps = _compute_touch_rf(touch, 3, "iff", 0.0)
+        mean = dict(maps.mean_pairs)
+        assert mean[0] == 25.0
+        assert mean[1] == (10.0 + 10.0 + 50.0) / 3
+        # ... and weight_sum is n_pen at alpha = 0.
+        assert dict(maps.weight_sum_pairs)[0] == 4.0
+        assert dict(maps.n_eff_pairs)[0] == 4.0
+
+    def test_the_max_is_over_the_penetrating_frames_only(self):
+        """v0's grazing frame had IFF 50; its max is 40, not 50."""
+        touch = _hand_touch(grazing_frame=True, duplicate=False)
+        maps = _compute_touch_rf(touch, 3, "iff", 1.0)
+        assert dict(maps.max_pairs)[0] == 40.0
+        assert dict(maps.max_pairs)[1] == 50.0
+
+    def test_the_duplicate_collapses_to_the_deepest_entry(self):
+        """Frame 2's v0 entries (-1.0, -0.5) become one entry at -1.0 -> w 0.25."""
+        touch = _hand_touch(grazing_frame=False, duplicate=True)
+        contacts = touch_frame_penetrating_contacts(touch, 2, 1.0)
+        _assert_exactly_equal("verts", contacts.vertex_idx, np.array([0, 1]))
+        _assert_exactly_equal("weights", contacts.weights, np.array([0.25, 1.0]))
+
+
+# ----------------------------------------------------------------------
+# 6.1 — the unweighted baseline at alpha = 0
 # ----------------------------------------------------------------------
 
 class TestAlphaZeroReproducesTheBaselineExactly:
-    """The weighted estimator at ``alpha = 0`` == the frozen unweighted estimator."""
+    """At ``alpha = 0`` == the frozen unweighted estimator over penetrating frames."""
 
     @pytest.mark.parametrize("neuron_mode", ["iff", "spike"])
     @pytest.mark.parametrize("name,make_touch,n_verts", _TOUCHES)
@@ -144,46 +269,57 @@ class TestAlphaZeroReproducesTheBaselineExactly:
     ):
         touch = make_touch()
         maps = _compute_touch_rf(touch, n_verts, neuron_mode, 0.0)
-        want_mean, want_max = _legacy_compute_touch_rf(touch, n_verts, neuron_mode)
+        want_mean, want_max = _legacy_compute_touch_rf(
+            _penetrating_only(touch), n_verts, neuron_mode
+        )
         _assert_pairs_exactly_equal(f"{name}/{neuron_mode} mean", maps.mean_pairs, want_mean)
         _assert_pairs_exactly_equal(f"{name}/{neuron_mode} max", maps.max_pairs, want_max)
 
+    def test_the_worked_example_needs_no_preprocessing(self):
+        """No duplicates and no grazing: identical to the untouched legacy run."""
+        touch = fixtures.worked_example_touch()
+        n_verts = fixtures.WORKED_EXAMPLE_N_VERTICES
+        maps = _compute_touch_rf(touch, n_verts, "iff", 0.0)
+        want_mean, want_max = _legacy_compute_touch_rf(touch, n_verts, "iff")
+        _assert_pairs_exactly_equal("mean", maps.mean_pairs, want_mean)
+        _assert_pairs_exactly_equal("max", maps.max_pairs, want_max)
+
     @pytest.mark.parametrize("name,make_touch,n_verts", _TOUCHES)
     def test_every_weight_is_exactly_one(self, name, make_touch, n_verts):
-        """The mechanism, not just the result.
-
-        Equality of the *outputs* could in principle survive a subtly wrong
-        weight vector (any constant weight cancels between numerator and
-        denominator). This asserts the vector itself, so ``alpha = 0`` is
-        pinned as "all weights are 1", not merely "the answer came out the
-        same".
-        """
+        """The mechanism, not just the result: every penetrating weight is 1."""
         touch = make_touch()
         for fi, verts in enumerate(touch.frame_vertex_indices):
             if len(verts) == 0:
                 continue
-            weights = touch_frame_weights(touch, fi, 0.0)
+            contacts = touch_frame_penetrating_contacts(touch, fi, 0.0)
             _assert_exactly_equal(
                 f"{name} frame {fi} weights",
-                weights,
-                np.ones(len(verts), dtype=np.float64),
+                contacts.weights,
+                np.ones(len(contacts.vertex_idx), dtype=np.float64),
             )
 
     @pytest.mark.parametrize("name,make_touch,n_verts", _TOUCHES)
-    def test_weight_sum_is_the_contact_count(self, name, make_touch, n_verts):
-        """``weight_sum`` at ``alpha = 0`` *is* the old ``contact_count``.
-
-        The field was renamed when its definition changed. At ``alpha = 0`` the
-        two definitions coincide, which is what makes the renamed field readable
-        against an old figure — and is the only alpha at which that is true.
-        """
+    def test_n_pen_counts_each_frame_once(self, name, make_touch, n_verts):
+        """``n_pen`` = distinct penetrating (frame, vertex) pairs; at ``alpha = 0``
+        ``weight_sum`` equals it."""
         touch = make_touch()
         maps = _compute_touch_rf(touch, n_verts, "iff", 0.0)
-        counts = np.zeros(n_verts, dtype=np.float64)
-        for verts in touch.frame_vertex_indices:
-            np.add.at(counts, verts, 1.0)
-        idx, weight_sums = _split_pairs(maps.weight_sum_pairs)
-        _assert_exactly_equal(f"{name} weight_sum", weight_sums, counts[idx])
+        counts = np.zeros(n_verts, dtype=np.int64)
+        for verts in _penetrating_only(touch).frame_vertex_indices:
+            np.add.at(counts, verts, 1)
+        idx, n_pen = _split_pairs(maps.n_penetrating_frames_pairs)
+        _assert_exactly_equal(f"{name} n_pen", n_pen, counts[idx].astype(np.float64))
+        _, weight_sums = _split_pairs(maps.weight_sum_pairs)
+        _assert_exactly_equal(f"{name} weight_sum", weight_sums, n_pen)
+
+    def test_the_duplicate_fixture_really_has_a_duplicate(self):
+        """Non-vacuity: frame 1 of the NaN/duplicate fixture lists v3 twice, so
+        collapsing it must change ``n_pen`` relative to the entry count."""
+        touch = fixtures.nan_and_duplicate_touch()
+        maps = _compute_touch_rf(touch, fixtures.NAN_AND_DUPLICATE_N_VERTICES, "iff", 0.0)
+        n_pen = dict(maps.n_penetrating_frames_pairs)
+        # v5 is listed 3x on frame 4 and once on frame 3 -> 2 frames, not 4.
+        assert n_pen[5] == 2
 
 
 # ----------------------------------------------------------------------
@@ -196,14 +332,10 @@ def _grazing_touch() -> TouchEvent:
     ``signed_depth_mm`` is positive-or-zero for v3 — the point sat on or just
     above the surface — so its penetration is ``<= 0`` and clamps to ``0``.
 
-    * ``alpha = 0``: ``0.0 ** 0.0 == 1.0`` exactly, so v3 still weighs 1 and is
-      credited exactly as the unweighted map credits it.
-    * ``alpha > 0``: v3's weights are all 0, its ``sum(w)`` is 0, and it has **no
-      estimate** — the estimator drops it and counts it rather than emitting
-      ``0/0`` or backfilling from the unweighted mean.
-
-    Both halves are asserted below; the second is what makes the first a
-    statement about IEEE arithmetic rather than an accident.
+    v3 is never pressed in, so ``n_pen = 0`` and it has **no estimate** at every
+    alpha — even at ``alpha = 0``, where ``0.0 ** 0.0 == 1.0`` gives its entries a
+    weight of 1: grazing entries are dropped before the reduction, not weighted
+    to zero.
     """
     frame_vertices = [
         np.array([0, 1, 2], dtype=np.int64),
@@ -226,64 +358,28 @@ def _grazing_touch() -> TouchEvent:
             np.array([-2.0, -1.0, 0.5], dtype=np.float64),
             np.array([-4.0, -2.0, 0.0], dtype=np.float64),
         ],
+        frame_is_measured=[np.ones(3, dtype=bool), np.ones(3, dtype=bool)],
         frame_spikes=np.array([True, False], dtype=bool),
         frame_iff=np.array([10.0, 30.0], dtype=np.float64),
     )
 
 
-class TestClampedGrazingContactsAtAlphaZero:
-    """``max(p, 0)`` is ``0.0`` and ``0.0 ** 0 == 1.0`` — grazing still weighs 1."""
+class TestGrazingContactsHaveNoEstimateAtEveryAlpha:
+    """A vertex never pressed in has no estimate — at ``alpha = 0`` too."""
 
-    def test_zero_penetration_weighs_exactly_one(self):
+    def test_zero_penetration_still_weighs_one_in_vertex_weights(self):
+        """The unit fact is unchanged; the reduction, not the weight, drops it."""
         weights = vertex_weights(np.array([2.0, 1.0, 0.0, -0.5]), 0.0)
         _assert_exactly_equal(
             "grazing weights", weights, np.ones(4, dtype=np.float64)
         )
 
-    def test_a_grazing_vertex_is_credited_exactly_as_before(self):
-        """End to end: the grazing vertex's mean equals the unweighted mean.
-
-        ``vertex_weights`` returning ones is a unit fact; this is the one that
-        matters — a grazing contact reaches the saved map at ``alpha = 0`` with
-        the same value it always had, rather than being dropped or zeroed.
-        """
-        touch = _grazing_touch()
-        maps = _compute_touch_rf(touch, 3, "iff", 0.0)
-        want_mean, want_max = _legacy_compute_touch_rf(touch, 3, "iff")
-        _assert_pairs_exactly_equal("grazing mean", maps.mean_pairs, want_mean)
-        _assert_pairs_exactly_equal("grazing max", maps.max_pairs, want_max)
-        # The grazing vertex is present and carries the plain average of the two
-        # frames — 20 Hz, exactly as the unweighted estimator gives it.
-        assert dict(maps.mean_pairs)[2] == 20.0
-
-    @pytest.mark.parametrize("alpha", [0.5, 1.0, 2.0])
-    def test_the_same_vertex_has_no_estimate_above_alpha_zero(self, alpha):
-        """``alpha = 0`` is the *only* exponent at which grazing is harmless.
-
-        Above it the vertex accumulates zero total weight and the weighted
-        estimator is undefined there — no penetration evidence, so no number.
-        It is dropped from all four lists and counted; it is **not** backfilled
-        from the unweighted mean, because mixing two estimators in one map is
-        the failure this policy exists to prevent, and it does **not** halt the
-        run, because "no estimate" is a fact about one vertex rather than a
-        broken input.
-        """
+    @pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0, 2.0])
+    def test_the_grazing_vertex_is_dropped_and_counted(self, alpha):
         touch = _grazing_touch()
         maps = _compute_touch_rf(touch, 3, "iff", alpha)
         assert [i for i, _ in maps.mean_pairs] == [0, 1]
-        assert maps.n_no_estimate_zero_weight == 1
-        assert maps.n_no_estimate_nan_value == 0
-
-    def test_nothing_is_excluded_at_alpha_zero(self):
-        """The invariant the exclusion must never touch.
-
-        At ``alpha = 0`` every weight is exactly ``1.0``, so a contacted vertex
-        cannot reach ``sum(w) == 0`` and the zero-weight count is necessarily 0
-        — on the fixture built specifically to produce one above 0.
-        """
-        maps = _compute_touch_rf(_grazing_touch(), 3, "iff", 0.0)
-        assert [i for i, _ in maps.mean_pairs] == [0, 1, 2]
-        assert maps.n_no_estimate_zero_weight == 0
+        assert maps.n_no_estimate_no_penetrating_frame == 1
         assert maps.n_no_estimate_nan_value == 0
 
 
@@ -323,17 +419,20 @@ def _fake_playback(n_vertices: int, touches, sidecar: str) -> PlaybackData:
 def _legacy_backed_compute(touch, n_vertices, neuron_mode, depth_weight_alpha):
     """Stand-in for ``_compute_touch_rf`` that runs the **frozen** estimator.
 
-    The confidence channel did not exist before the weighting, so it is returned
-    empty and is not part of the comparison: the parity claim is about
-    ``rf_data``, the array the maps themselves live in. The no-estimate counts
-    are returned as ``0`` for the same reason, and because the legacy estimator
-    could not produce a zero-weight vertex: it had no weights.
+    It is handed the touch reduced to its penetrating frame set
+    (``_penetrating_only``), which is the set the current estimator averages
+    over at ``alpha = 0``. The confidence channel did not exist before the
+    weighting, so it is returned empty and is not part of the comparison: the
+    parity claim is about ``rf_data``. The no-estimate counts are ``0`` for the
+    same reason.
     """
     assert depth_weight_alpha == 0.0, (
         "the legacy estimator has no alpha; this shim is only valid at 0.0"
     )
-    mean_pairs, max_pairs = _legacy_compute_touch_rf(touch, n_vertices, neuron_mode)
-    return TouchRFMaps(mean_pairs, max_pairs, [], [], 0, 0)
+    mean_pairs, max_pairs = _legacy_compute_touch_rf(
+        _penetrating_only(touch), n_vertices, neuron_mode
+    )
+    return TouchRFMaps(mean_pairs, max_pairs, [], [], [], 0, 0)
 
 
 @pytest.fixture
@@ -360,9 +459,9 @@ def rf_stage(tmp_path, monkeypatch):
 
     n_vertices = fixtures.NAN_AND_DUPLICATE_N_VERTICES
     # The grazing touch is in the stage fixture on purpose: it is the only one
-    # that produces a contacted vertex with zero total weight above alpha = 0, so
-    # without it the sentinel's ``no_estimate_vertices`` block could only ever be
-    # pinned at 0 and a counter that never counted would pass.
+    # that produces a contacted vertex that was never pressed in, so without it
+    # the sentinel's ``no_estimate_vertices`` block could only ever be pinned at
+    # 0 and a counter that never counted would pass.
     touches = [
         fixtures.worked_example_touch(),
         fixtures.nan_and_duplicate_touch(),
@@ -376,7 +475,9 @@ def rf_stage(tmp_path, monkeypatch):
         lambda **_k: _fake_playback(n_vertices, touches, sidecar),
     )
 
-    def _run(alpha: float, run_name: str, legacy: bool = False) -> dict:
+    def _run(
+        alpha: float, run_name: str, legacy: bool = False, force: bool = True
+    ) -> dict:
         output_dir = analysed_dir(tmp_path, SPATIAL_MAP_SINGLE_TOUCH) / run_name
         if legacy:
             monkeypatch.setattr(pipe, "_compute_touch_rf", _legacy_backed_compute)
@@ -384,7 +485,7 @@ def rf_stage(tmp_path, monkeypatch):
             input_items=[(csv_path, tmp_path)],
             output_dir=output_dir,
             depth_weight_alpha=alpha,
-            force=True,
+            force=force,
             preparation_dir=preparation_dir,
             contact_depth_field={
                 "blocks_stage_dir": "blocks_rf_centered",
@@ -406,7 +507,12 @@ def rf_stage(tmp_path, monkeypatch):
                     "touch_id_map": data["touch_id_map"].item(),
                     "rf_data": data["rf_data"].item(),
                     "rf_weight_sum": data["rf_weight_sum"].item(),
+                    "rf_n_penetrating_frames": data[
+                        "rf_n_penetrating_frames"
+                    ].item(),
+                    "rf_estimator": str(data["rf_estimator"]),
                 }
+        out["output_dir"] = output_dir / session_id
         out["summary"] = json.loads(
             (output_dir / session_id / "single_touch_rf_summary.json").read_text(
                 encoding="utf-8"
@@ -418,7 +524,8 @@ def rf_stage(tmp_path, monkeypatch):
 
 
 class TestSavedMapsAreByteIdenticalAtAlphaZero:
-    """``single_touch_rf_maps_*.npz`` at ``alpha = 0`` == the unweighted stage's."""
+    """``single_touch_rf_maps_*.npz`` at ``alpha = 0`` == the unweighted stage's,
+    run over the penetrating frame set."""
 
     def test_rf_data_is_byte_identical(self, rf_stage):
         weighted = rf_stage(0.0, "weighted_alpha0")
@@ -457,38 +564,59 @@ class TestSavedMapsAreByteIdenticalAtAlphaZero:
         """
         assert rf_stage(0.0, "recorded")["summary"]["depth_weight_alpha"] == 0.0
 
-    def test_the_sentinel_reports_no_excluded_vertices_at_alpha_zero(self, rf_stage):
-        """The invariant, read off the artifact.
+    @pytest.mark.parametrize("alpha", [0.0, 1.0])
+    def test_the_sentinel_counts_the_never_pressed_vertices(self, rf_stage, alpha):
+        """Excluded *and reported*, at every alpha.
 
-        At ``alpha = 0`` every weight is exactly ``1.0``, so no contacted vertex
-        can reach ``sum(w) == 0`` — including the grazing touch, which is in this
-        fixture precisely because it produces one above 0. The count is therefore
-        necessarily 0, which is what makes "the exclusion policy cannot move an
-        alpha = 0 map" a checked fact rather than an argument.
+        The grazing touch contributes exactly one vertex never pressed in (v2,
+        grazing in both its frames).
         """
-        summary = rf_stage(0.0, "no_estimate_alpha0")["summary"]
+        summary = rf_stage(alpha, f"no_estimate_alpha{alpha}")["summary"]
         block = summary["no_estimate_vertices"]
-        assert block["zero_total_weight"] == 0
-        assert block["touches_with_zero_total_weight"] == 0
-        assert block["total"] == block["nan_neuron_value"]
-
-    def test_the_sentinel_counts_the_vertices_excluded_at_alpha_one(self, rf_stage):
-        """Excluded *and reported* — the exclusion is not silent.
-
-        A vertex dropped from the map is indistinguishable from one never touched
-        once the pairs are on disk, so the sentinel carries the count next to the
-        ``depth_weight_alpha`` that produced it. The grazing touch contributes
-        exactly one zero-weight vertex (v2, grazing in both its frames).
-        """
-        summary = rf_stage(1.0, "no_estimate_alpha1")["summary"]
-        block = summary["no_estimate_vertices"]
-        assert block["zero_total_weight"] == 1
-        assert block["touches_with_zero_total_weight"] == 1
+        assert block["no_penetrating_frame"] == 1
+        assert block["touches_with_no_penetrating_frame"] == 1
         assert block["total"] == (
-            block["zero_total_weight"] + block["nan_neuron_value"]
+            block["no_penetrating_frame"] + block["nan_neuron_value"]
         )
-        # It sits alongside the exponent because it is a function of it.
-        assert summary["depth_weight_alpha"] == 1.0
+        assert summary["depth_weight_alpha"] == alpha
+
+    def test_the_estimator_is_recorded_in_every_artifact(self, rf_stage):
+        run = rf_stage(1.0, "provenance")
+        assert run["summary"]["rf_estimator"] == SINGLE_TOUCH_RF_ESTIMATOR
+        for metric in ("mean", "max"):
+            assert run[metric]["rf_estimator"] == SINGLE_TOUCH_RF_ESTIMATOR
+            # n_pen is vertex-aligned with rf_data, touch by touch.
+            for tid, pairs in run[metric]["rf_data"].items():
+                n_pen = run[metric]["rf_n_penetrating_frames"][tid]
+                assert [i for i, _ in n_pen] == [i for i, _ in pairs]
+                assert all(isinstance(n, int) and n >= 1 for _, n in n_pen)
+
+    def test_a_stale_sentinel_is_recomputed_not_skipped(self, rf_stage):
+        """Outputs newer than their input, but from another estimator, are stale."""
+        first = rf_stage(1.0, "stale")
+        sentinel = first["output_dir"] / "single_touch_rf_summary.json"
+        summary = first["summary"]
+        del summary["rf_estimator"]
+        sentinel.write_text(json.dumps(summary), encoding="utf-8")
+        rerun = rf_stage(1.0, "stale", force=False)
+        assert rerun["summary"]["rf_estimator"] == SINGLE_TOUCH_RF_ESTIMATOR
+
+    def test_readers_refuse_a_file_without_the_estimator(self, rf_stage, tmp_path):
+        run = rf_stage(1.0, "reader_check")
+        npz_path = run["output_dir"] / "single_touch_rf_maps_mean.npz"
+        with np.load(npz_path, allow_pickle=True) as data:
+            require_single_touch_rf_estimator(data, npz_path)
+            old = {k: data[k] for k in data.files if k != "rf_estimator"}
+        old_path = tmp_path / "old_maps.npz"
+        np.savez(old_path, **old)
+        with np.load(old_path, allow_pickle=True) as data:
+            with pytest.raises(ValueError, match="rf_estimator"):
+                require_single_touch_rf_estimator(data, old_path)
+        other_path = tmp_path / "other_maps.npz"
+        np.savez(other_path, rf_estimator="weighted_mean", **old)
+        with np.load(other_path, allow_pickle=True) as data:
+            with pytest.raises(ValueError, match="weighted_mean"):
+                require_single_touch_rf_estimator(data, other_path)
 
     def test_alpha_one_actually_moves_the_map(self, rf_stage):
         """The negative control.
@@ -545,11 +673,27 @@ class TestPlaybackViewerAgreesWithTheSavedMap:
         n_frames = len(touch.frame_iff)
 
         iff_accum, _ = replay_touch_frames(touch, n_frames, n_verts, alpha)
-        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum)
+        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count)
 
         maps = _compute_touch_rf(touch, n_verts, "iff", alpha)
         idx, saved = _split_pairs(maps.mean_pairs)
         _assert_exactly_equal(f"{name} alpha={alpha}", drawn[idx], saved)
+
+    @pytest.mark.parametrize("alpha", [0.0, 1.0])
+    def test_the_viewers_n_pen_is_the_saved_n_pen(self, alpha):
+        touch = fixtures.nan_and_duplicate_touch()
+        n_verts = fixtures.NAN_AND_DUPLICATE_N_VERTICES
+        iff_accum, spike_accum = replay_touch_frames(
+            touch, len(touch.frame_iff), n_verts, alpha
+        )
+        _assert_exactly_equal(
+            "channel n_pen", iff_accum.point_count, spike_accum.point_count
+        )
+        maps = _compute_touch_rf(touch, n_verts, "iff", alpha)
+        idx, saved = _split_pairs(maps.n_penetrating_frames_pairs)
+        _assert_exactly_equal(
+            f"n_pen alpha={alpha}", iff_accum.point_count[idx].astype(np.float64), saved
+        )
 
     @pytest.mark.parametrize("alpha", [0.0, 1.0])
     def test_the_viewers_weight_sum_is_the_saved_weight_sum(self, alpha):
@@ -574,7 +718,11 @@ class TestPlaybackViewerAgreesWithTheSavedMap:
     @pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0, 2.0])
     @pytest.mark.parametrize(
         "name,make_touch,n_verts",
-        _TOUCHES + [("grazing", _grazing_touch, 3)],
+        _TOUCHES
+        + [
+            ("grazing", _grazing_touch, 3),
+            ("hand", lambda: _hand_touch(grazing_frame=True, duplicate=True), 3),
+        ],
     )
     def test_the_viewer_and_the_estimator_agree_on_which_vertices_have_no_estimate(
         self, name, make_touch, n_verts, alpha
@@ -593,7 +741,7 @@ class TestPlaybackViewerAgreesWithTheSavedMap:
         n_frames = len(touch.frame_iff)
 
         iff_accum, _ = replay_touch_frames(touch, n_frames, n_verts, alpha)
-        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum)
+        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count)
 
         contacted = contacted_vertices(touch, n_frames)
         grey_on_screen = set(contacted[np.isnan(drawn[contacted])].tolist())
@@ -609,25 +757,22 @@ class TestPlaybackViewerAgreesWithTheSavedMap:
         # Painted grey, and *counted* — the exclusion is reported on both sides,
         # split the same way, so neither is silent about it.
         counts = no_estimate_summary(
-            iff_accum.value_sum, iff_accum.weight_sum, touch, n_frames
+            iff_accum.value_sum, iff_accum.point_count, touch, n_frames
         )
-        assert counts.zero_weight == maps.n_no_estimate_zero_weight
+        assert counts.no_penetrating_frame == maps.n_no_estimate_no_penetrating_frame
         assert counts.nan_value == maps.n_no_estimate_nan_value
         assert counts.total == len(missing_from_the_file)
 
-    @pytest.mark.parametrize("alpha", [0.5, 1.0, 2.0])
+    @pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0, 2.0])
     def test_a_grazing_only_vertex_is_grey_and_never_a_low_value(self, alpha):
-        """The failure this replaces: painting "no evidence" as "weak response".
+        """Painting "never pressed in" as "weak response" is the failure guarded.
 
-        v2 of the grazing fixture accumulates zero weight above ``alpha = 0``. A
-        fallback to the unweighted mean would have put 20 Hz on it and a
-        ``0/0 -> 0.0`` would have put a cold-but-real value on it; both would read
-        as a measured response at the edge of the receptive field. It must be
-        NaN, which the plotter paints grey.
+        v2 of the grazing fixture is never pressed in. It must be NaN, which the
+        plotter paints grey, at every alpha.
         """
         touch = _grazing_touch()
         iff_accum, _ = replay_touch_frames(touch, len(touch.frame_iff), 3, alpha)
-        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum)
+        drawn = mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count)
         assert np.isnan(drawn[2])
         assert not np.isnan(drawn[0]) and not np.isnan(drawn[1])
 

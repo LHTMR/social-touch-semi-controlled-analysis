@@ -237,3 +237,15 @@ def test_downstream_consumers_still_depend_on_barrier_only():
         assert list(_TASKS[consumer]["depends_on"]) == [_BARRIER_NODE], (
             f"{consumer}.depends_on must remain [{_BARRIER_NODE}] (unchanged by Phase 4)"
         )
+
+
+@pytest.mark.parametrize("dag_yaml", _ALL_DAG_YAMLS, ids=lambda p: p.name)
+def test_boundary_consumers_ask_only_for_extracted_iff_metrics(dag_yaml):
+    # A consumer asking for a metric the barrier does not extract fails deep in
+    # its pipeline (missing iff_<metric>/ tree); the committed configs must agree.
+    from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (
+        validate_boundary_iff_metrics,
+    )
+    with open(dag_yaml, "r", encoding="utf-8") as f:
+        tasks = YAML(typ="safe").load(f)["tasks"]
+    validate_boundary_iff_metrics(tasks)

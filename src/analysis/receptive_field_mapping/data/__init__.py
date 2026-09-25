@@ -24,6 +24,15 @@ from .contact_depth_field_io import (
     forearm_ply_path_for_sidecar,
     validate_depth_field_schema,
 )
+from .contact_depth_field_interpolated_io import (
+    InterpolatedDepthFieldError,
+    interpolated_depth_field_path_for_csv,
+    iter_block_row_groups,
+    read_block_metadata,
+    read_block_rows,
+    read_session_metadata,
+    read_session_rows,
+)
 from .vertex_accumulator import (
     AccumResult,
     empty_accumulator,
@@ -32,13 +41,17 @@ from .vertex_accumulator import (
 )
 from .vertex_estimate import (
     NoEstimateCounts,
-    attributed_mean_or_nan,
+    weighted_sum_over_penetrating_frames_or_nan,
     has_estimate,
     count_no_estimate,
-    count_zero_credit,
 )
 from .vertex_weights import vertex_weights
-from .touch_frame_weights import touch_frame_weights, touch_label
+from .touch_frame_weights import (
+    PenetratingContacts,
+    touch_frame_penetrating_contacts,
+    touch_frame_weights,
+    touch_label,
+)
 from .rf_extraction_io import (
     RF_CAMERA_SETTINGS_FILENAME,
     load_neuron_contacts,
@@ -127,6 +140,14 @@ __all__ = [
     "depth_field_path_for_csv",
     "forearm_ply_path_for_sidecar",
     "validate_depth_field_schema",
+    # contact_depth_field_interpolated_io
+    "InterpolatedDepthFieldError",
+    "interpolated_depth_field_path_for_csv",
+    "iter_block_row_groups",
+    "read_block_metadata",
+    "read_block_rows",
+    "read_session_metadata",
+    "read_session_rows",
     # vertex_accumulator
     "AccumResult",
     "empty_accumulator",
@@ -134,14 +155,15 @@ __all__ = [
     "accumulate_vertex_values_into",
     # vertex_estimate
     "NoEstimateCounts",
-    "attributed_mean_or_nan",
+    "weighted_sum_over_penetrating_frames_or_nan",
     "has_estimate",
     "count_no_estimate",
-    "count_zero_credit",
     # vertex_weights
     "vertex_weights",
     # touch_frame_weights
     "touch_frame_weights",
+    "touch_frame_penetrating_contacts",
+    "PenetratingContacts",
     "touch_label",
     # rf_extraction_io
     "RF_CAMERA_SETTINGS_FILENAME",

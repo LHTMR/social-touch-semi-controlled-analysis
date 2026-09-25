@@ -174,6 +174,11 @@ value[v] = sum_frames(w * IFF) / sum_frames(w)         # accumulator, knows noth
 n_eff[v] = (sum w)^2 / sum(w^2)                        # confidence, separate channel
 ```
 
+> **Superseded 2026-09-24 (D-npen below).** The estimator is now
+> `value[v] = sum_{frames with p(v) > 0}(w * IFF) / n_pen[v]`, `n_pen` = number of frames in which
+> the vertex was pressed in. The paragraphs below describe the weight-sum estimator as designed and
+> shipped until then; the weight function and `n_eff` are unchanged.
+
 The denominator is the **weight sum**, never the frame count. Dividing by the count would leave the
 weight in the result as a scale factor and the number would stop being a firing rate: a vertex
 touched three times at 100 Hz must report 100 Hz whatever its weights were.
@@ -210,7 +215,7 @@ each contact patch in the real data, this feature produces today's map at every 
 | Approach | Pros | Cons | Decision |
 |---|---|---|---|
 | **A: `sum(w*IFF) / sum(w)`** | Stays in Hz; single-frame vertices provably invariant; peak lands on v3; no tuning knob | A chronically-shallow vertex reports a normal rate, which reads as wrong until the mechanism is understood | **Chosen** |
-| B: `sum(w*IFF) / N` | Damps always-shallow vertices strongly (v6: 63.3 to 7.83); `alpha=0` parity needs no extra condition | **Peak moves to v7, not v3.** Damping v6 and inflating v7 are the same operation. v7 is deep because of stroke geometry and arm curvature, not the neuron — so this imports stimulus geometry into the RF map. Output is no longer in Hz | Rejected |
+| B: `sum(w*IFF) / N` | Damps always-shallow vertices strongly (v6: 63.3 to 7.83); `alpha=0` parity needs no extra condition | **Peak moves to v7, not v3.** Damping v6 and inflating v7 are the same operation. v7 is deep because of stroke geometry and arm curvature, not the neuron — so this imports stimulus geometry into the RF map. Output is no longer in Hz | Rejected 2026-08-21; **adopted 2026-09-24** with `N = n_pen` (D-npen) |
 | C: `sum(w*IFF) / (sum(w) + k)` | Damps v6 (to 17.28 at `k = 1`) *and* keeps the peak on v3 | `k` is a tuning knob that can move the peak — v3 leads v7 only while `k < 1.53` on the worked example. A parameter that decides where the receptive field is must be chosen on principle. Weakens parity: needs both `alpha=0` and `k=0` | Rejected for now |
 | Sum-normalise: `d**a / sum(d**a)` | Each frame contributes equal total evidence at every alpha | At `alpha=0` gives `1/K`, not 1 — **destroys the baseline anchor**. Collapses a frame's contribution from `K` to `1`, a far more violent change than requested | Rejected |
 | Softmax `exp(d/T)` | Spans the same limits | `T` carries units of mm and needs retuning per session; normalised powers are scale-invariant | Rejected (brainstorm section 4) |
@@ -218,8 +223,95 @@ each contact patch in the real data, this feature produces today's map at every 
 | Weight the pipeline only, leave 9 copies | Smallest diff | Viewer windows would draw the v2-peaked map while saved files hold the v3-peaked one — the one failure mode that actively misleads, and this feature is judged by eye | Rejected |
 | Choose alpha by visual sharpness | Cheap | Sharpness improves under *any* concentration of credit, correct or not | Rejected (brainstorm section 4) |
 | Recover `vertex_id` by KDTree | Avoids threading depth through the cache | Contract forbids it; measured 29 mm off-surface at touch boundaries. **A third KDTree site existed at `touch_playback_data.py:521,568`** — not either of the two listed as out of scope, and the one the entire depth design depended on. It is **deleted**, not reconciled, in Phase 2.5 | Rejected (data contract) |
-| **Join on `frame_index` value + ordered position within that frame** | Exact by construction: row k of a frame *is* point k of that frame's `contact_points` cell, so `vertex_id` and `signed_depth_mm` come off a single row with no matching step and no tolerance. The parent repo declares `frame_index` the only exact join key the two artifacts share and enforces the per-frame row-count agreement after every stage (`assert_row_counts_agree_with_csv`) | Requires `frame_index` to survive to the CSV — it is dropped at `preparation_pipeline.py:32` — and requires this repo to re-assert the per-frame count itself | **Chosen** |
+| **Join on `frame_index` value + ordered position within that frame** (superseded 2026-09-24 by the (`block_order_id`, `block_row`) join to the interpolated contact depth field — `contact-interpolation-adoption.md`) | Exact by construction: row k of a frame *is* point k of that frame's `contact_points` cell, so `vertex_id` and `signed_depth_mm` come off a single row with no matching step and no tolerance. The parent repo declares `frame_index` the only exact join key the two artifacts share and enforces the per-frame row-count agreement after every stage (`assert_row_counts_agree_with_csv`) | Requires `frame_index` to survive to the CSV — it is dropped at `preparation_pipeline.py:32` — and requires this repo to re-assert the per-frame count itself | **Chosen** |
 | Match `vertex_id` between the KDTree assignment and the sidecar, as a cross-check | Would look like a safety net | The KDTree assigns a *different* vertex from the one the sidecar recorded — that discrepancy **is** the 29 mm error, not a symptom of some other bug. A check that cannot pass is not a check: it would either be disabled or would block every session | Rejected |
+
+### Decision D-npen (2026-09-24): divide by the number of penetrating frames
+
+**Requested by the researcher:** "change step 4 to be by the number of frames where the vertex was part of
+the contact, meaning number of frames where the vertex had a depth > 0". Implemented on
+`feature/contact-interpolation-adoption`.
+
+**Estimator** (`SINGLE_TOUCH_RF_ESTIMATOR = "weighted_sum_over_penetrating_frames"`, in
+`analysis.pipeline.shared_constants`), per touch and vertex `v`:
+
+```
+p_f(v)    = -signed_depth_mm, one value per (frame, vertex) after duplicates collapse to the deepest
+w_f(v)    = (p_f(v) / max_u p_f(u)) ** alpha                  # unchanged
+n_pen[v]  = #{frames f : p_f(v) > 0}
+value[v]  = sum_{f : p_f(v) > 0} w_f(v) * IFF_f / n_pen[v]
+max[v]    = max_{f : p_f(v) > 0} IFF_f                         # unweighted, same frame set
+```
+
+Worked check: pressed in on four frames at weights 1, 1, 0.25, 0.25 while IFF was 40, 40, 10, 10 Hz
+gives `(40 + 40 + 2.5 + 2.5) / 4 = 21.25`; the weight-sum estimator gave `85 / 2.5 = 34`. A fifth,
+grazing frame (p = 0, IFF 50) changes neither. At `alpha = 0` every penetrating weight is 1 and the
+value is the plain mean IFF over the penetrating frames (25 Hz in the example).
+
+**Why it was kept despite the consequences (the researcher, 2026-09-24).** The goal of this weighting is to
+remove edge cases: the current dataset does not cover the forearm fully, so a vertex that was only
+ever pressed lightly (the rim of a contact patch) would otherwise report the full firing rate of the
+frames it happened to fall in. Dividing by `n_pen` shrinks such vertices by their mean weight. The
+depth-times-rate confound below was explained with a worked example (spot A lightly pressed at 60 Hz
+scores 18; spot B deeply pressed at 30 Hz scores 30) and accepted. Known limit: shrinkage is by mean
+depth, not by amount of data — a vertex pressed deeply in a single frame (`n_pen = 1`; 1.6 % of
+ST13-03 vertex-touches) keeps its full value. This is consistent with the earlier framing of this map
+as an **envelope** to be normalised and combined with the max map
+(`docs/development/brainstorms/rf-depth-weighted-envelope.md`, main checkout).
+
+**Consequences — know these before reading a map.** This is alternative B above, whose rejection
+reasons still hold as facts: on the worked example the peak moves to v7 (always deep, 59 Hz), not to
+v3 (47 Hz); v6 (always shallow) drops from 63.3 to 7.8 Hz. The value is a depth-attenuated rate,
+`<=` the plain mean over the same frames, and no longer "Hz of firing while touched". It confounds
+the neuron's response with how deeply each vertex was pressed.
+
+**Grazing.** A frame where the vertex is listed but `p <= 0` contributes to neither the numerator nor
+`n_pen`. This is enforced by dropping those entries before accumulation
+(`touch_frame_penetrating_contacts`), not by their weight: at `alpha = 0` their weight is
+`0.0 ** 0 = 1`, so the weight-sum estimator used to count them at `alpha = 0`. A contacted vertex with
+`n_pen = 0` has **no estimate** at every alpha and is counted in the summary as
+`no_estimate_vertices.no_penetrating_frame` (replaces `zero_total_weight`; its touch count is
+`touches_with_no_penetrating_frame`). This is **not** the parked `attributed_mean_or_nan` variant
+(main checkout, uncommitted), which counted grazing frames in `N` as zero-credit contacts.
+
+**Duplicates.** A measured row can list one `vertex_id` more than once (XY dedup runs before
+`vertex_id` assignment upstream). Since commit `a29b4ba` both entries were carried through and summed:
+the vertex got IFF at weight `w1 + w2` for that frame. Under the weight-sum estimator that was a
+consistent choice, but it **did** double-count: the frame weighed `w1 + w2` against the vertex's other
+frames (so the mean was biased towards the duplicated frame), and `weight_sum`/`n_eff` counted two
+contributions. With a frame-count divisor it would also count the frame twice in `N`. Decision: collapse
+each `(frame, vertex)` to its **deepest** entry before weighting — the producer's own "deepest wins"
+rule (dedup survivors, colliding morph paths) — so each pair contributes one `w * IFF` and one count.
+`d_max` is unaffected because the deepest entry always survives. Effect: in frames with a duplicate the
+vertex's weight drops from `w1 + w2` to `max(w1, w2)`; everywhere else nothing changes. Duplicates occur
+only on measured (Kinect anchor) rows; interpolated rows are already one entry per vertex.
+
+**Max map — changed.** It was the unweighted maximum over every frame that *listed* the vertex, grazing
+ones included. It is now the unweighted maximum over the penetrating frames, the mean's frame set, so a
+frame that only grazed a vertex cannot set its maximum while contributing nothing to its mean, and a
+grazing-only vertex (no mean) is absent from both maps as before. Weights still play no part in it.
+
+**Provenance and invalidation.** Both `single_touch_rf_maps_{mean,max}.npz` carry `rf_estimator` and
+`rf_n_penetrating_frames` (per-vertex `n_pen`, vertex-aligned with `rf_data`; `mean * n_pen`
+recovers `sum(w * IFF)`), plus `rf_weight_sum`, `rf_n_eff`, `depth_weight_alpha` as before.
+`single_touch_rf_summary.json` carries `rf_estimator`. Every reader of the `.npz`
+(`load_population_rf_data`, `load_single_touch_rf_data`, `precompute_forearm_slim_uv`) calls
+`require_single_touch_rf_estimator` and raises on a file without the key or with another value — no
+version detection. The stage recomputes a session whose sentinel is newer than its input but names
+another (or no) estimator. The playback cache holds per-frame contacts and depths only, so it does not
+depend on the estimator and was not bumped.
+
+**Not affected.** `rf_population_heatmap.compute_rf_heatmap`, the feature-space and population
+explorers use the accumulator's `weight_sum` with all-ones weights as a count across touches or
+contact points; they never read `rf_weight_sum` from the file. `rf_boundary_preparation` and
+`rf_spatial_tuning_pipeline` consume `rf_data` values through `load_population_rf_data` and use no
+weight or count from the file. Their inputs change only because the per-touch values do.
+
+**Tests.** `tests/test_rf_depth_weighting_parity.py::TestTheEstimatorByHand` (21.25 example, grazing
+frame, duplicate, grazing-only vertex, `alpha = 0` plain mean, max over penetrating frames);
+`TestAlphaZeroReproducesTheBaselineExactly` now compares against the frozen legacy estimator run on the
+penetrating, duplicate-collapsed frame set (`fixtures.penetrating_only_touch`); worked-example values in
+`tests/test_vertex_weights.py` re-derived by hand for the new divisor.
 
 ### Architecture & Module Contracts
 

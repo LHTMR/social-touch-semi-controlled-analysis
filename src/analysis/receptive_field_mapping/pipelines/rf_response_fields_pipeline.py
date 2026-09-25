@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.pipeline.output_dirs import (
     SPATIAL_CONFIGURE_STROKE_AXIS,
     TOUCH_PREPARE_SESSIONS,
@@ -148,8 +149,13 @@ def run_response_field_generation(
     output_dir: Path,
     iff_metric: str = "mean",
     use_manual_stroke_axis: bool = False,
+    *,
+    contact_depth_field: dict,
 ) -> None:
     """Generate ``<session>_response_fields.npz`` for each session.
+
+    *contact_depth_field* names the blocks stage holding the interpolated
+    contact depth fields the population contact vertices are read off.
 
     Mirrors ``run_population_response_field_extraction``'s per-session loop and
     ``should_process_task`` mtime skip (via ``boundary_stage_is_up_to_date``),
@@ -212,6 +218,9 @@ def run_response_field_generation(
 
         inputs = load_boundary_inputs(
             session_id, session_output_dir, npz_path, input_paths,
+            depth_blocks_dir=depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field, "run_response_field_generation"
+            ),
         )
 
         if use_manual_stroke_axis:

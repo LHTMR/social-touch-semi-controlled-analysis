@@ -164,14 +164,18 @@ class TestProcessingDagConfig:
         assert not isinstance(value, bool)
         assert tdp.TaskDetailPanel._native_type(value) is float
 
-    def test_the_contact_depth_field_block_survived_the_edit(self):
-        """Phase 2.5's nested block and its explanatory comment are still there."""
-        data = _load_round_trip(PROCESSING_DAG)
-        block = data["tasks"][STAGE]["options"]["contact_depth_field"]
-        assert block["blocks_stage_dir"] == "blocks_rf_centered"
-        assert "block_csv_stem_suffix" not in block
-        text = PROCESSING_DAG.read_text(encoding="utf-8")
-        assert "Where the per-vertex contact-depth-field parquet sidecars live" in text
+    @pytest.mark.parametrize("path", [PROCESSING_DAG, VIEWERS_DAG], ids=lambda p: p.name)
+    def test_the_contact_depth_field_block_is_one_dag_parameter(self, path):
+        """One block per DAG config, read by every contact-vertex task; none per task."""
+        data = _load_round_trip(path)
+        block = data["parameters"]["contact_depth_field"]
+        assert block["blocks_stage_dir"] == "blocks_contact_interpolated"
+        assert all(
+            "contact_depth_field" not in (task.get("options") or {})
+            for task in data["tasks"].values()
+        )
+        text = path.read_text(encoding="utf-8")
+        assert "Where the interpolated contact depth fields live" in text
 
     @pytest.mark.parametrize("path", [PROCESSING_DAG, VIEWERS_DAG], ids=lambda p: p.name)
     def test_both_dag_configs_still_parse(self, path):

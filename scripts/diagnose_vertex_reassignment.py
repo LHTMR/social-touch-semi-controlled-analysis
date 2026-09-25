@@ -21,8 +21,8 @@ Usage
     python scripts/diagnose_vertex_reassignment.py \\
         --session 2022-06-15_ST14-02 \\
         --merged-root  "<db>/3_merged" \\
-        --prepared-csv "<db>/4_analysed/0_foundation/10_prepare_sessions/<session>_prepared.csv" \\
-        [--blocks-stage-dir blocks_rf_centered] \\
+        --prepared-csv "<db>/4_analysed/0_foundation/10_prepare_sessions/<session>_prepared.csv" \
+        [--blocks-stage-dir blocks_contact_interpolated] \
         [--neuron-mode iff]
 
 Every path is an argument. Nothing is discovered, defaulted or guessed.
@@ -73,6 +73,7 @@ def _kdtree_reassign(touch: TouchEvent, forearm_vertices: np.ndarray) -> TouchEv
         frame_vertex_indices=frame_vertex_indices,
         # Depth is untouched: only vertex identity is being reassigned here.
         frame_depths=touch.frame_depths,
+        frame_is_measured=touch.frame_is_measured,
         frame_spikes=touch.frame_spikes,
         frame_iff=touch.frame_iff,
     )
@@ -90,7 +91,7 @@ def main() -> None:
     parser.add_argument("--session", required=True)
     parser.add_argument("--merged-root", required=True, type=Path)
     parser.add_argument("--prepared-csv", required=True, type=Path)
-    parser.add_argument("--blocks-stage-dir", default="blocks_rf_centered")
+    parser.add_argument("--blocks-stage-dir", default="blocks_contact_interpolated")
     parser.add_argument("--neuron-mode", default="iff", choices=("iff", "spike"))
     args = parser.parse_args()
 

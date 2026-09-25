@@ -59,8 +59,25 @@ def _resolve_explorer_load_specs(
     ]
 
 
+def _depth_blocks_dirs(
+    input_items: List[Tuple[Path, Path]], contact_depth_field: Optional[dict], caller: str,
+) -> dict:
+    """``session_id -> <session merged root>/<blocks_stage_dir>`` for every item."""
+    from analysis.receptive_field_mapping.data.interpolated_contacts import (
+        depth_blocks_dir_for,
+    )
+
+    return {
+        session_id_from_path(csv_path): depth_blocks_dir_for(
+            csv_path.parent, contact_depth_field, caller
+        )
+        for csv_path, _ in input_items
+    }
+
+
 def precompute_explorer_caches(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
     max_workers: int = 4,
 ) -> None:
     """Pre-compute .npz sidecar caches for the RF Feature-Space Explorer.
@@ -88,6 +105,9 @@ def precompute_explorer_caches(
     n = len(session_specs)
     if n == 0:
         return
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "precompute_explorer_caches"
+    )
 
     print(
         f"[RF Explorer] Pre-computing caches for {n} session(s)"
@@ -97,7 +117,10 @@ def precompute_explorer_caches(
     def _compute_one(spec: Tuple[str, Path, Path, Path, Path]) -> None:
         session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
         print(f"[RF Explorer] → {session_id} ...", flush=True)
-        load_explorer_data(series_csv, forearm_ply, camera_settings_dir, cache_dir)
+        load_explorer_data(
+            series_csv, forearm_ply, camera_settings_dir, cache_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
+        )
         print(f"[RF Explorer] ✓ {session_id}", flush=True)
 
     with ThreadPoolExecutor(max_workers=min(max_workers, n)) as executor:
@@ -108,6 +131,7 @@ def precompute_explorer_caches(
 
 def launch_feature_space_explorer(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
 ) -> None:
     """Launch the RF Feature-Space Explorer GUI for all sessions in input_items.
 
@@ -131,6 +155,9 @@ def launch_feature_space_explorer(
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_feature_space_explorer: no sessions to display.")
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_feature_space_explorer"
+    )
 
     print(f"[RF Explorer] Loading {n} session(s)...")
 
@@ -138,6 +165,7 @@ def launch_feature_space_explorer(
         session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
         return session_id, load_explorer_data(
             series_csv, forearm_ply, camera_settings_dir, cache_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
         )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
@@ -178,8 +206,8 @@ def launch_touch_playback_explorer(
         session — the same format used throughout the analysis pipeline.
     contact_depth_field:
         Options block naming the blocks stage subdirectory holding the
-        contact-depth-field parquet sidecars.
-        Required: each contact point's vertex identity is read off those sidecars,
+        interpolated contact depth fields.
+        Required: each contact point's vertex identity is read off those parquets,
         so the viewer draws the same assignment the pipeline writes to disk.
     depth_weight_alpha:
         Depth-weighting exponent for the window's heatmap, **keyword-only and
@@ -196,7 +224,7 @@ def launch_touch_playback_explorer(
     from analysis.receptive_field_mapping.gui import TouchPlaybackExplorer
     from PyQt5.QtWidgets import QApplication
 
-    blocks_stage_dir = _require_depth_field_config(contact_depth_field)
+    _require_depth_field_config(contact_depth_field)
 
     session_specs = _resolve_explorer_session_paths(input_items)
     n = len(session_specs)
@@ -205,10 +233,9 @@ def launch_touch_playback_explorer(
 
     # ``csv_path.parent`` is the session's merged output root; the stage subdirectory
     # under it comes from config. No path fragment is composed from repo knowledge.
-    depth_blocks_dir_by_session = {
-        session_id_from_path(csv_path): csv_path.parent / blocks_stage_dir
-        for csv_path, _ in input_items
-    }
+    depth_blocks_dir_by_session = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_touch_playback_explorer"
+    )
 
     print(f"[Touch Playback] Loading {n} session(s)...")
 
@@ -305,6 +332,7 @@ def launch_single_touch_rf_explorer(
 
 def launch_touch_population_explorer(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
     neuron_mode: str = "iff",
     iff_metric: str = "mean",
 ) -> None:
@@ -350,6 +378,9 @@ def launch_touch_population_explorer(
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_touch_population_explorer: no sessions to display.")
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_touch_population_explorer"
+    )
 
     print(f"[Touch Population] Loading {n} session(s)...")
 
@@ -361,7 +392,10 @@ def launch_touch_population_explorer(
 
     def _load_one(arg: Tuple[Tuple[str, Path, Path], Path]) -> Tuple[str, object]:
         (session_id, series_csv, forearm_ply), touch_features_dir = arg
-        return session_id, load_population_data(series_csv, forearm_ply, touch_features_dir=touch_features_dir)
+        return session_id, load_population_data(
+            series_csv, forearm_ply, touch_features_dir=touch_features_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
+        )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
         sessions: List[Tuple[str, object]] = list(executor.map(_load_one, load_args))

@@ -107,6 +107,41 @@ def single_touch_npz_filename(iff_metric: str) -> str:
     return f"single_touch_rf_maps_{iff_metric}.npz"
 
 
+#: Name of the per-touch, per-vertex estimator behind the single-touch RF maps,
+#: written as ``rf_estimator`` into both ``single_touch_rf_maps_{mean,max}.npz``
+#: and ``single_touch_rf_summary.json``.  The mean map is
+#: ``sum_frames(w * value) / n_pen`` where ``n_pen`` counts the frames in which
+#: the vertex was pressed in (penetration > 0), duplicates collapsed to one entry
+#: per (frame, vertex); the max map is the maximum over those same frames.  See
+#: ``receptive_field_mapping.data.vertex_estimate``.  Change the string whenever
+#: the estimator changes: readers compare it for equality and refuse anything else.
+SINGLE_TOUCH_RF_ESTIMATOR: str = "weighted_sum_over_penetrating_frames"
+
+
+def require_single_touch_rf_estimator(npz, npz_path: Path) -> None:
+    """Raise unless *npz* was written by the current single-touch estimator.
+
+    *npz* is the mapping returned by ``np.load`` on a single-touch RF maps file.
+    A file with no ``rf_estimator`` key predates the key and was produced by an
+    earlier estimator (the weight-sum-normalised mean); a file with a different
+    value was produced by another one.  Both are refused rather than read: the
+    numbers in them are not the quantity the caller is about to use.  Re-run
+    ``spatial_map_single_touch``.
+    """
+    if "rf_estimator" not in npz:
+        raise ValueError(
+            f"{npz_path} has no 'rf_estimator' key: it was written by an earlier "
+            f"single-touch estimator, not {SINGLE_TOUCH_RF_ESTIMATOR!r}. Re-run "
+            f"'spatial_map_single_touch' to regenerate it."
+        )
+    found = str(npz["rf_estimator"])
+    if found != SINGLE_TOUCH_RF_ESTIMATOR:
+        raise ValueError(
+            f"{npz_path} was written by single-touch estimator {found!r}, expected "
+            f"{SINGLE_TOUCH_RF_ESTIMATOR!r}. Re-run 'spatial_map_single_touch'."
+        )
+
+
 def resolve_single_touch_npz(session_dir: Path, iff_metric: str) -> Path:
     """Resolve the single-touch RF maps NPZ path for the given IFF metric.
 

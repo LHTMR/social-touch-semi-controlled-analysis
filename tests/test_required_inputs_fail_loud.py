@@ -73,11 +73,13 @@ def test_simple_rf_mapping_missing_camera_raises(tmp_path, monkeypatch):
         lambda session_dir, session_id: session_dir / f"{session_id}_forearm.ply",
     )
     camera_dir = analysed_dir(db, SPATIAL_SET_CAMERA)
+    (csv_path.parent / "blocks_contact_interpolated").mkdir()
     with pytest.raises(FileNotFoundError, match="camera settings file not found") as exc:
         rf_simple_pipeline.run_simple_rf_mapping(
             [(csv_path, db)], tmp_path / "out",
             camera_settings_dir=camera_dir,
             slim_uv_cache_dir=tmp_path / "slim",
+            contact_depth_field={"blocks_stage_dir": "blocks_contact_interpolated"},
         )
     assert str(camera_dir / RF_CAMERA_SETTINGS_FILENAME) in str(exc.value)
     assert "spatial_map_baseline" in str(exc.value)
@@ -170,5 +172,6 @@ def test_load_population_data_missing_features_dir_raises(tmp_path):
             tmp_path / f"{SESSION}_series_augmented.csv",
             tmp_path / f"{SESSION}_forearm.ply",
             touch_features_dir=missing,
+            depth_blocks_dir=tmp_path / "blocks",
         )
     assert str(missing) in str(exc.value)

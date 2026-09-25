@@ -33,7 +33,10 @@ from analysis.receptive_field_mapping.data.rf_data_loader import (
     load_forearm_vertices,
 )
 
-from analysis.pipeline.shared_constants import NEURON_MODES
+from analysis.pipeline.shared_constants import (
+    NEURON_MODES,
+    require_single_touch_rf_estimator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +158,8 @@ def load_single_touch_rf_data(
             f"load_single_touch_rf_data: npz_path is missing required keys "
             f"{missing}: {npz_path}"
         )
+
+    require_single_touch_rf_estimator(raw, npz_path)
 
     # Dicts are stored as 0-d object arrays; unwrap with .item()
     touch_id_map_raw: dict = raw["touch_id_map"].item()

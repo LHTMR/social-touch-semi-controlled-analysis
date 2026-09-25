@@ -27,6 +27,16 @@ before Phase 2.5 — those were built on a different, wrong vertex assignment, a
 the size of that difference is a property of the real data, measured by
 ``scripts/diagnose_vertex_reassignment.py``.
 
+Baseline status after the n_pen estimator
+-----------------------------------------
+The single-touch estimator now averages over the frames in which a vertex was
+**pressed in**, with duplicate entries of a vertex on one frame collapsed to the
+deepest (``weighted_sum_over_penetrating_frames``). The frozen legacy
+transcriptions still define the ``alpha = 0`` baseline, but they are handed
+:func:`penetrating_only_touch` of a fixture — the same frame set the estimator
+averages over — rather than the raw fixture. On the worked example (no grazing,
+no duplicates) the two are the same touch.
+
 Nothing here reads the experimental database. Every array is constructed in
 code from literals or a seeded generator.
 """
@@ -42,6 +52,7 @@ __all__ = [
     "NAN_AND_DUPLICATE_SIGNED_DEPTHS_MM",
     "worked_example_touch",
     "nan_and_duplicate_touch",
+    "penetrating_only_touch",
     "random_contact_points",
     "random_rf_touch_maps",
 ]
@@ -122,6 +133,7 @@ def worked_example_touch() -> TouchEvent:
         frame_contact_pts=_contact_pts_for(frame_vertices),
         frame_vertex_indices=frame_vertices,
         frame_depths=[d.copy() for d in WORKED_EXAMPLE_SIGNED_DEPTHS_MM],
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
         frame_spikes=_WORKED_EXAMPLE_SPIKES.copy(),
         frame_iff=_WORKED_EXAMPLE_IFF.copy(),
     )
@@ -159,6 +171,7 @@ def nan_and_duplicate_touch() -> TouchEvent:
         frame_contact_pts=_contact_pts_for(frame_vertices),
         frame_vertex_indices=frame_vertices,
         frame_depths=[d.copy() for d in NAN_AND_DUPLICATE_SIGNED_DEPTHS_MM],
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
         frame_spikes=np.array([False, True, True, False, True], dtype=bool),
         frame_iff=np.array([12.5, 1e8, np.nan, 37.25, 1e-8], dtype=np.float64),
     )
@@ -179,6 +192,38 @@ NAN_AND_DUPLICATE_SIGNED_DEPTHS_MM = [
     np.array([-4.0, -0.125, -1.0], dtype=np.float64),
     np.array([-2.5, -2.5, -0.25, -3.75, -1.0], dtype=np.float64),
 ]
+
+
+def penetrating_only_touch(touch: TouchEvent) -> TouchEvent:
+    """*touch* reduced to the frame set the single-touch estimator is defined on.
+
+    Per frame: one entry per vertex, keeping the deepest (most negative signed
+    depth), and only entries with penetration ``> 0`` (signed depth ``< 0``).
+    Written independently of ``touch_frame_penetrating_contacts`` (a dict walk
+    rather than ``np.unique``/``np.maximum.at``) so that it is a second
+    derivation, not a copy. Kept vertices are in ascending order, as there.
+    """
+    frame_vertices, frame_depths = [], []
+    for verts, depths in zip(touch.frame_vertex_indices, touch.frame_depths):
+        deepest = {}
+        for v, d in zip(np.asarray(verts).tolist(), np.asarray(depths).tolist()):
+            if v not in deepest or d < deepest[v]:
+                deepest[v] = d
+        kept = sorted(v for v, d in deepest.items() if d < 0.0)
+        frame_vertices.append(np.array(kept, dtype=np.int64))
+        frame_depths.append(np.array([deepest[v] for v in kept], dtype=np.float64))
+    return TouchEvent(
+        block_order_id=touch.block_order_id,
+        trial_id=touch.trial_id,
+        single_touch_id=touch.single_touch_id,
+        gesture_type=touch.gesture_type,
+        frame_contact_pts=[np.zeros((len(v), 3)) for v in frame_vertices],
+        frame_vertex_indices=frame_vertices,
+        frame_depths=frame_depths,
+        frame_is_measured=[np.ones(len(v), dtype=bool) for v in frame_vertices],
+        frame_spikes=touch.frame_spikes.copy(),
+        frame_iff=touch.frame_iff.copy(),
+    )
 
 
 # ----------------------------------------------------------------------

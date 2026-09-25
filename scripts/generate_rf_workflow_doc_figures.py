@@ -62,6 +62,9 @@ from analysis.receptive_field_mapping.surface.forearm_slim_uv import load_slim_u
 NAVY = "#1F2A44"
 
 SESSION = "2022-06-17_ST16-02"
+# The stage holding the interpolated contact depth fields the population
+# contact vertices are read off (parameters.contact_depth_field in the DAG).
+BLOCKS_STAGE_DIR = "blocks_contact_interpolated"
 CMAP = "inferno"  # match rf_population_map_renderer
 
 # Repo-relative output directory for the committed figures.
@@ -355,7 +358,10 @@ def main() -> None:
     )
     forearm_colors = load_forearm_vertex_colors(forearm_ply)
 
-    pop_data = load_population_data(series_csv, forearm_ply)
+    pop_data = load_population_data(
+        series_csv, forearm_ply,
+        depth_blocks_dir=_require(data_root / "3_merged" / SESSION / BLOCKS_STAGE_DIR),
+    )
     n_verts = len(pop_data.forearm_vertices)
 
     mean_npz = _require(

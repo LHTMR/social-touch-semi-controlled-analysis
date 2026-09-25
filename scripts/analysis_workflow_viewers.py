@@ -57,12 +57,29 @@ def _required_option(dag_handler: DagConfigHandler, task_name: str, key: str):
         )
     return options[key]
 
+def _contact_depth_field_parameter(dag_handler: DagConfigHandler) -> dict:
+    """Return ``parameters.contact_depth_field`` of the DAG config, or raise.
+
+    One block per DAG config names the blocks stage holding the interpolated
+    contact depth fields; every task that reads contact vertices takes it from
+    here, so the stages cannot disagree. There is no default: a guessed stage
+    would silently decide which vertex every contact point is credited to.
+    """
+    value = dag_handler.get_parameter("contact_depth_field")
+    if not isinstance(value, dict):
+        raise ValueError(
+            "DAG config: parameters.contact_depth_field is required (a block with "
+            f"'blocks_stage_dir'), got {value!r}."
+        )
+    return dict(value)
+
 
 @flow(name="explore_precompute_caches")
 def explore_precompute_caches_flow(
     input_items: List[Tuple[Path, Path]],
     force_processing: bool = False,
     max_workers: int = 4,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """Pre-compute .npz caches for the RF Feature-Space Explorer.
 
@@ -79,13 +96,14 @@ def explore_precompute_caches_flow(
     if not input_items:
         return
 
-    precompute_explorer_caches(input_items, max_workers=max_workers)
+    precompute_explorer_caches(input_items, contact_depth_field, max_workers=max_workers)
 
 
 @flow(name="explore_feature_space")
 def explore_feature_space_flow(
     input_items: List[Tuple[Path, Path]],
     force_processing: bool = False,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """
     Launch the RF Feature-Space Explorer GUI for the given sessions.
@@ -98,7 +116,7 @@ def explore_feature_space_flow(
     if not input_items:
         return
 
-    launch_feature_space_explorer(input_items)
+    launch_feature_space_explorer(input_items, contact_depth_field)
 
 
 @flow(name="explore_touch_playback")
@@ -140,6 +158,7 @@ def explore_touch_population_flow(
     force_processing: bool = False,
     neuron_mode: str = "iff",
     iff_metric: str = "mean",
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """
     Launch the Touch Population Explorer GUI for the given sessions.
@@ -156,7 +175,9 @@ def explore_touch_population_flow(
     if not input_items:
         return
 
-    launch_touch_population_explorer(input_items, neuron_mode=neuron_mode, iff_metric=iff_metric)
+    launch_touch_population_explorer(
+        input_items, contact_depth_field, neuron_mode=neuron_mode, iff_metric=iff_metric
+    )
 
 
 @flow(name="explore_single_touch_rf")
@@ -380,11 +401,14 @@ def main() -> int:
         {
             "name": "explore_precompute_caches",
             "func": explore_precompute_caches_flow,
-            "params": lambda: (
-                {"max_workers": int(dag_handler.get_task_options("explore_precompute_caches").get("max_workers", 4))}
-                if "max_workers" in (dag_handler.get_task_options("explore_precompute_caches") or {})
-                else {}
-            ),
+            "params": lambda: {
+                **(
+                    {"max_workers": int(dag_handler.get_task_options("explore_precompute_caches").get("max_workers", 4))}
+                    if "max_workers" in (dag_handler.get_task_options("explore_precompute_caches") or {})
+                    else {}
+                ),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
+            },
         },
         {
             "name": "explore_preparation",
@@ -394,15 +418,15 @@ def main() -> int:
         {
             "name": "explore_feature_space",
             "func": explore_feature_space_flow,
-            "params": lambda: {},
+            "params": lambda: {
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
+            },
         },
         {
             "name": "explore_touch_playback",
             "func": explore_touch_playback_flow,
             "params": lambda: {
-                "contact_depth_field": dag_handler.get_task_options(
-                    "explore_touch_playback"
-                ).get("contact_depth_field"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
                 "depth_weight_alpha": float(
                     _required_option(
                         dag_handler, "explore_touch_playback", "depth_weight_alpha"
@@ -424,6 +448,7 @@ def main() -> int:
             "params": lambda: {
                 "neuron_mode": dag_handler.get_task_options("explore_touch_population").get("neuron_mode", "iff"),
                 "iff_metric": dag_handler.get_task_options("explore_touch_population").get("iff_metric", "mean"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {

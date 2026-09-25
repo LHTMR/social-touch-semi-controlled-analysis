@@ -18,6 +18,10 @@ from _vendor import DagConfigHandler, PipelineMonitor, TaskExecutor
 from _vendor.session_config_resolver import resolve_session_configs
 from _vendor.kinect_config import KinectConfigFileHandler, KinectConfig
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
+from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (
+    validate_boundary_iff_metrics,
+)
 from analysis.touch_analytics import generate_ap_efficacy_matrix, generate_session_summary
 from analysis.touch_analytics.preparation_pipeline import run_preparation
 from analysis.touch_analytics.series_pipeline import run_series_transforms
@@ -197,6 +201,7 @@ def spatial_map_baseline_flow(
     show_interactive: bool = False,
     projection_method: str = None,
     save_diagnostics: bool = False,
+    contact_depth_field: Optional[dict] = None,
 ) -> List[Path]:
     """
     Simple RF mapping: raw spike-position CSV + forearm heatmap per session.
@@ -217,6 +222,7 @@ def spatial_map_baseline_flow(
         save_diagnostics=save_diagnostics,
         camera_settings_dir=analysed_dir(database_path, SPATIAL_SET_CAMERA),
         slim_uv_cache_dir=analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV),
+        contact_depth_field=contact_depth_field,
     )
 
 
@@ -560,6 +566,7 @@ def spatial_build_response_fields_flow(
     force_processing: bool = False,
     iff_metric: str = "mean",
     use_manual_stroke_axis: bool = False,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """Materialise the param-free per-(session, gesture) response fields.
 
@@ -594,6 +601,7 @@ def spatial_build_response_fields_flow(
         output_dir=output_dir,
         iff_metric=iff_metric,
         use_manual_stroke_axis=use_manual_stroke_axis,
+        contact_depth_field=contact_depth_field,
     )
 
 
@@ -613,6 +621,7 @@ def spatial_extract_boundary_flow(
     contour_color: str = "red",
     circular_crop_margin: float = 0.0,
     use_tuned_params: bool = False,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """Run ONE registry boundary method (``method``) across all sessions.
 
@@ -656,6 +665,7 @@ def spatial_extract_boundary_flow(
             output_dir=output_dir,
             boundary_method=method,
             method_params=method_params,
+            contact_depth_field=contact_depth_field,
             min_overlap_pct=min_overlap_pct,
             force_processing=force_processing,
             median_filter_size=median_filter_size,
@@ -988,6 +998,7 @@ def cross_map_feature_grid_flow(
     compute_baseline: bool = True,
     grid_groups: Optional[dict] = None,
     iff_metric: str = "mean",
+    contact_depth_field: Optional[dict] = None,
 ) -> List[Path]:
     """Systematic RF population mapping via feature-space grid sweep.
 
@@ -1069,6 +1080,9 @@ def cross_map_feature_grid_flow(
             "forearm_ply_path": forearm_ply_path,
             "session_id": session_id,
             "touch_features_dir": touch_features_dir,
+            "depth_blocks_dir": depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field, "cross_map_feature_grid_flow"
+            ),
         })
 
     all_results = []
@@ -1232,6 +1246,7 @@ def cross_render_sessions_flow(
     metric_name: str = "mean_iff",
     projection_method: str = "tangent_plane",
     iff_metric: str = "mean",
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """Render cross-session comparison heatmaps from 1D population RF grids.
 
@@ -1286,6 +1301,9 @@ def cross_render_sessions_flow(
                 f"session '{session_id}': {npz_path}. Run spatial_map_single_touch first."
             )
         resolved_items.append({
+            "depth_blocks_dir": depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field, "cross_render_sessions_flow"
+            ),
             "series_csv_path": series_csv_path,
             "npz_path": npz_path,
             "forearm_ply_path": forearm_ply_path,
@@ -1505,6 +1523,7 @@ def spatial_tuning_rf_metrics_flow(
     iff_metric: str = "mean",
     neuron_summary_xlsx: Optional[str] = None,
     boundary_method: str = "gradient",
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """RF spatial tuning curves: RF boundary metrics vs binned stimulus parameters.
 
@@ -1535,6 +1554,7 @@ def spatial_tuning_rf_metrics_flow(
             "iff_metric": iff_metric,
             "neuron_summary_xlsx": neuron_summary_xlsx,
             "boundary_method": boundary_method,
+            "contact_depth_field": contact_depth_field,
         },
         output_base_dir=output_dir,
     )
@@ -1886,6 +1906,7 @@ def main() -> int:
         )
 
     dag_handler = DagConfigHandler(dag_config_path)
+    validate_boundary_iff_metrics(dag_handler.tasks)
     entries = dag_handler.get_parameter('kinect_configs')
     block_files = resolve_session_configs(entries, configs_dir / "kinect_configs")
 
@@ -1912,6 +1933,23 @@ def main() -> int:
     print(format_run_summary(outcome), flush=True)
     logging.info("Batch analysis finished.")
     return outcome.exit_code
+
+
+def _contact_depth_field_parameter(dag_handler: DagConfigHandler) -> dict:
+    """Return ``parameters.contact_depth_field`` of the DAG config, or raise.
+
+    One block per DAG config names the blocks stage holding the interpolated
+    contact depth fields; every task that reads contact vertices takes it from
+    here, so the stages cannot disagree. There is no default: a guessed stage
+    would silently decide which vertex every contact point is credited to.
+    """
+    value = dag_handler.get_parameter("contact_depth_field")
+    if not isinstance(value, dict):
+        raise ValueError(
+            "DAG config: parameters.contact_depth_field is required (a block with "
+            f"'blocks_stage_dir'), got {value!r}."
+        )
+    return dict(value)
 
 
 def boundary_method_node_name(method_name: str) -> str:
@@ -1941,6 +1979,7 @@ def _make_boundary_method_params(dag_handler: DagConfigHandler, node_name: str, 
             "contour_color": opts.get("contour_color", "red"),
             "circular_crop_margin": float(opts.get("circular_crop_margin", 0.0)),
             "use_tuned_params": bool(opts.get("use_tuned_params", False)),
+            "contact_depth_field": _contact_depth_field_parameter(dag_handler),
         }
         if opts.get("median_filter_size") is not None:
             params["median_filter_size"] = int(opts["median_filter_size"])
@@ -2052,9 +2091,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                     _required_option("spatial_map_single_touch", "depth_weight_alpha")
                 ),
                 "preparation_dir": _preparation_dir(),
-                "contact_depth_field": dag_handler.get_task_options(
-                    "spatial_map_single_touch"
-                ).get("contact_depth_field"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {
@@ -2077,6 +2114,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "show_interactive": dag_handler.get_task_options("spatial_map_baseline").get("show_interactive", False),
                 "projection_method": dag_handler.get_task_options("spatial_map_baseline").get("projection_method"),
                 "save_diagnostics": bool(dag_handler.get_task_options("spatial_map_baseline").get("save_diagnostics", False)),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {
@@ -2120,6 +2158,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
             "params": lambda: {
                 "iff_metric": dag_handler.get_task_options("spatial_build_response_fields").get("iff_metric", "mean"),
                 "use_manual_stroke_axis": bool(dag_handler.get_task_options("spatial_build_response_fields").get("use_manual_stroke_axis", False)),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         # Boundary extraction fans out to one node per registered method
@@ -2252,6 +2291,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "iff_metric": str(dag_handler.get_task_options("spatial_tuning_rf_metrics").get("iff_metric", "mean")),
                 "neuron_summary_xlsx": dag_handler.get_parameter("neuron_summary_xlsx") or None,
                 "boundary_method": dag_handler.get_task_options("spatial_tuning_rf_metrics").get("boundary_method", "gradient"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {
@@ -2264,6 +2304,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "per_gesture_type": bool(dag_handler.get_task_options("cross_map_feature_grid").get("per_gesture_type", True)),
                 "vertex_threshold_ratio": float(dag_handler.get_task_options("cross_map_feature_grid").get("vertex_threshold_ratio", 0.25)),
                 "compute_baseline": bool(dag_handler.get_task_options("cross_map_feature_grid").get("compute_baseline", True)),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
                 **(
                     {"features": dag_handler.get_task_options("cross_map_feature_grid")["features"]}
                     if "features" in dag_handler.get_task_options("cross_map_feature_grid")
@@ -2299,6 +2340,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "vertex_threshold_ratio": float(dag_handler.get_task_options("cross_render_sessions").get("vertex_threshold_ratio", 0.25)),
                 "metric_name": dag_handler.get_task_options("cross_render_sessions").get("metric_name", "mean_iff"),
                 "projection_method": dag_handler.get_task_options("cross_render_sessions").get("projection_method", "tangent_plane"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {

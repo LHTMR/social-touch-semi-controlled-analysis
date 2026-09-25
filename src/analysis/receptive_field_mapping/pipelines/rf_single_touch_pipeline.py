@@ -7,30 +7,23 @@ using the same pattern as the Touch Playback Explorer, and saves two sparse
 mean IFF) and ``single_touch_rf_maps_max.npz`` (per-vertex max IFF). Both
 accumulators run in a single pass for efficiency.
 
-The **mean is depth-weighted**: each contact point is credited in proportion to
-how fully it was pressed relative to the deepest point of its own frame, raised
-to ``depth_weight_alpha``, and the per-vertex total is divided by the **number of
-contact points**, not by the sum of their weights. Dividing by the weight sum
-would cancel the weighting back out and leave a barely-grazed vertex reporting a
-full-size firing rate; dividing by the count lets the weighting reach the answer,
-so the map shows how much firing each vertex is *credited* with. See
-``data.vertex_estimate`` for the worked example. The **max is not weighted**,
-because a weighted maximum has no meaning. ``depth_weight_alpha = 0`` reproduces
-the unweighted maps exactly, through the same code path with every weight equal
-to ``1.0`` — at which point the weight sum and the contact count are the same
-number, so the divisor choice cannot move that baseline. Both ``.npz`` files also
-carry the confidence channel — per-vertex ``weight_sum`` and Kish ``n_eff`` —
-which display code consumes and which never alters the estimate.
+The **mean** is estimator ``SINGLE_TOUCH_RF_ESTIMATOR``
+(``"weighted_sum_over_penetrating_frames"``): per vertex, the sum over the frames
+in which it was pressed in (penetration > 0) of ``w * IFF``, divided by the
+number of those frames ``n_pen``. ``w`` is how fully the vertex was pressed
+relative to the deepest point of its own frame, raised to ``depth_weight_alpha``;
+duplicate entries of a vertex on one frame are collapsed to the deepest first.
+The **max** is the unweighted maximum over the same frames, because a weighted
+maximum has no meaning. Both ``.npz`` files also carry the confidence channel —
+per-vertex ``weight_sum``, Kish ``n_eff`` and ``n_penetrating_frames`` — and the
+estimator name.
 
-A contacted vertex with **no estimate** — every contributing frame's neuron value
-NaN — is excluded from the maps and **counted**, because an excluded vertex is
-otherwise indistinguishable from one that was never touched. A vertex that was
-contacted but only ever *grazed* is **not** excluded: its total weight is 0, its
-contact count is not, so its attributed rate is a genuine ``0.0`` and it goes on
-the map. Those are counted separately, as a diagnostic about vertices that are on
-the map rather than an exclusion tally. Both totals are written into
-``single_touch_rf_summary.json`` next to ``depth_weight_alpha`` and printed at the
-end of the session.
+A contacted vertex with **no estimate** — never pressed in on any frame
+(``n_pen == 0``), or every contributing frame's neuron value NaN — is excluded
+from the maps and **counted**. The per-session totals are written into
+``single_touch_rf_summary.json`` next to ``depth_weight_alpha`` and
+``rf_estimator`` and printed at the end of the session, because an excluded vertex
+is otherwise indistinguishable from one that was never touched.
 
 Depends on: ``touch_prepare_sessions`` (reads ``<session>_prepared.csv``).
 """
@@ -48,13 +41,15 @@ from analysis.receptive_field_mapping.data.vertex_accumulator import (
     empty_accumulator,
 )
 from analysis.receptive_field_mapping.data.vertex_estimate import (
-    attributed_mean_or_nan,
     count_no_estimate,
-    count_zero_credit,
+    weighted_sum_over_penetrating_frames_or_nan,
 )
 from analysis.receptive_field_mapping.data.touch_frame_weights import (
-    touch_frame_weights,
+    touch_frame_penetrating_contacts,
     touch_label as _touch_label,
+)
+from analysis.receptive_field_mapping.data.interpolated_contacts import (
+    require_blocks_stage_dir,
 )
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     PLAYBACK_CACHE_SCHEMA_VERSION,
@@ -63,6 +58,7 @@ from analysis.receptive_field_mapping.data.touch_playback_data import (
     load_playback_data,
 )
 from analysis.pipeline.shared_constants import (
+    SINGLE_TOUCH_RF_ESTIMATOR,
     session_id_from_path,
     NEURON_MODES,
     single_touch_npz_filename,
@@ -77,12 +73,13 @@ _VALID_NEURON_MODES = NEURON_MODES  # re-exported for backward compatibility
 class TouchRFMaps(NamedTuple):
     """One touch's per-vertex results, plus a count of what was left out.
 
-    All four lists cover the **same vertices, in the same order**, so they can be
-    zipped positionally. The confidence channel describes the evidence behind
-    ``mean_pairs``; it never modifies it.
+    All five lists cover the **same vertices, in the same order**, so they can be
+    zipped positionally. The confidence channel (``weight_sum``, ``n_eff``,
+    ``n_penetrating_frames``) describes the evidence behind ``mean_pairs``; it
+    never modifies it.
 
     The two counts are not decoration. A vertex that was contacted but has no
-    estimate is *absent* from all four lists, and absence is indistinguishable
+    estimate is *absent* from all five lists, and absence is indistinguishable
     from "never touched" once the pairs are on disk. These counts are what makes
     the exclusion visible; they are aggregated into
     ``single_touch_rf_summary.json`` so a run's excluded vertices are readable
@@ -93,14 +90,15 @@ class TouchRFMaps(NamedTuple):
     max_pairs: List[Tuple[int, float]]
     weight_sum_pairs: List[Tuple[int, float]]
     n_eff_pairs: List[Tuple[int, float]]
+    #: ``n_pen`` per kept vertex: frames in which it was pressed in (p > 0),
+    #: each (frame, vertex) counted once. The mean map's divisor.
+    n_penetrating_frames_pairs: List[Tuple[int, int]]
+    #: Contacted vertices dropped because no frame pressed them in (every frame
+    #: that listed them was grazing), so ``n_pen == 0``.
+    n_no_estimate_no_penetrating_frame: int
     #: Contacted vertices dropped because every contributing frame's neuron
     #: value was NaN (e.g. the unit was not held during the touch window).
     n_no_estimate_nan_value: int
-    #: Contacted vertices **kept**, at exactly ``0.0``, because every frame that
-    #: touched them was grazing: they carry zero depth credit, which is a
-    #: measurement and not a gap. Counted because that ``0.0`` is otherwise
-    #: indistinguishable from a deeply-pressed vertex whose neuron stayed silent.
-    n_zero_credit: int
 
 
 def _compute_touch_rf(
@@ -109,37 +107,38 @@ def _compute_touch_rf(
     neuron_mode: str,
     depth_weight_alpha: float,
 ) -> TouchRFMaps:
-    """Compute depth-weighted mean and unweighted max RF maps for one touch event.
+    """Compute the mean and max RF maps for one touch event.
 
-    The mean is a **weighted mean**::
+    The mean is estimator ``SINGLE_TOUCH_RF_ESTIMATOR``
+    (``"weighted_sum_over_penetrating_frames"``)::
 
-        value[v] = sum_frames(w * neuron_value) / sum_frames(w)
+        value[v] = sum_{frames with p(v) > 0} (w * neuron_value) / n_pen[v]
+        n_pen[v] = number of frames in which vertex v had penetration p > 0
 
     where ``w`` is how fully vertex ``v`` was pressed relative to the deepest
-    point of that same frame (see ``data.vertex_weights``). The denominator is
-    the **weight sum**, never the frame count: dividing by the count would leave
-    the weight in the answer as a scale factor and the number would stop being a
-    firing rate. A vertex touched three times at 100 Hz must report 100 Hz
-    whatever its weights were.
+    point of that same frame, raised to ``depth_weight_alpha`` (see
+    ``data.vertex_weights``). Each frame's contacts are first reduced by
+    ``touch_frame_penetrating_contacts``: duplicate entries of a vertex are
+    collapsed to the deepest one, so a (frame, vertex) pair contributes one
+    term and one count, and vertices not pressed in on that frame (grazing,
+    ``p <= 0``) are dropped from both sums. The divisor is the **frame count**,
+    so shallow presses attenuate the value; at ``depth_weight_alpha = 0`` every
+    penetrating weight is ``1`` and the value is the plain mean neuron value
+    over the frames in which the vertex was pressed in.
 
-    The max is **unweighted**, deliberately and permanently. A weighted maximum
-    has no meaning — scaling a sample by ``w`` does not make it "less of a
-    maximum", it makes it a different number in different units. The max map
-    answers "what is the strongest response ever seen at this vertex", which is
-    a statement about the observed values themselves. The mean map is weighted;
-    the max map is not; that inconsistency is intentional rather than an
-    oversight, which is why it is written here.
+    The max is the **unweighted** maximum neuron value over the same frames --
+    those in which the vertex was pressed in. A weighted maximum has no meaning
+    (scaling a sample by ``w`` does not make it "less of a maximum", it makes it
+    a different number in different units), so weights play no part in it; but
+    the *frame set* is the mean's, so a frame that only grazed a vertex cannot
+    set that vertex's maximum while contributing nothing to its mean.
 
-    ``depth_weight_alpha = 0`` reproduces the unweighted behaviour **exactly**,
-    because every weight is then exactly ``1.0`` and this same code path runs.
-    There is no ``if alpha == 0`` branch: a branch would test the old code
-    instead of proving that the new code reduces to it.
-
-    ``touch.frame_vertex_indices`` holds the ``vertex_id`` recorded by the
-    contact-depth-field sidecar for each contact point, not a nearest-vertex
-    answer computed here, and ``touch.frame_depths`` holds ``signed_depth_mm``
-    off the same rows — negative = penetrating. The sign is flipped once, by
-    ``penetration_from_signed_mm``.
+    ``touch.frame_vertex_indices`` holds the ``vertex_id`` of the interpolated
+    contact depth field's entries on each CSV row (measured on Kinect rows,
+    interpolated between two contacting Kinect frames, absent elsewhere), not a
+    nearest-vertex answer computed here, and ``touch.frame_depths`` holds
+    ``signed_depth_mm`` off the same entries -- negative = penetrating. The sign
+    is flipped once, by ``penetration_from_signed_mm``.
 
     Parameters
     ----------
@@ -148,51 +147,37 @@ def _compute_touch_rf(
     n_vertices:
         Total number of vertices in the forearm PLY mesh (for accumulator size).
     neuron_mode:
-        ``"iff"`` → use ``frame_iff``; ``"spike"`` → use ``frame_spikes``.
+        ``"iff"`` -> use ``frame_iff``; ``"spike"`` -> use ``frame_spikes``.
     depth_weight_alpha:
-        Depth-weighting exponent, **required** — there is no default at any
+        Depth-weighting exponent, **required** -- there is no default at any
         level, so an un-passed alpha is a ``TypeError`` rather than a silent
         ``1.0``.
 
     Returns
     -------
-    ``TouchRFMaps`` — mean, max, ``weight_sum`` and Kish ``n_eff`` as
-    ``(vertex_idx, value)`` pairs over the same vertices in the same order, plus
-    a count of the contacted vertices that were **excluded**, and a count of the
-    contacted vertices that were **kept at zero credit**.
+    ``TouchRFMaps`` -- mean, max, ``weight_sum``, Kish ``n_eff`` and ``n_pen``
+    as ``(vertex_idx, value)`` pairs over the same vertices in the same order,
+    plus a count of the contacted vertices that were **excluded** and why.
 
-    The mean is ``sum(w_i * x_i) / N``, where ``N`` is the vertex's contact-point
-    count — not ``sum(w_i)``. The weighting therefore survives into the value:
-    a vertex pressed only shallowly reports a small number rather than a
-    full-size rate divided by a small denominator. At ``depth_weight_alpha = 0``
-    every weight is ``1.0`` and ``sum(w) == N``, so the unweighted baseline comes
-    out of the same arithmetic unchanged.
+    Vertices with **no estimate** are excluded from all five lists and counted:
 
-    Vertices with **no estimate** are excluded from all four lists. "No
-    estimate" is not "zero response" — nothing was measured at all — and the
-    cause is counted so the exclusion is visible rather than silent:
-
+    * ``n_pen == 0``: the vertex was listed on some frame but never pressed in,
+      so it was never part of the contact in the sense this estimator uses. At
+      every alpha, including ``0``.
     * mean is NaN: every contributing frame's neuron value was NaN (e.g. the
-      unit was not held during the touch window — see ST13-03 blocks 5–8), so
+      unit was not held during the touch window -- see ST13-03 blocks 5-8), so
       there is a press but no neural measurement.
-
-    A contacted but **entirely grazing** vertex is deliberately *not* in that
-    list. Its total weight is 0, but its contact count is not, so the estimator
-    returns ``0.0`` rather than ``0/0``: the vertex was pressed, it earned zero
-    depth credit, and zero firing is attributed to it. That is a measurement, so
-    it goes on the map. It is counted in ``n_zero_credit`` because the resulting
-    ``0.0`` is indistinguishable, once on disk, from a deeply-pressed vertex
-    whose neuron was silent — the count is what keeps those two readable apart.
 
     Raises
     ------
     ValueError
         A frame's depth array does not align with its vertex array, or a frame is
-        entirely grazing (``d_max == 0``) — both raised by ``touch_frame_weights``,
-        the conversion this shares with the playback viewer. A *frame* in which
-        nothing pressed in is still an error, because it says the frame should
-        not have been recorded as a touch at all; a *vertex* that was only ever
-        grazed is a legitimate observation about one corner of a real press.
+        entirely grazing (``d_max == 0``) -- both raised by
+        ``touch_frame_penetrating_contacts``, the reduction this shares with the
+        playback viewer. A *frame* in which nothing pressed in is still an error,
+        because it says the frame should not have been recorded as a touch at
+        all; a *vertex* that was only ever grazed is a legitimate observation
+        about one corner of a real press.
     """
     accum = empty_accumulator(n_vertices)
 
@@ -213,83 +198,59 @@ def _compute_touch_rf(
         if len(verts) == 0:
             continue
         # Shared with ``gui.touch_playback_explorer``: the screen and the saved
-        # ``.npz`` must be produced by the same depth -> weight conversion, not by
-        # two spellings of it that can drift apart.
-        weights = touch_frame_weights(touch, fi, depth_weight_alpha)
-        # ``neuron_values[fi]`` is a scalar — a frame has exactly one
+        # ``.npz`` must be produced by the same frame reduction (duplicates to
+        # the deepest, grazing dropped) and depth -> weight conversion.
+        contacts = touch_frame_penetrating_contacts(touch, fi, depth_weight_alpha)
+        # ``neuron_values[fi]`` is a scalar -- a frame has exactly one
         # instantaneous firing frequency however many vertices it touched. The
-        # accumulator broadcasts it across the frame and multiplies by the
-        # per-point weights, so the credited product is a ``(K_i,)`` array.
-        accumulate_vertex_values_into(accum, verts, neuron_values[fi], weights)
+        # accumulator broadcasts it across the frame's penetrating vertices, one
+        # entry each, so ``point_count`` grows by exactly 1 per pressed vertex.
+        accumulate_vertex_values_into(
+            accum, contacts.vertex_idx, neuron_values[fi], contacts.weights
+        )
         touched.append(np.asarray(verts))
 
-    val_sum = accum.value_sum
-    val_max = accum.value_max
-    weight_sum = accum.weight_sum
-    weight_sq_sum = accum.weight_sq_sum
-    contact_count = accum.count
-
     if not touched:
-        return TouchRFMaps([], [], [], [], 0, 0)
+        return TouchRFMaps([], [], [], [], [], 0, 0)
 
-    # The contacted set comes from the vertex lists, not from ``count > 0``. The
-    # two now agree — the accumulator counts exactly the contact points the vertex
-    # lists carry — but reading it off the lists keeps the contacted set defined by
-    # the data rather than by an accumulator field, which is what lets the
-    # zero-credit diagnostic below tell "never contacted" from "contacted but
-    # grazing" when both leave ``weight_sum == 0``.
+    # The contacted set comes from the vertex lists -- every vertex listed on some
+    # frame, grazing or not -- not from ``point_count > 0``. Both "never listed"
+    # and "listed but never pressed in" leave ``point_count == 0``, and only the
+    # second is something to report.
     contacted_indices = np.unique(np.concatenate(touched))
-    contacted_value_sum = val_sum[contacted_indices]
-    contacted_weight_sum = weight_sum[contacted_indices]
-    contacted_count = contact_count[contacted_indices]
+    contacted_value_sum = accum.value_sum[contacted_indices]
+    contacted_n_pen = accum.point_count[contacted_indices]
 
     # One estimator, shared with ``gui.touch_playback_explorer``: the vertices
     # this drops and the vertices the viewer paints grey are the same set by
-    # construction. The divisor is the contact count, so the depth weighting
-    # reaches the value instead of cancelling out of it. NaN out of it means *no
-    # estimate* — never a measured zero.
-    mean_values = attributed_mean_or_nan(contacted_value_sum, contacted_count)
-    no_estimate_counts = count_no_estimate(contacted_value_sum, contacted_count)
-    n_zero_credit = count_zero_credit(contacted_count, contacted_weight_sum)
+    # construction. NaN out of it means *no estimate* -- never a measured zero.
+    mean_values = weighted_sum_over_penetrating_frames_or_nan(
+        contacted_value_sum, contacted_n_pen
+    )
+    no_estimate_counts = count_no_estimate(contacted_value_sum, contacted_n_pen)
 
-    # One kind of "no estimate", one exit: a NaN-mean vertex has no neural
-    # measurement. It is not backfilled and does not reach the output as ``0.0``
-    # pretending to be a measurement — it is dropped and counted, and the count
-    # travels out in ``TouchRFMaps`` and into ``single_touch_rf_summary.json``.
-    #
-    # The same mask is applied to max, ``weight_sum`` and ``n_eff``: if the mean
-    # does not exist the vertex is not in the map at all, and all four lists stay
-    # vertex-aligned.
+    # The same mask is applied to max, ``weight_sum``, ``n_eff`` and ``n_pen``:
+    # if the mean does not exist the vertex is not in the map at all, and all
+    # five lists stay vertex-aligned. ``n_pen > 0`` wherever the mean exists, so
+    # ``weight_sum`` and ``weight_sq_sum`` are positive there too (every
+    # penetrating weight is > 0), which keeps ``n_eff``'s divisor positive.
     estimated = ~np.isnan(mean_values)
     if not estimated.any():
         return TouchRFMaps(
-            [], [], [], [],
+            [], [], [], [], [],
+            no_estimate_counts.no_penetrating_frame,
             no_estimate_counts.nan_value,
-            n_zero_credit,
         )
     kept_indices = contacted_indices[estimated]
     mean_values = mean_values[estimated]
-    max_values = val_max[kept_indices]
-    weight_sum_values = weight_sum[kept_indices]
-    # Kish effective sample size. Flat weights give ``n_eff`` equal to the number
-    # of contributing frames however small those weights are — being shallow costs
-    # no evidence, only being *inconsistently* shallow does.
-    #
-    # ``weight_sq_sum`` is 0 exactly where ``weight_sum`` is, and those vertices
-    # are no longer dropped: a grazing-only vertex now keeps its ``0.0`` estimate,
-    # so ``(sum w)^2 / sum(w^2)`` reaches this line as ``0/0``. That case is
-    # written out as NaN **explicitly** rather than left to IEEE, because NaN here
-    # is a real statement — a vertex with zero total weight has no effective
-    # sample size, however many contact points it collected — and letting NumPy
-    # produce it would also emit an invalid-value warning on a legitimate run.
-    kept_weight_sq_sum = weight_sq_sum[kept_indices]
-    has_weight = kept_weight_sq_sum > 0.0
-    n_eff_values = np.where(
-        has_weight,
-        (weight_sum_values * weight_sum_values)
-        / np.where(has_weight, kept_weight_sq_sum, 1.0),
-        np.nan,
-    )
+    max_values = accum.value_max[kept_indices]
+    weight_sum_values = accum.weight_sum[kept_indices]
+    n_pen_values = accum.point_count[kept_indices]
+    # Kish effective sample size over the penetrating frames. Flat weights give
+    # ``n_eff == n_pen``; uneven weights give less.
+    n_eff_values = (
+        weight_sum_values * weight_sum_values
+    ) / accum.weight_sq_sum[kept_indices]
     return TouchRFMaps(
         mean_pairs=[(int(i), float(v)) for i, v in zip(kept_indices, mean_values)],
         max_pairs=[(int(i), float(v)) for i, v in zip(kept_indices, max_values)],
@@ -297,43 +258,49 @@ def _compute_touch_rf(
             (int(i), float(v)) for i, v in zip(kept_indices, weight_sum_values)
         ],
         n_eff_pairs=[(int(i), float(v)) for i, v in zip(kept_indices, n_eff_values)],
+        n_penetrating_frames_pairs=[
+            (int(i), int(v)) for i, v in zip(kept_indices, n_pen_values)
+        ],
+        n_no_estimate_no_penetrating_frame=no_estimate_counts.no_penetrating_frame,
         n_no_estimate_nan_value=no_estimate_counts.nan_value,
-        n_zero_credit=n_zero_credit,
     )
 
 
-# Config key that says where a session's contact-depth-field sidecars live. It is
-# required: contact points take their vertex identity from those sidecars, so there is
-# no run without it and no default that could quietly pick the wrong stage. The sidecar
-# basename is derived from the CSV's own ``source_block_file`` column and nothing else.
+# Config key that says where a session's interpolated contact depth fields live. It
+# is required: contact points take their vertex identity from those parquets, so there
+# is no run without it and no default that could quietly pick the wrong stage. The
+# parquet basename is derived from the CSV's own ``source_block_file`` column and
+# nothing else.
 _BLOCKS_STAGE_DIR_KEY = "blocks_stage_dir"
 
 
 def _require_depth_field_config(contact_depth_field: Optional[dict]) -> str:
-    """Validate the ``contact_depth_field`` option block and return its value.
+    """Validate the ``contact_depth_field`` config block and return its value.
 
     Raises ``ValueError`` when the block is absent or the key is missing. There is
     deliberately no default: guessing a blocks stage would silently decide which
     vertices every contact point is credited to.
     """
-    if not isinstance(contact_depth_field, dict):
+    return require_blocks_stage_dir(contact_depth_field, "run_single_touch_rf_mapping")
+
+
+def _sentinel_estimator(sentinel: Path) -> Optional[str]:
+    """The ``rf_estimator`` recorded in an existing summary JSON, or ``None``.
+
+    ``None`` means the summary predates the key, i.e. it was written by the
+    weight-sum estimator this pipeline no longer produces. The caller treats any
+    value other than ``SINGLE_TOUCH_RF_ESTIMATOR`` as a stale output and
+    recomputes it; nothing read here is ever used as a map.
+    """
+    with open(sentinel, 'r') as f:
+        summary = json.load(f)
+    if not isinstance(summary, dict):
         raise ValueError(
-            "run_single_touch_rf_mapping: 'contact_depth_field' options block is "
-            f"required, got {contact_depth_field!r}. Add it under "
-            "tasks.spatial_map_single_touch.options in the processing DAG config with "
-            f"the key {_BLOCKS_STAGE_DIR_KEY!r}."
+            f"[Single-Touch RF] {sentinel} does not hold a JSON object."
         )
-    if _BLOCKS_STAGE_DIR_KEY not in contact_depth_field:
-        raise ValueError(
-            f"run_single_touch_rf_mapping: 'contact_depth_field' is missing key "
-            f"{_BLOCKS_STAGE_DIR_KEY!r}. Present keys: {sorted(contact_depth_field)}."
-        )
-    blocks_stage_dir = str(contact_depth_field[_BLOCKS_STAGE_DIR_KEY])
-    if not blocks_stage_dir:
-        raise ValueError(
-            f"run_single_touch_rf_mapping: {_BLOCKS_STAGE_DIR_KEY!r} is empty."
-        )
-    return blocks_stage_dir
+    if 'rf_estimator' not in summary:
+        return None
+    return str(summary['rf_estimator'])
 
 
 def run_single_touch_rf_mapping(
@@ -354,7 +321,9 @@ def run_single_touch_rf_mapping(
        (both mean and max in a single pass).
     4. Saves ``single_touch_rf_maps_mean.npz``, ``single_touch_rf_maps_max.npz``
        and ``single_touch_rf_summary.json`` (sentinel for idempotency)
-       under ``output_dir / <session_id> /``.
+       under ``output_dir / <session_id> /``. A sentinel that is newer than its
+       input but names a different ``rf_estimator`` (or none) is stale and the
+       session is recomputed.
 
     Parameters
     ----------
@@ -378,9 +347,9 @@ def run_single_touch_rf_mapping(
         ``touch_prepare_sessions``.  If ``None``, raises ``ValueError`` immediately
         since prepared CSVs are a hard dependency.
     contact_depth_field:
-        Options block naming the blocks stage subdirectory holding the depth-field
-        parquet sidecars. Required — contact points take their vertex identity from
-        those sidecars.
+        Options block naming the blocks stage subdirectory holding the interpolated
+        contact depth fields (``blocks_contact_interpolated``). Required — contact
+        points take their vertex identity from those parquets.
 
     Returns
     -------
@@ -419,9 +388,17 @@ def run_single_touch_rf_mapping(
             output_paths=[sentinel],
             force=force,
         ):
-            print(f"[Single-Touch RF] {session_id}: up-to-date, skipping.")
-            produced.append(mean_npz_path)
-            continue
+            # Timestamps say up to date; the estimator must also match. Maps
+            # written by another estimator are stale however new they are.
+            written_by = _sentinel_estimator(sentinel)
+            if written_by == SINGLE_TOUCH_RF_ESTIMATOR:
+                print(f"[Single-Touch RF] {session_id}: up-to-date, skipping.")
+                produced.append(mean_npz_path)
+                continue
+            print(
+                f"[Single-Touch RF] {session_id}: outputs were written by estimator "
+                f"{written_by!r}, not {SINGLE_TOUCH_RF_ESTIMATOR!r} — recomputing."
+            )
 
         print(f"[Single-Touch RF] {session_id}: processing (neuron_mode={neuron_mode!r})...")
 
@@ -454,7 +431,7 @@ def run_single_touch_rf_mapping(
                 f"{csv_path.parent}, {_BLOCKS_STAGE_DIR_KEY}={blocks_stage_dir!r})."
             )
 
-        # --- Load playback data (CSV parsing, sidecar vertex_id join, caching) ---
+        # --- Load playback data (CSV, (block_order_id, block_row) depth-field join, caching) ---
         playback: PlaybackData = load_playback_data(
             series_csv_path=prepared_csv,
             forearm_ply_path=forearm_ply,
@@ -470,19 +447,16 @@ def run_single_touch_rf_mapping(
         rf_data_max: dict = {}
         rf_weight_sum: dict = {}
         rf_n_eff: dict = {}
+        rf_n_penetrating_frames: dict = {}
         incremental_id = 0
         total_touches = 0
         # Contacted vertices that reached no estimate, summed over touches. A
         # vertex excluded from one touch's map is invisible in the artifact —
         # absent looks exactly like never-touched — so the exclusion is carried
         # out here and written to the sentinel rather than being dropped.
+        no_estimate_no_penetrating_frame = 0
         no_estimate_nan_value = 0
-        # Contacted vertices kept on the map at exactly 0.0 because every frame
-        # that touched them was grazing. Not an exclusion — they are in the
-        # maps — but the 0.0 they carry is an attribution result rather than a
-        # silent neuron, and only this count says which.
-        zero_credit_vertices = 0
-        touches_with_zero_credit_vertices = 0
+        touches_with_no_penetrating_frame_vertices = 0
 
         for block_id in playback.block_order_ids:
             for trial_id in playback.trial_ids_by_block[block_id]:
@@ -496,23 +470,23 @@ def run_single_touch_rf_mapping(
                     rf_data_max[incremental_id] = maps.max_pairs
                     rf_weight_sum[incremental_id] = maps.weight_sum_pairs
                     rf_n_eff[incremental_id] = maps.n_eff_pairs
+                    rf_n_penetrating_frames[incremental_id] = (
+                        maps.n_penetrating_frames_pairs
+                    )
+                    no_estimate_no_penetrating_frame += (
+                        maps.n_no_estimate_no_penetrating_frame
+                    )
                     no_estimate_nan_value += maps.n_no_estimate_nan_value
-                    zero_credit_vertices += maps.n_zero_credit
-                    if maps.n_zero_credit:
-                        touches_with_zero_credit_vertices += 1
+                    if maps.n_no_estimate_no_penetrating_frame:
+                        touches_with_no_penetrating_frame_vertices += 1
                         logger.warning(
                             "[Single-Touch RF] %s: touch %s — %d contacted "
-                            "vertex/vertices carry zero depth credit at "
-                            "depth_weight_alpha=%r: every frame that touched them "
-                            "was grazing, so their total weight is 0 and their "
-                            "attributed rate is exactly 0.0. They are kept in the "
-                            "mean map — 0.0 is what the estimator measures "
-                            "there — but their Kish n_eff is NaN, because zero "
-                            "total weight is no effective sample.",
+                            "vertex/vertices excluded from the maps: listed on "
+                            "some frame but never pressed in (every listing was "
+                            "grazing), so n_pen = 0 and there is no estimate.",
                             session_id,
                             _touch_label(touch),
-                            maps.n_zero_credit,
-                            depth_weight_alpha,
+                            maps.n_no_estimate_no_penetrating_frame,
                         )
                     incremental_id += 1
                     total_touches += 1
@@ -522,35 +496,40 @@ def run_single_touch_rf_mapping(
             f"{n_vertices} vertices in mesh."
         )
         print(
-            f"[Single-Touch RF] {session_id}: no estimate at "
-            f"{no_estimate_nan_value} contacted vertex-touches (no neural "
-            f"value). Excluded from the maps, never backfilled."
-        )
-        print(
-            f"[Single-Touch RF] {session_id}: zero depth credit at "
-            f"{zero_credit_vertices} contacted vertex-touches at "
-            f"depth_weight_alpha={depth_weight_alpha!r}, across "
-            f"{touches_with_zero_credit_vertices} touches. Kept in the maps at "
-            f"exactly 0.0 — a measurement, not a gap."
+            f"[Single-Touch RF] {session_id}: estimator "
+            f"{SINGLE_TOUCH_RF_ESTIMATOR!r}, depth_weight_alpha="
+            f"{depth_weight_alpha!r}; no estimate at "
+            f"{no_estimate_no_penetrating_frame + no_estimate_nan_value} contacted "
+            f"vertex-touches "
+            f"({no_estimate_no_penetrating_frame} never pressed in, across "
+            f"{touches_with_no_penetrating_frame_vertices} touches; "
+            f"{no_estimate_nan_value} with no neural value). Excluded from the "
+            f"maps, never backfilled."
         )
 
         # --- Save .npz outputs (one per IFF metric) ---
         session_out.mkdir(parents=True, exist_ok=True)
         for iff_metric, rf_data in (('mean', rf_data_mean), ('max', rf_data_max)):
             npz_path = session_out / single_touch_npz_filename(iff_metric)
-            # ``rf_weight_sum`` / ``rf_n_eff`` are the confidence channel: they
-            # describe the evidence behind each estimate and never modify it.
-            # They are vertex-aligned with this file's own ``rf_data``, so a
-            # viewer can dim thin-evidence vertices on whichever map it draws.
-            # ``depth_weight_alpha`` travels with them because a weight sum is
-            # uninterpretable without the exponent that produced it.
+            # ``rf_weight_sum`` / ``rf_n_eff`` / ``rf_n_penetrating_frames`` are
+            # the confidence channel: they describe the evidence behind each
+            # estimate and never modify it. They are vertex-aligned with this
+            # file's own ``rf_data``, so a viewer can dim thin-evidence vertices
+            # on whichever map it draws. ``rf_n_penetrating_frames`` is the mean
+            # map's divisor ``n_pen``, so ``mean * n_pen`` recovers ``sum(w*IFF)``.
+            # ``rf_estimator`` names the estimator; readers refuse a file without
+            # it (``require_single_touch_rf_estimator``). ``depth_weight_alpha``
+            # travels with them because a weight is uninterpretable without the
+            # exponent that produced it.
             np.savez(
                 npz_path,
                 touch_id_map=touch_id_map,
                 rf_data=rf_data,
                 neuron_mode=neuron_mode,
+                rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR,
                 rf_weight_sum=rf_weight_sum,
                 rf_n_eff=rf_n_eff,
+                rf_n_penetrating_frames=rf_n_penetrating_frames,
                 depth_weight_alpha=depth_weight_alpha,
             )
             print(f"[Single-Touch RF] {session_id}: saved -> {npz_path.name}")
@@ -564,35 +543,32 @@ def run_single_touch_rf_mapping(
                     'neuron_mode': neuron_mode,
                     'n_touches': total_touches,
                     'n_vertices': n_vertices,
+                    # The per-vertex estimator behind both maps. A summary whose
+                    # estimator differs from the current one marks its maps as
+                    # stale: the pipeline recomputes them rather than skipping.
+                    'rf_estimator': SINGLE_TOUCH_RF_ESTIMATOR,
                     # The exponent that produced the weighted means in this run.
                     # Recorded here so two runs at different alphas are
                     # distinguishable on disk, and so a config change makes the
                     # sentinel disagree with the config that would produce it.
                     'depth_weight_alpha': float(depth_weight_alpha),
-                    # Contacted vertices that reached **no estimate** and were
-                    # therefore left out of the maps, summed over every touch in
-                    # the session. One cause remains: no neural value at all.
-                    # Counted rather than raised — a press with no measurement
-                    # is a fact about the recording, not a reason to stop — and
-                    # never backfilled.
+                    # Contacted vertex-touches that reached **no estimate** and
+                    # were therefore left out of the maps, summed over every
+                    # touch in the session. ``no_penetrating_frame``: the vertex
+                    # was listed on some frame of the touch but never pressed in
+                    # (n_pen = 0), at any alpha. ``nan_neuron_value``: pressed
+                    # in, but every contributing frame's neuron value was NaN.
+                    # Counted rather than raised — "no estimate" is the answer,
+                    # not "stop" — and never backfilled.
                     'no_estimate_vertices': {
+                        'no_penetrating_frame': int(no_estimate_no_penetrating_frame),
                         'nan_neuron_value': int(no_estimate_nan_value),
-                        'total': int(no_estimate_nan_value),
-                    },
-                    # Contacted vertices **kept** in the maps at exactly 0.0
-                    # because every frame that touched them was grazing. This sits
-                    # next to ``depth_weight_alpha`` because it is a function of
-                    # it: at alpha = 0 every weight is exactly 1.0 and the count
-                    # is necessarily 0, and it grows as alpha concentrates credit
-                    # on the deepest contact. It is a diagnostic about vertices
-                    # that are *on* the map, not an exclusion tally — the
-                    # estimator divides by the contact count, so zero total weight
-                    # yields a real 0.0 rather than 0/0. Without this number that
-                    # 0.0 reads identically to a deeply-pressed vertex whose
-                    # neuron was silent.
-                    'zero_credit_vertices': {
-                        'n_vertex_touches': int(zero_credit_vertices),
-                        'n_touches': int(touches_with_zero_credit_vertices),
+                        'total': int(
+                            no_estimate_no_penetrating_frame + no_estimate_nan_value
+                        ),
+                        'touches_with_no_penetrating_frame': int(
+                            touches_with_no_penetrating_frame_vertices
+                        ),
                     },
                     # Which playback-cache layout the vertex identities and depths
                     # behind these maps were read through. A cache written under an
@@ -602,12 +578,12 @@ def run_single_touch_rf_mapping(
                     'playback_cache_schema_version': int(
                         PLAYBACK_CACHE_SCHEMA_VERSION
                     ),
-                    # Which depth-field sidecar supplied each block's vertex
-                    # identities, and the coordinate space each one *declared* in its
-                    # parquet metadata (never inferred from the directory name). A
-                    # passthrough session — 'pca_calibrated' or 'kinect_space_1' in a
-                    # terminal blocks directory — is legal and shows up here rather
-                    # than being absorbed.
+                    # Which interpolated depth field supplied each block's contacts
+                    # ('sidecar_path'), and the coordinate space each one *declared*
+                    # in its parquet metadata (never inferred from the directory
+                    # name). A passthrough session — 'pca_calibrated' in the terminal
+                    # blocks directory — is legal and shows up here rather than being
+                    # absorbed.
                     'contact_depth_field': {
                         'blocks_dir': str(depth_blocks_dir),
                         'blocks': [

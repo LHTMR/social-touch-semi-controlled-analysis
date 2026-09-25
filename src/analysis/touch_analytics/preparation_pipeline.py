@@ -2,9 +2,10 @@
 """
 Stage 1: preparation pipeline.
 
-Loads raw session CSVs, synthesises the block-ID column, and fills NaN gaps
-in touch columns via cubic (or configurable) interpolation. Saves the cleaned
-DataFrame as ``<session_id>_prepared.csv``.
+Loads raw session CSVs, synthesises the block-ID column, records the
+positional per-block row key ``block_row``, and fills NaN gaps in touch columns
+via linear interpolation within each touch. Saves the cleaned DataFrame as
+``<session_id>_prepared.csv``.
 
 Output layout
 -------------
@@ -23,16 +24,17 @@ from tqdm import tqdm
 from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .pipeline_shared import _TqdmLineWrapper, session_id_from_path
 from .preparation.loader import load_session_csv
-from .preparation.block_id import ensure_block_id_column
+from .preparation.block_id import add_block_row_column, ensure_block_id_column
 from .preparation.interpolation import interpolate_touch_columns
 from .preparation.gesture_type import assign_gesture_type
 from analysis.pipeline.shared_constants import GESTURE_TYPES
 
 
-# ``frame_index`` is deliberately NOT dropped: it is the only exact join key the
-# merged CSV and the per-vertex contact-depth-field parquet sidecars share, and the
-# receptive-field playback loader reads ``vertex_id`` off those sidecars by
-# ``frame_index`` value. Dropping it here severs that join.
+# ``frame_index`` is deliberately NOT dropped: it is the join key between the
+# merged CSV and the *measured* contact-depth-field sidecars. The receptive-field
+# loaders join the *interpolated* depth field instead, on
+# (``block_order_id``, ``block_row``); ``block_row`` is added by
+# ``add_block_row_column`` before anything is filtered and is never dropped.
 # See docs/data-contracts/contact-depth-field.md.
 _DROP_COLUMNS = ['green_levels', 'time_nerve', 'time_kinect', 'trial_on']
 _GESTURE_TYPES = GESTURE_TYPES  # backward-compat alias
@@ -163,6 +165,8 @@ def _prepare_session(
 
     df = load_session_csv(input_file)
     df = ensure_block_id_column(df)
+    # Before any row is interpolated or dropped: the key counts every block row.
+    df = add_block_row_column(df)
     df = interpolate_touch_columns(df)
     df = assign_gesture_type(df)
     df = df[df['single_touch_id'] != 0]

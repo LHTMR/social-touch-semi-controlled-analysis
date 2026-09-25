@@ -258,15 +258,20 @@ def load_boundary_inputs(
     session_output_dir: Path,
     sentinel: Path,
     input_paths: List[Path],
+    *,
+    depth_blocks_dir: Path,
 ) -> BoundaryInputs:
     """Load the raw per-session data from resolved ``input_paths``.
 
     ``input_paths`` must be ``[series_csv, forearm_ply, single_touch_npz,
     slim_cache]`` as returned by :func:`resolve_boundary_input_paths`.
+    *depth_blocks_dir* holds the session's interpolated contact depth fields.
     """
     series_csv_path, forearm_ply_path, npz_path, slim_cache_path = input_paths
 
-    pop_data = load_population_data(series_csv_path, forearm_ply_path)
+    pop_data = load_population_data(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=depth_blocks_dir
+    )
     n_verts = len(pop_data.forearm_vertices)
     rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_verts)
 

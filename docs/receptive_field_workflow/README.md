@@ -34,8 +34,9 @@ block/trial/touch IDs; `touch_compute_series` adds kinematics (velocity, pressur
 
 **Step by step.** From the raw merged CSV to per-touch contacts on the surface:
 
-1. **Prepare** (`touch_prepare_sessions`) — synthesise `block_order_id`, and cubic-interpolate
-   NaN gaps inside each touch group → `<session>_prepared.csv`.
+1. **Prepare** (`touch_prepare_sessions`) — synthesise `block_order_id`, record each row's
+   position in its block CSV as `block_row` (before any row is dropped), and linearly
+   interpolate NaN gaps inside each touch group → `<session>_prepared.csv`.
 2. **Series transforms** (`touch_compute_series`) — derive hand velocity/acceleration,
    pressure, and MoS strain/stress per 1 kHz row → `<session>_series_augmented.csv`
    (this is where every touch *attribute* below comes from).
@@ -47,10 +48,14 @@ block/trial/touch IDs; `touch_compute_series` adds kinematics (velocity, pressur
 5. **Load the forearm point cloud** — the RF-centred PLY vertices (`.npy`-cached).
 6. **Group into single touches** — group rows by `(block_order_id, trial_id, single_touch_id)`;
    each group collects its contact-point strings, per-frame IFF, spikes, and gesture type.
-7. **Parse contacts with 30 Hz dedup** — the `contact_points` string only updates ~30 Hz
-   inside the 1 kHz stream, so each unique frame is parsed once, then expanded back to all rows.
-8. **Snap to the surface** — one global KD-tree maps every contact point to its nearest
-   forearm vertex (≤ 15 mm).
+7. **Read the contact vertices** — each row's contact vertices are the entries of the
+   interpolated contact depth field on that row, joined on (`block_order_id`, `block_row`)
+   (see the [data contract](../data-contracts/contact-depth-field.md)). Rows between two
+   contacting Kinect frames carry upstream's surface morph; rows in onset/offset/skip gaps
+   carry nothing.
+8. **No snapping** — `vertex_id` is the upstream answer. (Before the interpolated field was
+   adopted, a KD-tree snapped forward-filled `contact_points` to the nearest vertex within
+   15 mm; the figures below predate that change.)
 
 The result is, per touch: which vertices were touched on each frame, and the IFF/spike at
 that frame — the input to Stage 1.
@@ -84,19 +89,26 @@ later figure lives in this UV space.*
 A single touch is a short window during which the experimenter strokes or taps one spot.
 `_compute_touch_rf`
 ([`pipelines/rf_single_touch_pipeline.py:38`](../../src/analysis/receptive_field_mapping/pipelines/rf_single_touch_pipeline.py))
-reduces it to a **sparse per-vertex map**: for each frame it adds the IFF at the touched
-vertices (`np.add.at` for the running mean, `np.maximum.at` for the max), divides by the
-summed contact weight, and drops vertices where the neuron signal was NaN. Every touch becomes
-a short list of `(vertex_index, mean_IFF)` pairs, stored in `single_touch_rf_maps_mean.npz`
-(and `_max.npz`).
+reduces it to a **sparse per-vertex map**. For each frame it keeps only the vertices **pressed
+in** on that frame (penetration > 0; a vertex listed more than once is collapsed to its deepest
+entry), adds `w · IFF` at those vertices (`np.add.at`; `np.maximum.at` for the max), and at the
+end divides each vertex's sum by **`n_pen`, the number of frames in which it was pressed in**.
+Vertices never pressed in, or whose neuron signal was NaN on every such frame, get no value.
+Every touch becomes a short list of `(vertex_index, value)` pairs, stored in
+`single_touch_rf_maps_mean.npz` (and `_max.npz`). The estimator is named
+`weighted_sum_over_penetrating_frames` and recorded as `rf_estimator` in both files and in
+`single_touch_rf_summary.json`; readers refuse files without it.
 
-Each contact point's credit is scaled by **how deeply the skin was indented there**, relative to
-the deepest point of that same frame, raised to `depth_weight_alpha`
-(`tasks.spatial_map_single_touch.options.depth_weight_alpha`). The mean is weighted; the max is
-not, because a weighted maximum has no meaning. At `alpha = 0` every weight is `1.0` and the
-divisor is the plain contact count, which is the unweighted map. Both `.npz` files also carry
-`rf_weight_sum` and Kish `rf_n_eff` per vertex — a confidence channel for display code, which
-never alters the estimate.
+The weight `w` is **how deeply the skin was indented there**, relative to the deepest point of
+that same frame, raised to `depth_weight_alpha`
+(`tasks.spatial_map_single_touch.options.depth_weight_alpha`). Because the divisor is a frame
+count and not the weight sum, a shallowly pressed vertex is attenuated: pressed in on four frames
+at weights 1, 1, 0.25, 0.25 while the IFF was 40, 40, 10, 10 Hz, it gets (40 + 40 + 2.5 + 2.5) / 4
+= 21.25 Hz. At `alpha = 0` every weight is `1.0` and the value is the plain mean IFF over the
+frames in which the vertex was pressed in. The max is the unweighted maximum IFF over those same
+frames. Both `.npz` files also carry `rf_n_penetrating_frames` (`n_pen`), `rf_weight_sum` and
+Kish `rf_n_eff` per vertex — a confidence channel for display code, which never alters the
+estimate.
 
 ![Single touch](figures/03_single_touch.png)
 

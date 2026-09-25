@@ -17,6 +17,12 @@ Two jobs, in this order of importance:
    "fixed" to match new behaviour. If one of them disagrees with the shared
    accumulator, the shared accumulator is wrong.
 
+   The single-touch sites (1 and 6-9) now reduce each frame to its penetrating
+   vertices, one entry per vertex (the ``n_pen`` estimator). Their legacy
+   transcriptions are therefore handed ``fixtures.penetrating_only_touch`` of
+   the fixture — the same frame set — and must still match byte for byte. The
+   legacy code is untouched; only its input is the estimator's frame set.
+
 2. **Unit.** The accumulator's own contract: the four channels it reports, the
    fact that ``value_max`` is unweighted, and the inputs it refuses.
 
@@ -227,7 +233,9 @@ class TestSite1SingleTouchPipeline:
         # weighted code path must reproduce the pre-merge arrays byte for byte.
         maps = _compute_touch_rf(touch, n_verts, neuron_mode, 0.0)
         got_mean, got_max = maps.mean_pairs, maps.max_pairs
-        want_mean, want_max = _legacy_compute_touch_rf(touch, n_verts, neuron_mode)
+        want_mean, want_max = _legacy_compute_touch_rf(
+            fixtures.penetrating_only_touch(touch), n_verts, neuron_mode
+        )
         _assert_exactly_equal(f"{name}/{neuron_mode} mean_pairs", got_mean, want_mean)
         _assert_exactly_equal(f"{name}/{neuron_mode} max_pairs", got_max, want_max)
 
@@ -349,10 +357,16 @@ class TestSites6And7PlaybackReplay:
             iff_accum, spike_accum = replay_touch_frames(
                 touch, n_frames, n_verts, 0.0
             )
-            want_spike, want_iff, want_count = _legacy_replay(touch, n_frames, n_verts)
+            want_spike, want_iff, want_count = _legacy_replay(
+                fixtures.penetrating_only_touch(touch), n_frames, n_verts
+            )
             _assert_exactly_equal(f"{name}[{n_frames}] iff_sum", iff_accum.value_sum, want_iff)
             _assert_exactly_equal(f"{name}[{n_frames}] spike_sum", spike_accum.value_sum, want_spike)
             _assert_exactly_equal(f"{name}[{n_frames}] count", iff_accum.weight_sum, want_count)
+            _assert_exactly_equal(
+                f"{name}[{n_frames}] n_pen",
+                iff_accum.point_count.astype(np.float64), want_count,
+            )
             _assert_exactly_equal(
                 f"{name}[{n_frames}] count (spike channel)",
                 spike_accum.weight_sum, want_count,
@@ -371,6 +385,7 @@ class TestSite8PlaybackIncrementalFrame:
     @pytest.mark.parametrize("name,make_touch,n_verts", _TOUCHES)
     def test_incremental_walk_matches_pre_merge(self, name, make_touch, n_verts):
         touch = make_touch()
+        legacy_touch = fixtures.penetrating_only_touch(touch)
         iff_accum = empty_accumulator(n_verts)
         spike_accum = empty_accumulator(n_verts)
         spike_sum = np.zeros(n_verts, dtype=np.float64)
@@ -379,7 +394,9 @@ class TestSite8PlaybackIncrementalFrame:
 
         for fi in range(len(touch.frame_iff)):
             accumulate_touch_frame(iff_accum, spike_accum, touch, fi, 0.0)
-            _legacy_accumulate_frame(spike_sum, iff_sum, contact_count, touch, fi)
+            _legacy_accumulate_frame(
+                spike_sum, iff_sum, contact_count, legacy_touch, fi
+            )
             _assert_exactly_equal(f"{name} after frame {fi} iff", iff_accum.value_sum, iff_sum)
             _assert_exactly_equal(f"{name} after frame {fi} spike", spike_accum.value_sum, spike_sum)
             _assert_exactly_equal(f"{name} after frame {fi} count", iff_accum.weight_sum, contact_count)
@@ -413,6 +430,7 @@ class TestSite9PlaybackExportLoop:
     @pytest.mark.parametrize("name,make_touch,n_verts", _TOUCHES)
     def test_matches_pre_merge(self, name, make_touch, n_verts):
         touch = make_touch()
+        legacy_touch = fixtures.penetrating_only_touch(touch)
         iff_accum = empty_accumulator(n_verts)
         spike_accum = empty_accumulator(n_verts)
         spike_sum = np.zeros(n_verts, dtype=np.float64)
@@ -421,15 +439,17 @@ class TestSite9PlaybackExportLoop:
 
         for fi in range(len(touch.frame_iff)):
             accumulate_touch_frame(iff_accum, spike_accum, touch, fi, 0.0)
-            _legacy_accumulate_frame(spike_sum, iff_sum, contact_count, touch, fi)
+            _legacy_accumulate_frame(
+                spike_sum, iff_sum, contact_count, legacy_touch, fi
+            )
             _assert_exactly_equal(
                 f"{name} frame {fi} iff scalars",
-                mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum),
+                mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count),
                 _legacy_export_scalars(iff_sum, contact_count),
             )
             _assert_exactly_equal(
                 f"{name} frame {fi} spike scalars",
-                mean_heatmap_scalars(spike_accum.value_sum, iff_accum.weight_sum),
+                mean_heatmap_scalars(spike_accum.value_sum, iff_accum.point_count),
                 _legacy_export_scalars(spike_sum, contact_count),
             )
 

@@ -98,6 +98,7 @@ def _touch_from_signed(signed_frames, *, gesture_type="stroke_proximal") -> Touc
         frame_contact_pts=contact_pts,
         frame_vertex_indices=vertex_indices,
         frame_depths=frames,
+        frame_is_measured=[np.ones(len(f), dtype=bool) for f in frames],
         frame_spikes=np.zeros(n, dtype=bool),
         frame_iff=np.full(n, 25.0, dtype=np.float64),
     )
@@ -254,7 +255,7 @@ class TestIndependentOfDepthWeightAlpha:
         iff_accum, _ = replay_touch_frames(
             touch, len(touch.frame_depths), WORKED_EXAMPLE_N_VERTICES, alpha
         )
-        return mean_heatmap_scalars(iff_accum.value_sum, iff_accum.weight_sum)
+        return mean_heatmap_scalars(iff_accum.value_sum, iff_accum.point_count)
 
     def test_the_right_panel_really_does_move_with_alpha(self):
         touch = worked_example_touch()
