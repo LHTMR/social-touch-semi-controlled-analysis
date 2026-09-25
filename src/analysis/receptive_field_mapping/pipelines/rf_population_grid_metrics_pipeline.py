@@ -95,7 +95,8 @@ def _compute_baseline_metrics(
     rf_map: np.ndarray,
     forearm_vertices: np.ndarray,
     projection_method: str,
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     slim_cache_path=None,
 ) -> dict:
     return compute_grid_cell_metrics(rf_map, forearm_vertices, projection_method, rotation_matrix=rotation_matrix, slim_cache_path=slim_cache_path)
@@ -113,7 +114,8 @@ def _build_metrics_dataframe(
     projection_method: str,
     baseline_metrics: dict | None = None,
     baseline_rf_map: np.ndarray | None = None,
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     slim_cache_path=None,
 ) -> pd.DataFrame:
     G = rf_maps.shape[0]

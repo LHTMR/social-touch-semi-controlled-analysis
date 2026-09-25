@@ -8,47 +8,11 @@ inputs vs the per-session sentinel).
 from __future__ import annotations
 
 import os
-import sys
-import types
 from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Path setup and stubs (import the single module without the heavy package init)
-# ---------------------------------------------------------------------------
-
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-_stub("utils")
-_stub("_vendor")
-_stub("analysis")
-_stub("analysis.pipeline")
-_stub("analysis.receptive_field_mapping")
-_stub("analysis.receptive_field_mapping.pipelines")
-
-from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (  # noqa: E402
+from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (
     boundary_stage_is_up_to_date,
     validate_boundary_iff_metrics,
     validate_boundary_params,
@@ -83,7 +47,7 @@ class TestValidateParams:
             validate_boundary_params("bogus", "gradient")
 
     def test_invalid_boundary_method_raises(self):
-        with pytest.raises(ValueError, match="invalid boundary_method"):
+        with pytest.raises(ValueError, match="unknown boundary method 'bogus'"):
             validate_boundary_params("mean", "bogus")
 
 
