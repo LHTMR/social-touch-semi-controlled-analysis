@@ -12,9 +12,14 @@ import logging
 import numpy as np
 import pytest
 
-from analysis.receptive_field_mapping.pipelines.rf_proximal_distal_comparison_pipeline import (
-    _HOTSPOT_GTYPES,
+from analysis.receptive_field_mapping.pipelines._rf_comparison_common import (
+    _contour_center_offset_mm,
+    _load_gesture_contour_centers,
     _load_gesture_hotspots,
+)
+from analysis.receptive_field_mapping.pipelines.rf_proximal_distal_comparison_pipeline import (
+    _CC_GTYPES,
+    _HOTSPOT_GTYPES,
 )
 
 _PREFIX = "[RF Proximal-Distal Comparison]"
@@ -67,4 +72,45 @@ def test_contour_hotspot_mismatch_raises(drop: str) -> None:
         _load_gesture_hotspots(
             view, _HOTSPOT_GTYPES, log_prefix=_PREFIX,
             session_id="S", method_name="radial",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Shared per-gesture contour centers (``_load_gesture_contour_centers``)
+# ---------------------------------------------------------------------------
+
+def _gaussian(cu: float, cv: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    u = np.linspace(0, 1, 100)
+    gu, gv = np.meshgrid(u, u, indexing="ij")
+    return gu, gv, 50.0 * np.exp(-0.5 * ((gu - cu) ** 2 + (gv - cv) ** 2) / 0.1 ** 2)
+
+
+def test_contour_centers_absent_distal_keeps_proximal_offset() -> None:
+    gwc = {'all': _gaussian(0.5, 0.5), 'stroke_proximal': _gaussian(0.4, 0.5)}
+    ccs = _load_gesture_contour_centers(
+        gwc, _CC_GTYPES, ['all', 'stroke_proximal'], log_prefix=_PREFIX,
+        session_id="ST16-05", method_name="radial",
+    )
+    assert ccs['stroke_distal'] is None
+    off_prox = _contour_center_offset_mm(ccs['stroke_proximal'], ccs['all'], 10.0)
+    np.testing.assert_allclose(off_prox, [-1.0, 0.0], atol=0.05)
+    assert _contour_center_offset_mm(ccs['stroke_distal'], ccs['all'], 10.0) is None
+    assert _contour_center_offset_mm(ccs['stroke_proximal'], None, 10.0) is None
+
+
+def test_contour_centers_present_gesture_flat_grid_raises() -> None:
+    gu, gv, _ = _gaussian(0.5, 0.5)
+    gwc = {'all': _gaussian(0.5, 0.5), 'stroke_proximal': (gu, gv, np.full_like(gu, np.nan))}
+    with pytest.raises(ValueError, match="no contour center exists"):
+        _load_gesture_contour_centers(
+            gwc, _CC_GTYPES, ['all', 'stroke_proximal'], log_prefix=_PREFIX,
+            session_id="S", method_name="radial",
+        )
+
+
+def test_contour_centers_present_gesture_without_grid_raises() -> None:
+    with pytest.raises(KeyError, match="not listed in the grid NPZ"):
+        _load_gesture_contour_centers(
+            {'all': _gaussian(0.5, 0.5)}, _CC_GTYPES, ['all', 'stroke_distal'],
+            log_prefix=_PREFIX, session_id="S", method_name="radial",
         )

@@ -13,6 +13,14 @@ from analysis.receptive_field_mapping.data.rf_boundary_io import (
     discover_boundary_methods,
     load_boundary_npz_view,
 )
+from analysis.receptive_field_mapping.pipelines._rf_comparison_common import (
+    _compute_contour_overlap,
+    _compute_heatmap_similarity,
+    _contour_center_offset_mm,
+    _load_gesture_contour_centers,
+    _load_gesture_hotspots,
+    _require_gesture_key,
+)
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     SessionColorScheme,
     build_session_color_scheme,
@@ -40,44 +48,9 @@ logger = logging.getLogger(__name__)
 
 _REQUIRED_GTYPES = ('stroke', 'stroke_proximal', 'stroke_distal')
 _HOTSPOT_GTYPES = ('stroke', 'stroke_proximal', 'stroke_distal')
-
-
-def _load_gesture_hotspots(
-    npz,
-    gtypes: tuple[str, ...],
-    *,
-    log_prefix: str,
-    session_id: str,
-    method_name: str,
-) -> dict[str, np.ndarray]:
-    """Per-gesture hotspot (peak) UV, NaN for a gesture that has no boundary.
-
-    The boundary contract makes ``peak_uv`` a mandatory field of every contour, so
-    the view exposes ``boundary_peak_uv_<g>`` iff gesture ``<g>`` has a boundary.
-    An absent gesture is a legitimate state: only its own hotspot is NaN (and any
-    quantity derived from it), the other gestures keep their values. A boundary
-    present without its hotspot key (or vice versa) is corrupt input → raise.
-    """
-    hotspots: dict[str, np.ndarray] = {}
-    for g in gtypes:
-        has_contour = f'boundary_contour_uv_{g}' in npz
-        has_peak = f'boundary_peak_uv_{g}' in npz
-        if has_contour != has_peak:
-            raise KeyError(
-                f"{log_prefix} {session_id} [{method_name}]: gesture '{g}' has "
-                f"boundary_contour_uv={has_contour} but boundary_peak_uv={has_peak} "
-                f"— inconsistent boundary data."
-            )
-        if has_peak:
-            hotspots[g] = npz[f'boundary_peak_uv_{g}'].astype(np.float64)
-        else:
-            logger.warning(
-                "%s %s [%s]: no '%s' boundary — '%s' hotspot and dependent hotspot "
-                "metrics will be NaN; other gestures' hotspots are kept.",
-                log_prefix, session_id, method_name, g, g,
-            )
-            hotspots[g] = np.full(2, np.nan, dtype=np.float64)
-    return hotspots
+# Contour centers: 'all' is the reference for the proximal/distal cc offsets.
+_CC_GTYPES = ('all', 'stroke_proximal', 'stroke_distal')
+_LOG_PREFIX = "[RF Proximal-Distal Comparison]"
 
 
 def run_proximal_distal_comparison(
@@ -248,29 +221,23 @@ def _run_for_method(
                 # Task 1.3 — pca_aspect_ratio
                 _pca_aspect_ratio = _pca_major_mm / _pca_minor_mm if _pca_minor_mm != 0.0 else nan
                 # Task 1.6 — peak_to_centroid_mm
-                _peak_key = f'boundary_peak_uv_{_direction}'
-                _centroid_key = f'boundary_centroid_uv_{_direction}'
-                if _peak_key in npz and _centroid_key in npz:
-                    _peak_uv_dir = npz[_peak_key].astype(np.float64)
-                    _centroid_uv_dir = npz[_centroid_key].astype(np.float64)
-                    _peak_to_centroid_mm = float(np.linalg.norm(_peak_uv_dir - _centroid_uv_dir)) * uv_to_mm
-                else:
-                    _peak_to_centroid_mm = nan
+                # A gesture with a boundary always carries its peak / centroid /
+                # iff_at_centroid (mandatory BoundaryContour fields) and its grid_z
+                # (written for every gesture_types entry) → a missing key raises.
+                _req = dict(log_prefix=_LOG_PREFIX, session_id=session_id, method_name=method_name)
+                _peak_uv_dir = _require_gesture_key(npz, f'boundary_peak_uv_{_direction}', _direction, **_req).astype(np.float64)
+                _centroid_uv_dir = _require_gesture_key(npz, f'boundary_centroid_uv_{_direction}', _direction, **_req).astype(np.float64)
+                _peak_to_centroid_mm = float(np.linalg.norm(_peak_uv_dir - _centroid_uv_dir)) * uv_to_mm
                 # peak_iff — maximum IFF intensity on the heatmap grid
-                _grid_z_key = f'grid_z_{_direction}'
-                if _grid_z_key in npz:
-                    _gz = npz[_grid_z_key]
-                    _finite_positive = _gz[np.isfinite(_gz) & (_gz > 0)]
-                    _peak_iff = float(np.nanmax(_finite_positive)) if _finite_positive.size > 0 else nan
-                else:
-                    _peak_iff = nan
+                _gz = _require_gesture_key(npz, f'grid_z_{_direction}', _direction, **_req)
+                _finite_positive = _gz[np.isfinite(_gz) & (_gz > 0)]
+                _peak_iff = float(np.nanmax(_finite_positive)) if _finite_positive.size > 0 else nan
                 # equivalent_diameter_mm — diameter of a circle with the same area
                 _equivalent_diameter_mm = float(np.sqrt(4 * _area_mm2 / np.pi)) if not np.isnan(_area_mm2) and _area_mm2 > 0 else nan
                 # rf_sharpness — peak IFF / mean IFF on contour
                 _rf_sharpness = _peak_iff / _mean_iff_on_contour if (_mean_iff_on_contour > 0 and not np.isnan(_mean_iff_on_contour) and not np.isnan(_peak_iff)) else nan
                 # iff_at_centroid — IFF value at the boundary centroid
-                _iff_at_centroid_key = f'boundary_iff_at_centroid_{_direction}'
-                _iff_at_centroid = float(npz[_iff_at_centroid_key]) if _iff_at_centroid_key in npz else nan
+                _iff_at_centroid = float(_require_gesture_key(npz, f'boundary_iff_at_centroid_{_direction}', _direction, **_req))
                 _dir_metrics[_direction] = {
                     'area_mm2': _area_mm2,
                     'perimeter_mm': _perimeter_mm,
@@ -438,16 +405,26 @@ def _run_for_method(
 
         all_forearm_uv.append(forearm_uv)
 
-        # Contour-center shift decomposition (proximal − distal)
-        _cc_proximal = None
-        _cc_distal = None
-        if 'stroke_proximal' in gestures_with_centroid:
-            _gu, _gv, _gz = gestures_with_centroid['stroke_proximal'][:3]
-            _cc_proximal = compute_highest_contour_center(_gu, _gv, _gz, n_levels=6)
-        if 'stroke_distal' in gestures_with_centroid:
-            _gu, _gv, _gz = gestures_with_centroid['stroke_distal'][:3]
-            _cc_distal = compute_highest_contour_center(_gu, _gv, _gz, n_levels=6)
+        # Contour centers ("cc": mean UV of the grid pixels above the highest
+        # heatmap contour level), loaded per gesture: an absent gesture only
+        # NaNs its own cc-derived columns, present gestures keep their values.
+        _cc_present = [g for g in _CC_GTYPES if f'boundary_centroid_uv_{g}' in npz]
+        if 'all' not in _cc_present:
+            # proximal / distal absences are already logged with their centroids.
+            logger.warning(
+                "%s %s [%s]: no 'all' boundary — proximal/distal contour-center "
+                "offsets will be NaN; the proximal−distal cc shift is kept.",
+                _LOG_PREFIX, session_id, method_name,
+            )
+        _ccs = _load_gesture_contour_centers(
+            gestures_with_centroid, _CC_GTYPES, _cc_present,
+            log_prefix=_LOG_PREFIX, session_id=session_id, method_name=method_name,
+        )
+        _cc_all = _ccs['all']
+        _cc_proximal = _ccs['stroke_proximal']
+        _cc_distal = _ccs['stroke_distal']
 
+        # Contour-center shift decomposition (proximal − distal)
         if _cc_proximal is not None and _cc_distal is not None:
             _cc_shift_uv = _cc_proximal - _cc_distal
             _cc_shift_along_arm_mm = float(_cc_shift_uv[0]) * uv_to_mm
@@ -461,18 +438,10 @@ def _run_for_method(
         _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
         _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
 
-        # Contour-center for 'all' gesture type (reference for aggregate scatter)
-        _cc_all = None
-        if 'all' in gestures_with_centroid:
-            _gu_all, _gv_all, _gz_all = gestures_with_centroid['all'][:3]
-            _cc_all = compute_highest_contour_center(_gu_all, _gv_all, _gz_all, n_levels=6)
-
-        if _cc_all is not None and _cc_proximal is not None and _cc_distal is not None:
-            _cc_offset_proximal = (_cc_proximal - _cc_all) * uv_to_mm
-            _cc_offset_distal = (_cc_distal - _cc_all) * uv_to_mm
-        else:
-            _cc_offset_proximal = None
-            _cc_offset_distal = None
+        # Contour-center offsets relative to the 'all' contour center: each gesture's
+        # offset needs only that gesture and 'all', never the other gesture.
+        _cc_offset_proximal = _contour_center_offset_mm(_cc_proximal, _cc_all, uv_to_mm)
+        _cc_offset_distal = _contour_center_offset_mm(_cc_distal, _cc_all, uv_to_mm)
 
         valid_data.append({
             'session_id': session_id,
@@ -1040,7 +1009,11 @@ def _run_for_method(
     else:
         logger.warning("[RF Proximal-Distal Comparison] no sessions with hotspot data — skipping hotspot aggregate plot.")
 
-    cc_valid_data = [d for d in valid_data if d['cc_offset_proximal'] is not None]
+    # The aggregate plots both offsets of a session → it needs both present.
+    cc_valid_data = [
+        d for d in valid_data
+        if d['cc_offset_proximal'] is not None and d['cc_offset_distal'] is not None
+    ]
     if cc_valid_data:
         session_cc_offsets = {
             d['session_id']: {
@@ -1157,47 +1130,3 @@ def _compute_aggregate_mm_limits_from_offsets(
     u_margin = 0.1 * (u_max - u_min) if u_max > u_min else 1.0
     v_margin = 0.1 * (v_max - v_min) if v_max > v_min else 1.0
     return (u_min - u_margin, u_max + u_margin), (v_min - v_margin, v_max + v_margin)
-
-
-def _compute_contour_overlap(
-    contour_a_uv: np.ndarray,
-    contour_b_uv: np.ndarray,
-    grid_u: np.ndarray,
-    grid_v: np.ndarray,
-) -> tuple[float, float]:
-    """Compute IoU and Dice overlap between two UV contour polygons.
-
-    Rasterizes both contours onto the given grid using matplotlib.path.Path.
-    Returns (iou, dice). Both are 0.0 when neither contour covers any grid cell.
-    """
-    from matplotlib.path import Path as MplPath
-
-    # Build flat grid of (u, v) points from the meshgrid
-    points = np.column_stack([grid_u.ravel(), grid_v.ravel()])
-
-    mask_a = MplPath(contour_a_uv).contains_points(points)
-    mask_b = MplPath(contour_b_uv).contains_points(points)
-
-    intersection = np.sum(mask_a & mask_b)
-    union = np.sum(mask_a | mask_b)
-    sum_ab = np.sum(mask_a) + np.sum(mask_b)
-
-    iou = float(intersection / union) if union > 0 else 0.0
-    dice = float(2 * intersection / sum_ab) if sum_ab > 0 else 0.0
-
-    return iou, dice
-
-
-def _compute_heatmap_similarity(
-    grid_z_a: np.ndarray,
-    grid_z_b: np.ndarray,
-) -> float:
-    """Pearson correlation between two heatmap grids (finite cells only)."""
-    mask = np.isfinite(grid_z_a) & np.isfinite(grid_z_b)
-    if mask.sum() < 3:
-        return float('nan')
-    a = grid_z_a[mask]
-    b = grid_z_b[mask]
-    if np.std(a) == 0 or np.std(b) == 0:
-        return float('nan')
-    return float(np.corrcoef(a, b)[0, 1])

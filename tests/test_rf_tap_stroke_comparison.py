@@ -716,6 +716,34 @@ class TestEdgeCases:
             with pytest.raises(ValueError, match="no contour center exists"):
                 _run_pipeline([(csv_path, db_path)], tmp_path / "output")
 
+    @pytest.mark.parametrize("key, source", [
+        ('boundary_iff_at_centroid_tap', 'bkeys'),
+        ('grid_z_tap', 'grid'),
+    ])
+    def test_present_gesture_missing_metric_key_raises(
+        self, tmp_path: Path, key: str, source: str,
+    ) -> None:
+        """A gesture with a boundary always carries iff_at_centroid (mandatory
+        contract field) and grid_z (written for every gesture): a missing one is
+        inconsistent data and raises instead of silently NaN-ing the metric."""
+        from analysis.receptive_field_mapping.data import rf_boundary_io
+
+        csv_path, db_path, _ = _make_session_config(tmp_path, session_id="ST14-01")
+        real_view = rf_boundary_io.load_boundary_npz_view
+
+        def _view_missing_key(*args, **kwargs):
+            view = real_view(*args, **kwargs)
+            if source == 'bkeys':
+                del view._bkeys[key]
+            else:
+                view._npz = {k: view._npz[k] for k in view._npz.files if k != key}
+            return view
+
+        with patch(f"{_PIPELINE_MOD}.load_boundary_npz_view",
+                   side_effect=_view_missing_key):
+            with pytest.raises(KeyError, match=f"'tap' has a boundary but '{key}' is missing"):
+                _run_pipeline([(csv_path, db_path)], tmp_path / "output")
+
     def test_empty_session_configs_raises(self, tmp_path: Path) -> None:
         """Passing empty session_configs should raise ValueError."""
         from analysis.receptive_field_mapping.pipelines.rf_tap_stroke_comparison_pipeline import (

@@ -13,10 +13,13 @@ from analysis.receptive_field_mapping.data.rf_boundary_io import (
     discover_boundary_methods,
     load_boundary_npz_view,
 )
-from analysis.receptive_field_mapping.pipelines.rf_proximal_distal_comparison_pipeline import (
+from analysis.receptive_field_mapping.pipelines._rf_comparison_common import (
     _compute_contour_overlap,
     _compute_heatmap_similarity,
+    _contour_center_offset_mm,
+    _load_gesture_contour_centers,
     _load_gesture_hotspots,
+    _require_gesture_key,
 )
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     SessionColorScheme,
@@ -47,44 +50,7 @@ logger = logging.getLogger(__name__)
 _REQUIRED_GTYPES = ('all', 'tap', 'stroke')
 _COMPARED_GTYPES = ('tap', 'stroke')
 _HOTSPOT_GTYPES = ('all', 'tap', 'stroke')
-
-
-def _load_gesture_contour_centers(
-    gestures_with_centroid: dict[str, tuple],
-    present_gtypes: list[str],
-    *,
-    session_id: str,
-    method_name: str,
-) -> dict[str, np.ndarray | None]:
-    """Return ``{gtype: contour center UV (2,) or None}`` for every required gesture.
-
-    A gesture with no boundary (absent from ``present_gtypes``) yields ``None``, so
-    only its own contour-center columns become NaN; its absence is already logged
-    when the boundary centroids are loaded. A gesture that HAS a boundary must have
-    a heatmap grid from which a contour center can be computed; otherwise the
-    boundary and grid data disagree and this raises.
-    """
-    centers: dict[str, np.ndarray | None] = {}
-    for gtype in _REQUIRED_GTYPES:
-        if gtype not in present_gtypes:
-            centers[gtype] = None
-            continue
-        if gtype not in gestures_with_centroid:
-            raise KeyError(
-                f"[RF Tap-Stroke Comparison] {session_id} [{method_name}]: gesture "
-                f"'{gtype}' has a boundary but is not listed in the grid NPZ "
-                f"'gesture_types' — inconsistent boundary/grid data."
-            )
-        grid_u, grid_v, grid_z = gestures_with_centroid[gtype][:3]
-        center = compute_highest_contour_center(grid_u, grid_v, grid_z, n_levels=6)
-        if center is None:
-            raise ValueError(
-                f"[RF Tap-Stroke Comparison] {session_id} [{method_name}]: gesture "
-                f"'{gtype}' has a boundary but its heatmap grid is empty or flat, so "
-                f"no contour center exists — inconsistent boundary/grid data."
-            )
-        centers[gtype] = center
-    return centers
+_LOG_PREFIX = "[RF Tap-Stroke Comparison]"
 
 
 def _compute_aggregate_mm_limits(
@@ -276,29 +242,23 @@ def _run_for_method(
                 # pca_aspect_ratio
                 _pca_aspect_ratio = _pca_major_mm / _pca_minor_mm if _pca_minor_mm != 0.0 else nan
                 # peak_to_centroid_mm
-                _peak_key = f'boundary_peak_uv_{_gtype}'
-                _centroid_key = f'boundary_centroid_uv_{_gtype}'
-                if _peak_key in npz and _centroid_key in npz:
-                    _peak_uv_dir = npz[_peak_key].astype(np.float64)
-                    _centroid_uv_dir = npz[_centroid_key].astype(np.float64)
-                    _peak_to_centroid_mm = float(np.linalg.norm(_peak_uv_dir - _centroid_uv_dir)) * uv_to_mm
-                else:
-                    _peak_to_centroid_mm = nan
+                # A gesture with a boundary always carries its peak / centroid /
+                # iff_at_centroid (mandatory BoundaryContour fields) and its grid_z
+                # (written for every gesture_types entry) → a missing key raises.
+                _req = dict(log_prefix=_LOG_PREFIX, session_id=session_id, method_name=method_name)
+                _peak_uv_dir = _require_gesture_key(npz, f'boundary_peak_uv_{_gtype}', _gtype, **_req).astype(np.float64)
+                _centroid_uv_dir = _require_gesture_key(npz, f'boundary_centroid_uv_{_gtype}', _gtype, **_req).astype(np.float64)
+                _peak_to_centroid_mm = float(np.linalg.norm(_peak_uv_dir - _centroid_uv_dir)) * uv_to_mm
                 # peak_iff — maximum IFF intensity on the heatmap grid
-                _grid_z_key = f'grid_z_{_gtype}'
-                if _grid_z_key in npz:
-                    _gz = npz[_grid_z_key]
-                    _finite_positive = _gz[np.isfinite(_gz) & (_gz > 0)]
-                    _peak_iff = float(np.nanmax(_finite_positive)) if _finite_positive.size > 0 else nan
-                else:
-                    _peak_iff = nan
+                _gz = _require_gesture_key(npz, f'grid_z_{_gtype}', _gtype, **_req)
+                _finite_positive = _gz[np.isfinite(_gz) & (_gz > 0)]
+                _peak_iff = float(np.nanmax(_finite_positive)) if _finite_positive.size > 0 else nan
                 # equivalent_diameter_mm — diameter of a circle with the same area
                 _equivalent_diameter_mm = float(np.sqrt(4 * _area_mm2 / np.pi)) if not np.isnan(_area_mm2) and _area_mm2 > 0 else nan
                 # rf_sharpness — peak IFF / mean IFF on contour
                 _rf_sharpness = _peak_iff / _mean_iff_on_contour if (_mean_iff_on_contour > 0 and not np.isnan(_mean_iff_on_contour) and not np.isnan(_peak_iff)) else nan
                 # iff_at_centroid — IFF value at the boundary centroid
-                _iff_at_centroid_key = f'boundary_iff_at_centroid_{_gtype}'
-                _iff_at_centroid = float(npz[_iff_at_centroid_key]) if _iff_at_centroid_key in npz else nan
+                _iff_at_centroid = float(_require_gesture_key(npz, f'boundary_iff_at_centroid_{_gtype}', _gtype, **_req))
                 _dir_metrics[_gtype] = {
                     'area_mm2': _area_mm2,
                     'perimeter_mm': _perimeter_mm,
@@ -464,10 +424,11 @@ def _run_for_method(
         # Contour centers ("cc": mean UV of the grid pixels above the highest
         # heatmap contour level), loaded per gesture: an absent gesture only
         # NaNs its own cc-derived columns, present gestures keep their values.
+        # Absent gestures are already logged when the boundary centroids are loaded.
         _ccs = _load_gesture_contour_centers(
-            gestures_with_centroid,
-            present_gtypes=[g for g in _REQUIRED_GTYPES if f'boundary_centroid_uv_{g}' in npz],
-            session_id=session_id, method_name=method_name,
+            gestures_with_centroid, _REQUIRED_GTYPES,
+            [g for g in _REQUIRED_GTYPES if f'boundary_centroid_uv_{g}' in npz],
+            log_prefix=_LOG_PREFIX, session_id=session_id, method_name=method_name,
         )
         _cc_all = _ccs['all']
         _cc_tap = _ccs['tap']
@@ -490,14 +451,8 @@ def _run_for_method(
 
         # Contour-center offsets relative to the 'all' contour center: each gesture's
         # offset needs only that gesture and 'all', never the other gesture.
-        _cc_offset_tap = (
-            (_cc_tap - _cc_all) * uv_to_mm
-            if _cc_tap is not None and _cc_all is not None else None
-        )
-        _cc_offset_stroke = (
-            (_cc_stroke - _cc_all) * uv_to_mm
-            if _cc_stroke is not None and _cc_all is not None else None
-        )
+        _cc_offset_tap = _contour_center_offset_mm(_cc_tap, _cc_all, uv_to_mm)
+        _cc_offset_stroke = _contour_center_offset_mm(_cc_stroke, _cc_all, uv_to_mm)
 
         valid_data.append({
             'session_id': session_id,
