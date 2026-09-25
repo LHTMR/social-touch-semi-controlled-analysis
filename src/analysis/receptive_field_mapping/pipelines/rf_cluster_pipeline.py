@@ -315,42 +315,39 @@ def _build_cluster_description(
         if display_ranges:
             desc['display_ranges'] = display_ranges
 
-    if metadata_json_path and metadata_json_path.exists():
-        try:
-            with open(metadata_json_path) as f:
+    if metadata_json_path is not None:
+        if not metadata_json_path.exists():
+            raise FileNotFoundError(
+                f"_build_cluster_description: required cluster metadata missing: "
+                f"{metadata_json_path} — re-run touch clustering."
+            )
+        with open(metadata_json_path) as f:
+            try:
                 meta = json.load(f)
-            algo = meta.get('algorithm', 'unknown')
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"_build_cluster_description: malformed JSON in cluster metadata "
+                    f"{metadata_json_path}: {exc}"
+                ) from exc
+        if not isinstance(meta, dict):
+            raise ValueError(
+                f"_build_cluster_description: cluster metadata {metadata_json_path} "
+                f"must be a JSON object, got {type(meta).__name__}."
+            )
+        algo = meta.get('algorithm', 'unknown')
 
-            if algo == 'type_stratified':
-                label_str = str(cluster_label)
-                sep = label_str.rfind('_')
-                if sep != -1:
-                    type_key = label_str[:sep]
-                    idx_str = label_str[sep + 1:]
-                    per_type_meta = meta.get('per_type', {}).get(type_key, {})
-                    pf = per_type_meta.get('primary_feature')
-                    if pf and per_type_meta.get('bin_edges'):
-                        edges = per_type_meta['bin_edges'].get(pf, [])
-                        try:
-                            idx = int(idx_str)
-                            if 0 <= idx < len(edges) - 1:
-                                desc['bin_range'] = {
-                                    'feature': pf,
-                                    'low': round(edges[idx], 2),
-                                    'high': round(edges[idx + 1], 2),
-                                }
-                        except (ValueError, IndexError):
-                            pass
-                    if pf:
-                        desc['primary_feature'] = pf
-            else:
-                if meta.get('primary_feature'):
-                    desc['primary_feature'] = meta['primary_feature']
-                if algo == 'binning' and meta.get('bin_edges'):
-                    pf = meta.get('primary_feature')
-                    edges = meta['bin_edges'].get(pf, [])
+        if algo == 'type_stratified':
+            label_str = str(cluster_label)
+            sep = label_str.rfind('_')
+            if sep != -1:
+                type_key = label_str[:sep]
+                idx_str = label_str[sep + 1:]
+                per_type_meta = meta.get('per_type', {}).get(type_key, {})
+                pf = per_type_meta.get('primary_feature')
+                if pf and per_type_meta.get('bin_edges'):
+                    edges = per_type_meta['bin_edges'].get(pf, [])
                     try:
-                        idx = int(cluster_label)
+                        idx = int(idx_str)
                         if 0 <= idx < len(edges) - 1:
                             desc['bin_range'] = {
                                 'feature': pf,
@@ -359,42 +356,58 @@ def _build_cluster_description(
                             }
                     except (ValueError, IndexError):
                         pass
+                if pf:
+                    desc['primary_feature'] = pf
+        else:
+            if meta.get('primary_feature'):
+                desc['primary_feature'] = meta['primary_feature']
+            if algo == 'binning' and meta.get('bin_edges'):
+                pf = meta.get('primary_feature')
+                edges = meta['bin_edges'].get(pf, [])
+                try:
+                    idx = int(cluster_label)
+                    if 0 <= idx < len(edges) - 1:
+                        desc['bin_range'] = {
+                            'feature': pf,
+                            'low': round(edges[idx], 2),
+                            'high': round(edges[idx + 1], 2),
+                        }
+                except (ValueError, IndexError):
+                    pass
 
-            generation = {'algorithm': algo}
-            if algo == 'binning':
-                generation['n_bins'] = meta.get('n_bins')
-                generation['bin_method'] = meta.get('bin_method')
-                generation['primary_feature'] = meta.get('primary_feature')
-            elif algo == 'kmeans':
-                generation['k'] = meta.get('k')
-            elif algo == 'dbscan':
-                generation['eps'] = meta.get('eps_used')
-                generation['min_samples'] = meta.get('min_samples')
-            elif algo == 'hierarchical':
-                generation['k'] = meta.get('k')
-            elif algo == 'type_stratified':
-                generation['base_algorithm'] = meta.get('base_algorithm')
-                label_str = str(cluster_label)
-                sep = label_str.rfind('_')
-                if sep != -1:
-                    type_key = label_str[:sep]
-                    generation['type'] = type_key
-                    per_type = meta.get('per_type', {}).get(type_key, {})
-                    base = meta.get('base_algorithm')
-                    if base == 'binning':
-                        generation['n_bins'] = per_type.get('n_bins')
-                        generation['primary_feature'] = per_type.get('primary_feature')
-                    elif base == 'kmeans':
-                        generation['k'] = per_type.get('k')
-            elif algo == 'gmm':
-                generation['k'] = meta.get('k')
-                generation['covariance_type'] = meta.get('covariance_type')
-                retained = meta.get('reduction', {}).get('retained_columns', [])
-                if retained:
-                    generation['features'] = retained
-            desc['generation_params'] = generation
-        except Exception:
-            pass
+        generation = {'algorithm': algo}
+        if algo == 'binning':
+            generation['n_bins'] = meta.get('n_bins')
+            generation['bin_method'] = meta.get('bin_method')
+            generation['primary_feature'] = meta.get('primary_feature')
+        elif algo == 'kmeans':
+            generation['k'] = meta.get('k')
+        elif algo == 'dbscan':
+            generation['eps'] = meta.get('eps_used')
+            generation['min_samples'] = meta.get('min_samples')
+        elif algo == 'hierarchical':
+            generation['k'] = meta.get('k')
+        elif algo == 'type_stratified':
+            generation['base_algorithm'] = meta.get('base_algorithm')
+            label_str = str(cluster_label)
+            sep = label_str.rfind('_')
+            if sep != -1:
+                type_key = label_str[:sep]
+                generation['type'] = type_key
+                per_type = meta.get('per_type', {}).get(type_key, {})
+                base = meta.get('base_algorithm')
+                if base == 'binning':
+                    generation['n_bins'] = per_type.get('n_bins')
+                    generation['primary_feature'] = per_type.get('primary_feature')
+                elif base == 'kmeans':
+                    generation['k'] = per_type.get('k')
+        elif algo == 'gmm':
+            generation['k'] = meta.get('k')
+            generation['covariance_type'] = meta.get('covariance_type')
+            retained = meta.get('reduction', {}).get('retained_columns', [])
+            if retained:
+                generation['features'] = retained
+        desc['generation_params'] = generation
 
     return desc
 

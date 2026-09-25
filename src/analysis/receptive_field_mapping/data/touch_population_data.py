@@ -122,39 +122,34 @@ def _save_population_cache(series_csv_path: Path, data: PopulationData) -> None:
     """Persist *data* to a compressed .npz sidecar next to *series_csv_path*.
 
     gesture_types (object array of strings) are encoded as integer codes + labels
-    so they survive the numpy .npz round-trip.  Write failures are logged as
-    warnings and not raised so callers remain on the happy path.
+    so they survive the numpy .npz round-trip.  A failed write raises: the
+    sidecar sits next to the series CSV, whose directory must be writable.
     """
     cache_path = _population_cache_path(series_csv_path)
 
     unique_labels, codes = np.unique(data.gesture_types, return_inverse=True)
     feature_names_arr = np.array(data.feature_names, dtype=str)
 
-    try:
-        np.savez_compressed(
-            cache_path,
-            cache_schema_version=np.array(_CACHE_SCHEMA_VERSION, dtype=np.int64),
-            forearm_vertices=data.forearm_vertices,
-            touch_triple_keys=data.touch_triple_keys,
-            gesture_type_codes=codes.astype(np.int32),
-            gesture_type_labels=np.array(unique_labels, dtype=str),
-            spike_elicited=data.spike_elicited,
-            feature_names=feature_names_arr,
-            feature_matrix=data.feature_matrix,
-            cp_vertex_idx=data.cp_vertex_idx,
-            cp_touch_idx=data.cp_touch_idx,
-            cp_iff=data.cp_iff,
-            cp_spike=data.cp_spike,
-            vertex_contact_count=np.bincount(
-                data.cp_vertex_idx, minlength=len(data.forearm_vertices),
-            ).astype(np.float64),
-            depth_field_paths=np.array(data.depth_field_paths, dtype=str),
-            coordinate_spaces=np.array(data.coordinate_spaces, dtype=str),
-        )
-    except Exception as exc:
-        logger.warning(
-            "_save_population_cache: could not write cache %s — %s", cache_path, exc
-        )
+    np.savez_compressed(
+        cache_path,
+        cache_schema_version=np.array(_CACHE_SCHEMA_VERSION, dtype=np.int64),
+        forearm_vertices=data.forearm_vertices,
+        touch_triple_keys=data.touch_triple_keys,
+        gesture_type_codes=codes.astype(np.int32),
+        gesture_type_labels=np.array(unique_labels, dtype=str),
+        spike_elicited=data.spike_elicited,
+        feature_names=feature_names_arr,
+        feature_matrix=data.feature_matrix,
+        cp_vertex_idx=data.cp_vertex_idx,
+        cp_touch_idx=data.cp_touch_idx,
+        cp_iff=data.cp_iff,
+        cp_spike=data.cp_spike,
+        vertex_contact_count=np.bincount(
+            data.cp_vertex_idx, minlength=len(data.forearm_vertices),
+        ).astype(np.float64),
+        depth_field_paths=np.array(data.depth_field_paths, dtype=str),
+        coordinate_spaces=np.array(data.coordinate_spaces, dtype=str),
+    )
 
 
 def _load_population_cache(

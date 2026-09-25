@@ -13,6 +13,7 @@ import pandas as pd
 
 from analysis.receptive_field_mapping.data.rf_extraction_io import (
     RF_CAMERA_SETTINGS_FILENAME,
+    load_cluster_description,
     load_forearm_vertices_artifact,
     load_neuron_touches,
     load_rf_camera_rotation,
@@ -132,24 +133,14 @@ def run_cluster_rf_metrics_computation(
                 cluster_desc_json = cluster_dir / 'cluster_description.json'
 
                 if not spike_counts_csv.exists():
-                    logger.warning("spike_counts.csv missing for %s, skipping.", cluster_label_folder)
-                    continue
+                    raise FileNotFoundError(
+                        f"run_cluster_rf_metrics_computation: required spike_counts.csv missing "
+                        f"for {cluster_label_folder}: {spike_counts_csv} "
+                        f"— re-run RF cluster extraction."
+                    )
+                pooled_df = pd.read_csv(spike_counts_csv)
 
-                try:
-                    pooled_df = pd.read_csv(spike_counts_csv)
-                except Exception:
-                    logger.exception("Failed to read spike_counts.csv: %s", spike_counts_csv)
-                    continue
-
-                cluster_description_data: dict = {}
-                if cluster_desc_json.exists():
-                    try:
-                        with open(cluster_desc_json) as _f:
-                            cluster_description_data = json.load(_f)
-                    except Exception:
-                        pass
-
-                cluster_label = cluster_description_data.get('cluster_label', cluster_label_folder)
+                cluster_label = load_cluster_description(cluster_desc_json)['cluster_label']
 
                 metrics_sid = None
                 metrics_forearm_vertices = None

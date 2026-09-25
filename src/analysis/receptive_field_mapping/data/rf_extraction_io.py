@@ -182,6 +182,44 @@ def load_neuron_cluster_touches(cluster_dir: Path) -> Dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# Cluster description (per cluster folder)
+# ---------------------------------------------------------------------------
+
+def load_cluster_description(cluster_desc_json: Path) -> dict:
+    """Load a cluster_description.json strictly.
+
+    The file is required: ``rf_cluster_pipeline`` writes it unconditionally
+    for every cluster folder it creates, and the gallery loader also requires
+    it. A missing file, malformed JSON, a non-dict payload, or a missing
+    ``cluster_label`` key all raise with the offending path in the message.
+    """
+    if not cluster_desc_json.exists():
+        raise FileNotFoundError(
+            f"load_cluster_description: required cluster description missing: "
+            f"{cluster_desc_json} — re-run RF cluster extraction."
+        )
+    with open(cluster_desc_json) as f:
+        try:
+            data = json.load(f)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"load_cluster_description: malformed JSON in cluster description "
+                f"{cluster_desc_json}: {exc}"
+            ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"load_cluster_description: cluster description {cluster_desc_json} "
+            f"must be a JSON object, got {type(data).__name__}."
+        )
+    if 'cluster_label' not in data:
+        raise ValueError(
+            f"load_cluster_description: cluster description {cluster_desc_json} "
+            f"has no 'cluster_label' key."
+        )
+    return data
+
+
+# ---------------------------------------------------------------------------
 # Extraction summary sentinel
 # ---------------------------------------------------------------------------
 

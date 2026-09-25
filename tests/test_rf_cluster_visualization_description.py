@@ -1,11 +1,11 @@
-"""Strict loading of cluster_description.json in the RF visualization pipeline."""
+"""Strict loading of cluster_description.json (shared by RF visualization and metrics)."""
 
 import json
 
 import pytest
 
-from analysis.receptive_field_mapping.pipelines.rf_cluster_visualization_pipeline import (
-    _load_cluster_description,
+from analysis.receptive_field_mapping.data.rf_extraction_io import (
+    load_cluster_description as _load_cluster_description,
 )
 
 
