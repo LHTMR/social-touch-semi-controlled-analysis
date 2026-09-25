@@ -49,6 +49,44 @@ _COMPARED_GTYPES = ('tap', 'stroke')
 _HOTSPOT_GTYPES = ('all', 'tap', 'stroke')
 
 
+def _load_gesture_contour_centers(
+    gestures_with_centroid: dict[str, tuple],
+    present_gtypes: list[str],
+    *,
+    session_id: str,
+    method_name: str,
+) -> dict[str, np.ndarray | None]:
+    """Return ``{gtype: contour center UV (2,) or None}`` for every required gesture.
+
+    A gesture with no boundary (absent from ``present_gtypes``) yields ``None``, so
+    only its own contour-center columns become NaN; its absence is already logged
+    when the boundary centroids are loaded. A gesture that HAS a boundary must have
+    a heatmap grid from which a contour center can be computed; otherwise the
+    boundary and grid data disagree and this raises.
+    """
+    centers: dict[str, np.ndarray | None] = {}
+    for gtype in _REQUIRED_GTYPES:
+        if gtype not in present_gtypes:
+            centers[gtype] = None
+            continue
+        if gtype not in gestures_with_centroid:
+            raise KeyError(
+                f"[RF Tap-Stroke Comparison] {session_id} [{method_name}]: gesture "
+                f"'{gtype}' has a boundary but is not listed in the grid NPZ "
+                f"'gesture_types' — inconsistent boundary/grid data."
+            )
+        grid_u, grid_v, grid_z = gestures_with_centroid[gtype][:3]
+        center = compute_highest_contour_center(grid_u, grid_v, grid_z, n_levels=6)
+        if center is None:
+            raise ValueError(
+                f"[RF Tap-Stroke Comparison] {session_id} [{method_name}]: gesture "
+                f"'{gtype}' has a boundary but its heatmap grid is empty or flat, so "
+                f"no contour center exists — inconsistent boundary/grid data."
+            )
+        centers[gtype] = center
+    return centers
+
+
 def _compute_aggregate_mm_limits(
     valid_data: list[dict],
 ) -> tuple[tuple[float, float], tuple[float, float]] | None:
@@ -423,15 +461,19 @@ def _run_for_method(
 
         all_forearm_uv.append(forearm_uv)
 
+        # Contour centers ("cc": mean UV of the grid pixels above the highest
+        # heatmap contour level), loaded per gesture: an absent gesture only
+        # NaNs its own cc-derived columns, present gestures keep their values.
+        _ccs = _load_gesture_contour_centers(
+            gestures_with_centroid,
+            present_gtypes=[g for g in _REQUIRED_GTYPES if f'boundary_centroid_uv_{g}' in npz],
+            session_id=session_id, method_name=method_name,
+        )
+        _cc_all = _ccs['all']
+        _cc_tap = _ccs['tap']
+        _cc_stroke = _ccs['stroke']
+
         # Contour-center shift decomposition (tap − stroke)
-        _cc_tap = None
-        _cc_stroke = None
-        if 'tap' in gestures_with_centroid:
-            _gu, _gv, _gz = gestures_with_centroid['tap'][:3]
-            _cc_tap = compute_highest_contour_center(_gu, _gv, _gz, n_levels=6)
-        if 'stroke' in gestures_with_centroid:
-            _gu, _gv, _gz = gestures_with_centroid['stroke'][:3]
-            _cc_stroke = compute_highest_contour_center(_gu, _gv, _gz, n_levels=6)
 
         if _cc_tap is not None and _cc_stroke is not None:
             _cc_shift_uv = _cc_tap - _cc_stroke
@@ -446,18 +488,16 @@ def _run_for_method(
         _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
         _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
 
-        # Contour-center for 'all' gesture type (reference for aggregate scatter)
-        _cc_all = None
-        if 'all' in gestures_with_centroid:
-            _gu_all, _gv_all, _gz_all = gestures_with_centroid['all'][:3]
-            _cc_all = compute_highest_contour_center(_gu_all, _gv_all, _gz_all, n_levels=6)
-
-        if _cc_all is not None and _cc_tap is not None and _cc_stroke is not None:
-            _cc_offset_tap = (_cc_tap - _cc_all) * uv_to_mm
-            _cc_offset_stroke = (_cc_stroke - _cc_all) * uv_to_mm
-        else:
-            _cc_offset_tap = None
-            _cc_offset_stroke = None
+        # Contour-center offsets relative to the 'all' contour center: each gesture's
+        # offset needs only that gesture and 'all', never the other gesture.
+        _cc_offset_tap = (
+            (_cc_tap - _cc_all) * uv_to_mm
+            if _cc_tap is not None and _cc_all is not None else None
+        )
+        _cc_offset_stroke = (
+            (_cc_stroke - _cc_all) * uv_to_mm
+            if _cc_stroke is not None and _cc_all is not None else None
+        )
 
         valid_data.append({
             'session_id': session_id,

@@ -673,6 +673,49 @@ class TestEdgeCases:
             with pytest.raises(KeyError, match="boundary_peak_uv=False"):
                 _run_pipeline([(csv_path, db_path)], tmp_path / "output")
 
+    def test_absent_stroke_keeps_tap_contour_center_offset(self, tmp_path: Path) -> None:
+        """An absent stroke boundary NaNs only the stroke contour-center columns;
+        the tap offset (tap cc - all cc) needs only tap and 'all' and stays filled."""
+        csv_path, db_path, _ = _make_session_config(
+            tmp_path, session_id="ST14-01", exclude_contour_gtype="stroke",
+            tap_center=(0.4, 0.5), all_center=(0.5, 0.5),
+        )
+        output_dir = tmp_path / "output"
+        _run_pipeline([(csv_path, db_path)], output_dir)
+
+        row = pd.read_csv(
+            _method_out(output_dir) / 'rf_tap_stroke_comparison_summary.csv'
+        ).iloc[0]
+        assert math.isfinite(row['cc_u_all'])
+        assert math.isfinite(row['cc_v_all'])
+        # tap cc sits left of all cc along the arm: (0.4 - 0.5) UV -> negative mm
+        assert row['cc_offset_u_tap_mm'] < 0.0
+        assert math.isfinite(row['cc_offset_v_tap_mm'])
+        for col in ('cc_offset_u_stroke_mm', 'cc_offset_v_stroke_mm',
+                    'contour_center_shift_along_arm_mm',
+                    'contour_center_shift_across_arm_mm'):
+            assert pd.isna(row[col]), col
+
+    def test_boundary_with_flat_grid_raises(self, tmp_path: Path) -> None:
+        """A gesture with a boundary but an empty (all-NaN) heatmap grid has no
+        contour center — boundary and grid disagree, so the pipeline raises."""
+        from analysis.receptive_field_mapping.data import rf_boundary_io
+
+        csv_path, db_path, _ = _make_session_config(tmp_path, session_id="ST14-01")
+        real_view = rf_boundary_io.load_boundary_npz_view
+
+        def _view_with_empty_tap_grid(*args, **kwargs):
+            view = real_view(*args, **kwargs)
+            grids = {k: view._npz[k] for k in view._npz.files}
+            grids['grid_z_tap'] = np.full_like(grids['grid_z_tap'], np.nan, dtype=np.float64)
+            view._npz = grids
+            return view
+
+        with patch(f"{_PIPELINE_MOD}.load_boundary_npz_view",
+                   side_effect=_view_with_empty_tap_grid):
+            with pytest.raises(ValueError, match="no contour center exists"):
+                _run_pipeline([(csv_path, db_path)], tmp_path / "output")
+
     def test_empty_session_configs_raises(self, tmp_path: Path) -> None:
         """Passing empty session_configs should raise ValueError."""
         from analysis.receptive_field_mapping.pipelines.rf_tap_stroke_comparison_pipeline import (
