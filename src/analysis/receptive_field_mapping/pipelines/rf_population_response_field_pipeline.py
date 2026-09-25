@@ -89,7 +89,7 @@ def run_population_response_field_extraction(
     For each session it produces one PNG per gesture subset (all, stroke, tap,
     stroke_proximal, stroke_distal) plus two composite PNGs (scatter and
     interpolated) under
-    ``4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/``.
+    ``4_analysis/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/``.
     ``stroke`` is a virtual subset combining stroke_proximal + stroke_distal.
 
     Composites use a global colour scale and UV axis range across all sessions

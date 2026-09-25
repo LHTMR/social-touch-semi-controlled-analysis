@@ -442,7 +442,9 @@ def load_population_data(
     derived from frame data within each touch group.
 
     When *touch_features_dir* is provided, scans recursively for matching
-    Stage 3 CSVs and merges numeric feature columns into ``feature_matrix``.
+    Stage 3 CSVs and merges numeric feature columns into ``feature_matrix``;
+    the folder must then exist (``FileNotFoundError`` otherwise). ``None``
+    means the caller needs no Stage 3 features and none are merged.
 
     Results are cached in a ``.npz`` sidecar next to *series_csv_path*.
     Subsequent calls with an up-to-date cache skip all computation.
@@ -450,6 +452,13 @@ def load_population_data(
     Raises ``ValueError`` on missing required columns, empty data after
     filtering, or forearm loading failure.
     """
+    if touch_features_dir is not None and not Path(touch_features_dir).is_dir():
+        raise FileNotFoundError(
+            f"load_population_data: touch-feature folder not found for "
+            f"{series_csv_path.name}: {touch_features_dir}. The feature-space "
+            "views need 'stimulus_extract_features' output; run it first."
+        )
+
     t_session = time.perf_counter()
 
     cached = _load_population_cache(series_csv_path, forearm_ply_path)
@@ -457,7 +466,6 @@ def load_population_data(
         needs_features = (
             touch_features_dir is not None
             and len(cached.feature_names) == 0
-            and touch_features_dir.is_dir()
         )
         if needs_features:
             tag = series_csv_path.stem
@@ -808,7 +816,7 @@ def load_population_data(
         dtype=np.int64,
     )
 
-    if touch_features_dir is not None and touch_features_dir.is_dir():
+    if touch_features_dir is not None:
         t = time.perf_counter()
         feature_names, feature_matrix = _merge_stage3_features(
             touch_keys, touch_features_dir, series_csv_path

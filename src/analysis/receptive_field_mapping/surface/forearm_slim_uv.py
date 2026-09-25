@@ -579,6 +579,39 @@ def _launch_slim_steps_viewer(
 # Precompute
 # ---------------------------------------------------------------------------
 
+def _load_session_camera_settings(camera_settings_dir: Path, session_id: str) -> dict:
+    """Return the ``spatial_set_camera`` entry for *session_id*.
+
+    Raises ``FileNotFoundError`` when ``rf_camera_settings.json`` is missing,
+    ``ValueError`` when it is not valid JSON or has no entry for *session_id*.
+    """
+    from analysis.receptive_field_mapping.data.rf_extraction_io import (
+        RF_CAMERA_SETTINGS_FILENAME,
+    )
+
+    settings_path = Path(camera_settings_dir) / RF_CAMERA_SETTINGS_FILENAME
+    if not settings_path.is_file():
+        raise FileNotFoundError(
+            f"precompute_forearm_slim_uv: session '{session_id}': camera settings "
+            f"file not found: {settings_path}. Run 'spatial_set_camera' first."
+        )
+    try:
+        with open(settings_path) as f:
+            all_cameras = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}': unreadable "
+            f"camera settings file {settings_path}: {exc}"
+        ) from exc
+    if not isinstance(all_cameras, dict) or session_id not in all_cameras:
+        available = sorted(all_cameras) if isinstance(all_cameras, dict) else []
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}' has no entry in "
+            f"{settings_path} (available: {available}). Run 'spatial_set_camera' first."
+        )
+    return all_cameras[session_id]
+
+
 def precompute_forearm_slim_uv(
     forearm_ply_path: Path,
     rf_maps_npz: Path,
@@ -620,6 +653,16 @@ def precompute_forearm_slim_uv(
         Maximum edge length (mm) for Delaunay edge filtering.  Only used when
         ``mesh_method="delaunay"``.  When ``None``, defaults to
         ``3.0 * avg_nn`` (auto-computed from point density).
+    save_diagnostics:
+        When True, write the step-by-step diagnostic figures. Requires
+        *camera_settings_dir*.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding
+        ``rf_camera_settings.json``. Required when *save_diagnostics* is True.
+        When given, the file must exist and hold an entry for *session_id*
+        (checked before any computation); the QC and diagnostic figures then
+        use that camera. When ``None``, the camera file is not read and the QC
+        figures use the computed skin-normal view.
 
     Returns
     -------
@@ -649,6 +692,20 @@ def precompute_forearm_slim_uv(
         raise ValueError(
             "precompute_forearm_slim_uv: session_id must be a non-empty string."
         )
+    if save_diagnostics and camera_settings_dir is None:
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}': "
+            "save_diagnostics=True requires camera_settings_dir (the "
+            "spatial_set_camera folder) for the diagnostic figures."
+        )
+
+    # 0. Load the session camera up front so a missing or unreadable file
+    # fails before the expensive SLIM computation.
+    cam_settings: dict | None = (
+        _load_session_camera_settings(camera_settings_dir, session_id)
+        if camera_settings_dir is not None
+        else None
+    )
 
     # 1. Default cache path.
     if cache_path is None:
@@ -779,17 +836,9 @@ def precompute_forearm_slim_uv(
 
     logger.info("SLIM UV cache written → %s", cache_path)
 
-    # 15. Load RF camera settings (used by both QC and diagnostic figures).
+    # 15. RF camera settings were loaded in step 0 (used by both QC and
+    # diagnostic figures).
     out_dir = cache_path.parent
-    cam_settings: dict | None = None
-    if camera_settings_dir is not None:
-        settings_path = camera_settings_dir / "rf_camera_settings.json"
-        try:
-            with open(settings_path) as _f:
-                all_cameras: dict = json.load(_f)
-            cam_settings = all_cameras.get(session_id)
-        except Exception:
-            cam_settings = None
 
     # 16. Save QC figures (300 DPI) next to the cache for visual verification.
     from .slim_qc_figures import save_slim_qc_figures, save_slim_diagnostic_figures

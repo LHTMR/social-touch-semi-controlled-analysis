@@ -1,4 +1,4 @@
-"""Tests for ``scripts/migrate_output_dirs.py`` on a synthetic flat ``4_analysed`` tree.
+"""Tests for ``scripts/migrate_output_dirs.py`` on a synthetic flat legacy-root tree.
 
 Never touches the real database: every tree is built under ``tmp_path``.
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from analysis.pipeline.output_dirs import (
+    ANALYSIS_ROOT,
     CROSS_RENDER_SESSIONS,
     GROUPS,
     LAYOUT,
@@ -47,6 +48,7 @@ def _load_script():
 
 
 mig = _load_script()
+LEGACY_ROOT = mig.LEGACY_ROOT
 
 
 def _write(path: Path, content: bytes = b"x") -> None:
@@ -62,8 +64,8 @@ def _freeze_mtimes(root: Path) -> None:
 
 
 def _build_flat_tree(db: Path) -> Path:
-    """Build a flat 4_analysed tree covering every current flat entry."""
-    root = db / "4_analysed"
+    """Build a flat legacy-root tree covering every current flat entry."""
+    root = db / LEGACY_ROOT
     for flat in mig.FLAT_TO_LAYOUT:
         if flat == mig.FLAT_SETTINGS_FILE:
             continue
@@ -129,7 +131,7 @@ def _kinds(actions) -> dict[str, int]:
 def _expected_files(db: Path) -> set[str]:
     """Every file of the synthetic tree at its expected new relative path."""
     expected: set[str] = set()
-    root = db / "4_analysed"
+    root = db / ANALYSIS_ROOT
 
     def rel(path: Path) -> str:
         return path.relative_to(root).as_posix()
@@ -179,29 +181,41 @@ def test_mapping_targets_are_layout_paths():
     assert whole_folder_moves + 1 == 29
 
 
+def test_legacy_root_differs_from_analysis_root():
+    assert ANALYSIS_ROOT == "4_analysis"
+    assert mig.LEGACY_ROOT != ANALYSIS_ROOT
+
+
 # -- dry run ------------------------------------------------------------------
 
 def test_dry_run_changes_nothing(flat_db: Path):
-    root = flat_db / "4_analysed"
-    before = _snapshot(root)
+    legacy = flat_db / LEGACY_ROOT
+    before = _snapshot(legacy)
     actions = mig.migrate(flat_db, apply=False)
-    assert _snapshot(root) == before
-    assert _logs(root) == []
+    assert _snapshot(legacy) == before
+    assert not (flat_db / ANALYSIS_ROOT).exists()
+    assert _logs(legacy) == []
+    assert actions[0].kind == "move_root"
     assert _kinds(actions)["move"] > 0
 
 
 def test_dry_run_prints_flat_to_nested(flat_db: Path, capsys):
     mig.migrate(flat_db, apply=False)
     out = capsys.readouterr().out
+    assert f"[dry-run] move_root         {LEGACY_ROOT} -> {ANALYSIS_ROOT}" in out
     assert "[dry-run] move" in out
-    assert "spatial_set_camera -> 1_manual_settings/10_set_camera" in out
+    assert (
+        f"{ANALYSIS_ROOT}/spatial_set_camera -> "
+        f"{ANALYSIS_ROOT}/1_manual_settings/10_set_camera"
+    ) in out
 
 
 # -- apply --------------------------------------------------------------------
 
 def test_apply_moves_to_groups(flat_db: Path):
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
     mig.migrate(flat_db, apply=True)
+    assert not os.path.lexists(flat_db / LEGACY_ROOT)
     top = sorted(p.name for p in root.iterdir())
     logs = _logs(root)
     assert len(logs) == 1
@@ -212,7 +226,8 @@ def test_apply_moves_to_groups(flat_db: Path):
 
 
 def test_mtime_preserved(flat_db: Path):
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
+    db_mtime = flat_db.stat().st_mtime_ns
     mig.migrate(flat_db, apply=True)
     for path in root.rglob("*"):
         if path.is_file() and not path.name.startswith(mig.MIGRATION_LOG_PREFIX):
@@ -221,6 +236,8 @@ def test_mtime_preserved(flat_db: Path):
     assert analysed_dir(flat_db, TOUCH_COMPUTE_SERIES).stat().st_mtime_ns == FIXED_MTIME_NS
     assert analysed_dir(flat_db, CROSS_RENDER_SESSIONS).stat().st_mtime_ns == FIXED_MTIME_NS
     assert (analysed_dir(flat_db, CROSS_RENDER_SESSIONS) / "grid").stat().st_mtime_ns == FIXED_MTIME_NS
+    # The database folder the root was renamed in keeps its mtime.
+    assert flat_db.stat().st_mtime_ns == db_mtime
 
 
 def test_sentinels_kept(flat_db: Path):
@@ -230,15 +247,16 @@ def test_sentinels_kept(flat_db: Path):
     assert sentinel.stat().st_mtime_ns == FIXED_MTIME_NS
 
 
-def test_rerun_idempotent(flat_db: Path, capsys):
-    root = flat_db / "4_analysed"
+def test_rerun_idempotent(flat_db: Path):
+    root = flat_db / ANALYSIS_ROOT
     first = mig.migrate(flat_db, apply=True)
     after_first = _snapshot(root)
     second = mig.migrate(flat_db, apply=True)
     counts = _kinds(second)
     assert set(counts) == {"already_done"}
-    # 29 top-level entries + 2 slim_uv halves + 2 sub-runs + 2 explorer caches.
-    assert counts["already_done"] == len(mig.FLAT_TO_LAYOUT) + 2 + 2 + 2
+    # root + 29 top-level entries + 2 slim_uv halves + 2 sub-runs + 2 explorer caches.
+    assert counts["already_done"] == 1 + len(mig.FLAT_TO_LAYOUT) + 2 + 2 + 2
+    assert second[0].src == flat_db / LEGACY_ROOT and second[0].dst == root
     assert _kinds(first)["move"] > 0
     # Nothing but the new log file changed.
     after_second = _snapshot(root)
@@ -250,39 +268,83 @@ def test_rerun_idempotent(flat_db: Path, capsys):
     }
 
 
+def test_rerun_after_full_migration_is_noop(flat_db: Path, capsys):
+    """After a complete run, a dry run and an --apply both change no data."""
+    root = flat_db / ANALYSIS_ROOT
+    mig.migrate(flat_db, apply=True)
+    before = {k: v for k, v in _snapshot(root).items()
+              if not k.startswith(mig.MIGRATION_LOG_PREFIX)}
+    capsys.readouterr()
+    dry = mig.migrate(flat_db, apply=False)
+    assert set(_kinds(dry)) == {"already_done"}
+    assert not [line for line in capsys.readouterr().out.splitlines()
+                if line.startswith(("[dry-run] move", "[dry-run] remove"))]
+    applied = mig.migrate(flat_db, apply=True)
+    assert set(_kinds(applied)) == {"already_done"}
+    after = {k: v for k, v in _snapshot(root).items()
+             if not k.startswith(mig.MIGRATION_LOG_PREFIX)}
+    assert after == before
+    assert not os.path.lexists(flat_db / LEGACY_ROOT)
+
+
 def test_absent_folder_reported(flat_db: Path):
-    root = flat_db / "4_analysed"
-    for path in sorted((root / "stimulus_analyse_efficacy").rglob("*"), reverse=True):
+    legacy = flat_db / LEGACY_ROOT
+    for path in sorted((legacy / "stimulus_analyse_efficacy").rglob("*"), reverse=True):
         path.rmdir() if path.is_dir() else path.unlink()
-    (root / "stimulus_analyse_efficacy").rmdir()
+    (legacy / "stimulus_analyse_efficacy").rmdir()
     actions = mig.migrate(flat_db, apply=True)
     absent = [a for a in actions if a.kind == "absent"]
     assert [a.src.name for a in absent] == ["stimulus_analyse_efficacy"]
+    # Reported at its path inside the renamed root.
+    assert absent[0].src.parent == flat_db / ANALYSIS_ROOT
 
 
 # -- refusals -----------------------------------------------------------------
 
+def test_both_roots_present_raises(flat_db: Path):
+    legacy = flat_db / LEGACY_ROOT
+    (flat_db / ANALYSIS_ROOT).mkdir()
+    before = _snapshot(legacy)
+    for apply in (False, True):
+        with pytest.raises(RuntimeError, match="Both analysis roots exist"):
+            mig.migrate(flat_db, apply=apply)
+    assert _snapshot(legacy) == before
+    assert list((flat_db / ANALYSIS_ROOT).iterdir()) == []
+    assert _logs(legacy) == []
+
+
+def test_no_root_raises(tmp_path: Path):
+    db = tmp_path / "db"
+    db.mkdir()
+    with pytest.raises(FileNotFoundError, match="Neither analysis root exists"):
+        mig.migrate(db, apply=False)
+
+
 def test_collision_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    _write(analysed_dir(flat_db, SPATIAL_SET_CAMERA) / "rf_camera_settings.json", CAMERA_JSON)
-    before = _snapshot(root)
+    legacy = flat_db / LEGACY_ROOT
+    # A grouped camera folder next to the flat one, inside the legacy root.
+    _write(legacy / SPATIAL_SET_CAMERA / "rf_camera_settings.json", CAMERA_JSON)
+    before = _snapshot(legacy)
     with pytest.raises(RuntimeError, match="Collision"):
         mig.migrate(flat_db, apply=True)
-    assert _snapshot(root) == before
-    assert _logs(root) == []
+    # Nothing moved: not even the root rename.
+    assert _snapshot(legacy) == before
+    assert not (flat_db / ANALYSIS_ROOT).exists()
+    assert _logs(legacy) == []
 
 
 def test_unknown_top_level_dir_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    (root / "mystery").mkdir()
-    before = _snapshot(root)
+    legacy = flat_db / LEGACY_ROOT
+    (legacy / "mystery").mkdir()
+    before = _snapshot(legacy)
     with pytest.raises(RuntimeError, match="mystery"):
         mig.migrate(flat_db, apply=True)
-    assert _snapshot(root) == before
+    assert _snapshot(legacy) == before
+    assert not (flat_db / ANALYSIS_ROOT).exists()
 
 
 def test_cross_device_rename_raises(flat_db: Path, monkeypatch):
-    root = flat_db / "4_analysed"
+    legacy = flat_db / LEGACY_ROOT
 
     def exdev_rename(src, dst):
         raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
@@ -290,17 +352,18 @@ def test_cross_device_rename_raises(flat_db: Path, monkeypatch):
     monkeypatch.setattr(mig.os, "rename", exdev_rename)
     with pytest.raises(RuntimeError, match="Cross-device"):
         mig.migrate(flat_db, apply=True)
-    # Nothing was copied: every flat folder is still in place.
-    assert (root / "spatial_set_camera" / "rf_camera_settings.json").is_file()
-    assert not analysed_dir(flat_db, SPATIAL_SET_CAMERA).exists()
-    log = json.loads(_logs(root)[0].read_text(encoding="utf-8"))
+    # Nothing was copied: the root was not renamed and every flat folder is in place.
+    assert (legacy / "spatial_set_camera" / "rf_camera_settings.json").is_file()
+    assert not (flat_db / ANALYSIS_ROOT).exists()
+    log = json.loads(_logs(legacy)[0].read_text(encoding="utf-8"))
     assert log["status"] == "failed"
     assert "Cross-device" in log["error"]
+    assert log["records"] == []
 
 
 def test_interrupted_run_resumes(flat_db: Path, monkeypatch):
     """A failure mid-run leaves a log of the moves done; a rerun finishes the job."""
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
     real_rename = os.rename
     calls = {"n": 0}
 
@@ -315,7 +378,8 @@ def test_interrupted_run_resumes(flat_db: Path, monkeypatch):
         mig.migrate(flat_db, apply=True)
     log = json.loads(_logs(root)[0].read_text(encoding="utf-8"))
     assert log["status"] == "failed"
-    assert [r["kind"] for r in log["records"]].count("move") == 3
+    kinds = [r["kind"] for r in log["records"]]
+    assert kinds.count("move_root") == 1 and kinds.count("move") == 2
 
     monkeypatch.setattr(mig.os, "rename", real_rename)
     actions = mig.migrate(flat_db, apply=True)
@@ -323,10 +387,45 @@ def test_interrupted_run_resumes(flat_db: Path, monkeypatch):
     assert _files(root) == _expected_files(flat_db)
 
 
+def test_interrupted_after_root_rename_resumes(flat_db: Path, monkeypatch):
+    """Stopped right after the root rename: the rerun resumes inside the new root."""
+    root = flat_db / ANALYSIS_ROOT
+    real_rename = os.rename
+    calls = {"n": 0}
+
+    def fail_after_root(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise PermissionError(errno.EACCES, "locked by sync", str(src))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(mig.os, "rename", fail_after_root)
+    with pytest.raises(PermissionError):
+        mig.migrate(flat_db, apply=True)
+    # The root moved as a whole, flat content still flat, log moved with it.
+    assert not os.path.lexists(flat_db / LEGACY_ROOT)
+    assert (root / "spatial_set_camera" / "rf_camera_settings.json").is_file()
+    log = json.loads(_logs(root)[0].read_text(encoding="utf-8"))
+    assert log["status"] == "failed"
+    assert [(r["kind"], r["src"], r["dst"]) for r in log["records"]] == [
+        ("move_root", LEGACY_ROOT, ANALYSIS_ROOT),
+    ]
+
+    monkeypatch.setattr(mig.os, "rename", real_rename)
+    actions = mig.migrate(flat_db, apply=True)
+    assert actions[0].kind == "already_done"
+    assert actions[0].dst == root
+    assert _kinds(actions)["move"] > 0
+    assert _files(root) == _expected_files(flat_db)
+    for path in root.rglob("*"):
+        if path.is_file() and not path.name.startswith(mig.MIGRATION_LOG_PREFIX):
+            assert path.stat().st_mtime_ns == FIXED_MTIME_NS, path
+
+
 # -- nested steps -------------------------------------------------------------
 
 def test_slim_uv_split(flat_db: Path):
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
     mig.migrate(flat_db, apply=True)
     configure = analysed_dir(flat_db, SPATIAL_CONFIGURE_SLIM_UV)
     precompute = analysed_dir(flat_db, SPATIAL_PRECOMPUTE_SLIM_UV)
@@ -340,17 +439,17 @@ def test_slim_uv_split(flat_db: Path):
 
 
 def test_slim_uv_stray_file_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    _write(root / "spatial_slim_uv" / "stray.txt")
-    before = _snapshot(root)
+    legacy = flat_db / LEGACY_ROOT
+    _write(legacy / "spatial_slim_uv" / "stray.txt")
+    before = _snapshot(legacy)
     with pytest.raises(RuntimeError, match="stray.txt"):
         mig.migrate(flat_db, apply=True)
-    assert _snapshot(root) == before
+    assert _snapshot(legacy) == before
 
 
 def test_cross_render_sessions_nested(flat_db: Path):
     heatmaps_before = (
-        flat_db / "4_analysed" / "cross_render_sessions" / "session_comparison_heatmaps"
+        flat_db / LEGACY_ROOT / "cross_render_sessions" / "session_comparison_heatmaps"
         / "mean_iff" / "summary.json"
     ).stat().st_mtime_ns
     actions = mig.migrate(flat_db, apply=True)
@@ -372,31 +471,31 @@ def test_cross_render_sessions_nested(flat_db: Path):
 
 
 def test_differing_camera_copy_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    copy = root / "cross_render_sessions" / "spatial_set_camera" / "rf_camera_settings.json"
+    legacy = flat_db / LEGACY_ROOT
+    copy = legacy / "cross_render_sessions" / "spatial_set_camera" / "rf_camera_settings.json"
     copy.write_bytes(b'{"azimuth": 99.0}')
-    before = _snapshot(root)
+    before = _snapshot(legacy)
     with pytest.raises(RuntimeError, match="differs"):
         mig.migrate(flat_db, apply=True)
-    assert _snapshot(root) == before
+    assert _snapshot(legacy) == before
 
 
 def test_camera_copy_with_extra_file_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    _write(root / "cross_render_sessions" / "spatial_set_camera" / "notes.txt")
+    legacy = flat_db / LEGACY_ROOT
+    _write(legacy / "cross_render_sessions" / "spatial_set_camera" / "notes.txt")
     with pytest.raises(RuntimeError, match="differs"):
         mig.migrate(flat_db, apply=True)
-    assert (root / "spatial_set_camera").is_dir()
+    assert (legacy / "spatial_set_camera").is_dir()
 
 
 def test_camera_symlink_removed(flat_db: Path):
-    root = flat_db / "4_analysed"
-    duplicate = root / "cross_render_sessions" / "spatial_set_camera"
+    legacy = flat_db / LEGACY_ROOT
+    duplicate = legacy / "cross_render_sessions" / "spatial_set_camera"
     for path in duplicate.iterdir():
         path.unlink()
     duplicate.rmdir()
     try:
-        os.symlink(str(root / "spatial_set_camera"), str(duplicate), target_is_directory=True)
+        os.symlink(str(legacy / "spatial_set_camera"), str(duplicate), target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"symlinks cannot be created on this host: {exc}")
     actions = mig.migrate(flat_db, apply=True)
@@ -407,7 +506,7 @@ def test_camera_symlink_removed(flat_db: Path):
 
 
 def test_viewer_moves(flat_db: Path):
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
     mig.migrate(flat_db, apply=True)
     caches = analysed_dir(flat_db, VIEWER_EXPLORE_PRECOMPUTE_CACHES)
     assert (caches / "S1_series_augmented_explorer_cache.npz").read_bytes() == b"cache-S1"
@@ -421,39 +520,45 @@ def test_viewer_moves(flat_db: Path):
 
 
 def test_duplicate_explorer_cache_name_raises(flat_db: Path):
-    root = flat_db / "4_analysed"
-    _write(root / "touch_compute_series" / "other" / "S1_series_augmented_explorer_cache.npz")
-    before = _snapshot(root)
+    legacy = flat_db / LEGACY_ROOT
+    _write(legacy / "touch_compute_series" / "other" / "S1_series_augmented_explorer_cache.npz")
+    before = _snapshot(legacy)
     with pytest.raises(RuntimeError, match="share the name"):
         mig.migrate(flat_db, apply=True)
-    assert _snapshot(root) == before
+    assert _snapshot(legacy) == before
 
 
 # -- log ----------------------------------------------------------------------
 
 def test_log_written(flat_db: Path):
-    root = flat_db / "4_analysed"
+    root = flat_db / ANALYSIS_ROOT
     actions = mig.migrate(flat_db, apply=True)
     logs = _logs(root)
     assert len(logs) == 1
     log = json.loads(logs[0].read_text(encoding="utf-8"))
     assert log["status"] == "completed" and log["error"] is None
-    assert log["analysed_root"] == str(root)
+    assert log["database_path"] == str(flat_db)
+    assert log["analysis_root"] == str(root)
     records = log["records"]
     assert len(records) == len(actions)
+    assert (records[0]["kind"], records[0]["src"], records[0]["dst"]) == (
+        "move_root", LEGACY_ROOT, ANALYSIS_ROOT,
+    )
+    assert records[0]["mtime_before"] == records[0]["mtime_after"]
     moves = [r for r in records if r["kind"] == "move"]
     assert {(r["src"], r["dst"]) for r in moves} == {
-        (a.src.relative_to(root).as_posix(), a.dst.relative_to(root).as_posix())
+        (a.src.relative_to(flat_db).as_posix(), a.dst.relative_to(flat_db).as_posix())
         for a in actions if a.kind == "move"
     }
-    assert ("spatial_set_camera", "1_manual_settings/10_set_camera") in {
-        (r["src"], r["dst"]) for r in moves
-    }
+    assert (
+        f"{ANALYSIS_ROOT}/spatial_set_camera",
+        f"{ANALYSIS_ROOT}/1_manual_settings/10_set_camera",
+    ) in {(r["src"], r["dst"]) for r in moves}
     for record in moves:
         assert record["mtime_before"] == record["mtime_after"]
     removals = [r for r in records if r["kind"].startswith("remove_")]
     assert {r["src"] for r in removals} >= {
-        "4_cross/10_render_sessions/spatial_set_camera/rf_camera_settings.json",
-        "4_cross/10_render_sessions/spatial_set_camera",
-        "spatial_slim_uv",
+        f"{ANALYSIS_ROOT}/4_cross/10_render_sessions/spatial_set_camera/rf_camera_settings.json",
+        f"{ANALYSIS_ROOT}/4_cross/10_render_sessions/spatial_set_camera",
+        f"{ANALYSIS_ROOT}/spatial_slim_uv",
     }

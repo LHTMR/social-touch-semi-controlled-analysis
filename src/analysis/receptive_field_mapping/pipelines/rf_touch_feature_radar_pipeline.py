@@ -12,11 +12,11 @@ Two normalization scopes are produced for each group:
 
 Output layout per group and session::
 
-    4_analysed/3_stimulus/20_render_radar/{group_name}/session/{session_id}/
+    4_analysis/3_stimulus/20_render_radar/{group_name}/session/{session_id}/
         {session_id}_radar_{gesture_name}.png
         radar_sentinel.json
 
-    4_analysed/3_stimulus/20_render_radar/{group_name}/global/{session_id}/
+    4_analysis/3_stimulus/20_render_radar/{group_name}/global/{session_id}/
         {session_id}_radar_{gesture_name}.png
 """
 
@@ -77,7 +77,7 @@ def _find_feature_csv(db_path: Path, aggregation: str, session_id: str) -> Path:
     Parameters
     ----------
     db_path:
-        Root database path (the directory that contains ``4_analysed/``).
+        Root database path (the directory that contains ``4_analysis/``).
     aggregation:
         Aggregation folder name (e.g. ``"mean_during_iff"``).
     session_id:
@@ -118,7 +118,7 @@ def _resolve_required_aggregation_folders(features_spec: dict) -> list[str]:
     """Return deduplicated folder names required for *features_spec*.
 
     Each value in ``features_spec`` is a list of aggregation method names,
-    which correspond to subfolder names under ``4_analysed/3_stimulus/10_extract_features/``.
+    which correspond to subfolder names under ``4_analysis/3_stimulus/10_extract_features/``.
     The ``location: [mean]`` special case does not add ``mean`` to the folder
     list because mean location values are already present as shared columns in
     every per-aggregation CSV — this mirrors the clustering pipeline's
@@ -168,7 +168,7 @@ def _load_and_merge_feature_csvs(
     Parameters
     ----------
     db_path:
-        Root database path (the directory that contains ``4_analysed/``).
+        Root database path (the directory that contains ``4_analysis/``).
     agg_folders:
         Ordered list of aggregation folder names to load.
     session_id:

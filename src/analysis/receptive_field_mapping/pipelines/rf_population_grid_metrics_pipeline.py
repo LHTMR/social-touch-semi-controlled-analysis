@@ -233,10 +233,15 @@ def run_population_rf_grid_metrics(
         sentinel = output_session_dir / "population_rf_grid_metrics_summary.json"
 
         camera_settings_json = camera_settings_dir / RF_CAMERA_SETTINGS_FILENAME
-        extra_inputs = [camera_settings_json] if camera_settings_json.exists() else []
+        if not camera_settings_json.is_file():
+            raise FileNotFoundError(
+                f"run_population_rf_grid_metrics: session '{session_id}': camera "
+                f"settings file not found — grid-metrics needs it as a freshness "
+                f"input; run 'spatial_set_camera' first: {camera_settings_json}"
+            )
 
         if not should_process_task(
-            input_paths=list(npz_paths) + extra_inputs,
+            input_paths=list(npz_paths) + [camera_settings_json],
             output_paths=[sentinel],
             force=force,
         ):

@@ -1,13 +1,13 @@
-"""Canonical layout of the ``4_analysed/`` output tree.
+"""Canonical layout of the ``4_analysis/`` output tree.
 
-This module is the only place that knows how ``4_analysed/`` is organised.
-Pipeline code never joins ``"4_analysed"`` itself: orchestration calls
+This module is the only place that knows how ``4_analysis/`` is organised.
+Pipeline code never joins ``"4_analysis"`` itself: orchestration calls
 :func:`analysed_dir` with one of the constants below and passes the resolved
 ``Path`` to each stage.
 
 Layout rules
 ------------
-- **Groups.** ``4_analysed/`` holds six fixed group folders:
+- **Groups.** ``4_analysis/`` holds six fixed group folders:
   ``0_foundation``, ``1_manual_settings``, ``2_spatial``, ``3_stimulus``,
   ``4_cross`` and ``9_viewer``.
 - **Stage numbers.** Inside a group every folder is named ``NN_<short name>``.
@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-ANALYSED_ROOT = "4_analysed"
+ANALYSIS_ROOT = "4_analysis"
 
 GROUPS: tuple[str, ...] = (
     "0_foundation",
@@ -54,7 +54,7 @@ VIEWER_GROUP = "9_viewer"
 
 @dataclass(frozen=True)
 class LayoutEntry:
-    """One folder (or viewer file) under ``4_analysed/``.
+    """One folder (or viewer file) under ``4_analysis/``.
 
     ``order`` is ``None`` only for ``9_viewer`` entries, which are not stages.
     """
@@ -68,7 +68,7 @@ class LayoutEntry:
 
     @property
     def path(self) -> str:
-        """Relative path under ``4_analysed/``."""
+        """Relative path under ``4_analysis/``."""
         if self.order is None:
             return f"{self.group}/{self.name}"
         return f"{self.group}/{self.order:02d}_{self.name}"
@@ -276,13 +276,13 @@ _LAYOUT_PATHS: frozenset[str] = _validate_layout()
 
 
 def analysed_dir(database_path: Path, rel: str) -> Path:
-    """Return ``database_path / 4_analysed / rel`` for a LAYOUT path.
+    """Return ``database_path / 4_analysis / rel`` for a LAYOUT path.
 
     Raises ``ValueError`` if *rel* is not one of the :data:`LAYOUT` paths
     (use the module constants, never a hand-written string).
     """
     if rel not in _LAYOUT_PATHS:
         raise ValueError(
-            f"{rel!r} is not a 4_analysed LAYOUT path; use an output_dirs constant."
+            f"{rel!r} is not a 4_analysis LAYOUT path; use an output_dirs constant."
         )
-    return Path(database_path) / ANALYSED_ROOT / rel
+    return Path(database_path) / ANALYSIS_ROOT / rel

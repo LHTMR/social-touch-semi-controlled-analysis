@@ -33,7 +33,7 @@ touch_prepare_sessions:
   description: >-
     Stage 1 of the pipeline. Reads the merged session CSVs, synthesises block
     IDs and cubic-interpolates NaN gaps in the touch columns, writing a cleaned
-    <session>_prepared.csv into 4_analysed/0_foundation/10_prepare_sessions.
+    <session>_prepared.csv into 4_analysis/0_foundation/10_prepare_sessions.
 
 spatial_map_single_touch:
   label: Map Single-Touch RFs
@@ -48,7 +48,7 @@ touch_compute_series:
   description: >-
     Stage 2a. Reads the prepared CSVs and adds series-level columns such as hand
     position, velocity, acceleration, pressure and mechanics-of-solids, writing
-    <session>_series_augmented.csv into 4_analysed/0_foundation/20_compute_series.
+    <session>_series_augmented.csv into 4_analysis/0_foundation/20_compute_series.
 
 spatial_set_camera:
   label: Set RF Camera
@@ -62,7 +62,7 @@ spatial_map_baseline:
   description: >-
     Simple per-session RF mapping. Emits a raw spike-position CSV and a forearm
     heatmap rendered with the saved camera settings and cylindrical-unwrap
-    projection into 4_analysed/2_spatial/30_map_baseline.
+    projection into 4_analysis/2_spatial/30_map_baseline.
 
 spatial_configure_slim_uv:
   label: Configure SLIM UV
@@ -77,7 +77,7 @@ spatial_precompute_slim_uv:
   description: >-
     Loads the forearm PLY and the single-touch RF NPZ, runs SLIM flattening with
     the UV origin placed at the IFF-weighted RF centroid, and caches
-    <session>_slim_uv.npz under 4_analysed/2_spatial/20_precompute_slim_uv for
+    <session>_slim_uv.npz under 4_analysis/2_spatial/20_precompute_slim_uv for
     downstream 2D RF work.
 
 spatial_configure_stroke_axis:
@@ -186,7 +186,7 @@ stimulus_compare_sessions:
   description: >-
     Pools the per-session touch feature CSVs and renders cross-session box and
     strip comparison figures, one PNG per feature per gesture type, into
-    4_analysed/3_stimulus/20_compare_sessions.
+    4_analysis/3_stimulus/20_compare_sessions.
 
 stimulus_response_tuning:
   label: Response Tuning Curves
@@ -260,7 +260,7 @@ stimulus_analyse_efficacy:
   description: >-
     Collects the touch summary CSVs written by feature extraction and generates
     batch_ap_efficacy_matrix.csv, a matrix of action-potential efficacy, under
-    4_analysed/3_stimulus/20_analyse_efficacy.
+    4_analysis/3_stimulus/20_analyse_efficacy.
 
 cross_extract_cluster_rf:
   label: Extract Cluster RF
@@ -292,7 +292,7 @@ explore_precompute_caches:
     Support task rather than a GUI. Runs the RF Feature-Space Explorer data
     loader for all sessions in a thread pool so the explorer opens instantly on
     a cache hit; sessions with a fresh NPZ cache under
-    4_analysed/9_viewer/explore_precompute_caches are skipped automatically.
+    4_analysis/9_viewer/explore_precompute_caches are skipped automatically.
 
 explore_preparation:
   label: Preparation Viewer

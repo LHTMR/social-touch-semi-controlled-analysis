@@ -280,7 +280,7 @@ def run_population_rf_grid(
         npz_path = Path(item["npz_path"])
         forearm_ply_path = Path(item["forearm_ply_path"])
         session_id = item["session_id"]
-        touch_features_dir = item.get("touch_features_dir")
+        touch_features_dir = Path(item["touch_features_dir"])
 
         if group_name is not None:
             session_out_dir = output_dir / group_name / session_id

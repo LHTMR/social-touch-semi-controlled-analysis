@@ -29,7 +29,7 @@ tasks:
 
   # Stage 1 (Preparation): Per-session block-ID synthesis and NaN-gap interpolation.
   # Produces a cleaned CSV with no NaN gaps in touch columns within each touch group.
-  # Output: 4_analysed/0_foundation/10_prepare_sessions/<session>_prepared.csv
+  # Output: 4_analysis/0_foundation/10_prepare_sessions/<session>_prepared.csv
   touch_prepare_sessions:
     category: foundation
     enabled: true
@@ -44,7 +44,7 @@ tasks:
   # Per-touch RF mapping: accumulate per-vertex neuron values for every single touch.
   # Reads the prepared CSV produced by touch_prepare_sessions and saves sparse vertex-value
   # pairs per touch as an .npz file.
-  # Output: 4_analysed/2_spatial/10_map_single_touch/<session_id>/single_touch_rf_maps_<iff_metric>.npz
+  # Output: 4_analysis/2_spatial/10_map_single_touch/<session_id>/single_touch_rf_maps_<iff_metric>.npz
   spatial_map_single_touch:
     category: spatial_sensitivity
     enabled: false
@@ -78,7 +78,7 @@ tasks:
   # Stage 2a (Series Transforms): Per-session kinematics, pressure, and MoS computation.
   # Adds hand_velocity_x/y/z, hand_acceleration_x/y/z, pressure, and (when enabled) MoS
   # columns to each session CSV.
-  # Output: 4_analysed/0_foundation/20_compute_series/<session>_series_augmented.csv
+  # Output: 4_analysis/0_foundation/20_compute_series/<session>_series_augmented.csv
   touch_compute_series:
     category: foundation
     enabled: true
@@ -115,7 +115,7 @@ tasks:
   # RF Camera Settings: interactively set camera orientation per session.
   # Required before running cross_render_cluster_rf,
   # cross_extract_grid_metrics, and any other downstream RF projection task.
-  # Saves to 4_analysed/1_manual_settings/10_set_camera/rf_camera_settings.json.
+  # Saves to 4_analysis/1_manual_settings/10_set_camera/rf_camera_settings.json.
   # Output: interactive GUI + rf_camera_settings.json
   spatial_set_camera:
     category: viewer_required
@@ -128,7 +128,7 @@ tasks:
   # Simple RF mapping: raw spike-position CSV + forearm heatmap per session.
   # No dependency on clustering or extraction, but requires camera settings
   # for rendering (load_rf_camera_rotation raises if absent).
-  # Output: 4_analysed/2_spatial/30_map_baseline/<session_id>/
+  # Output: 4_analysis/2_spatial/30_map_baseline/<session_id>/
   spatial_map_baseline:
     category: spatial_sensitivity
     enabled: true
@@ -145,7 +145,7 @@ tasks:
   # per session that lets the researcher pick mesh_method, clean_steps,
   # n_iter, and max_edge_mm, preview the result, and save a per-session
   # slim_uv_config.yaml consumed by spatial_precompute_slim_uv below.
-  # Saves to 4_analysed/1_manual_settings/20_configure_slim_uv/<session_id>/slim_uv_config.yaml.
+  # Saves to 4_analysis/1_manual_settings/20_configure_slim_uv/<session_id>/slim_uv_config.yaml.
   spatial_configure_slim_uv:
     category: viewer_required
     enabled: true
@@ -169,7 +169,7 @@ tasks:
     depends_on: [spatial_map_single_touch]
 
   # Precompute SLIM UV map per session.
-  # Output: 4_analysed/2_spatial/20_precompute_slim_uv/<session_id>/<session_id>_slim_uv.npz
+  # Output: 4_analysis/2_spatial/20_precompute_slim_uv/<session_id>/<session_id>_slim_uv.npz
   # Requires spatial_map_single_touch output (single_touch_rf_maps.npz) to compute the
   # IFF-weighted centroid used as the UV origin (center_vid). Reads the camera
   # settings of spatial_set_camera for its diagnostic renders (save_diagnostics).
@@ -214,7 +214,7 @@ tasks:
   # Consumed by spatial_build_response_fields when use_manual_stroke_axis is
   # enabled, so the corrected labels propagate to contour tuning, boundary
   # extraction, and the proximal/distal comparison.
-  # Saves to 4_analysed/1_manual_settings/30_configure_stroke_axis/<session>/<session>_stroke_axis.json.
+  # Saves to 4_analysis/1_manual_settings/30_configure_stroke_axis/<session>/<session>_stroke_axis.json.
   spatial_configure_stroke_axis:
     category: viewer_required
     enabled: true
@@ -235,7 +235,7 @@ tasks:
   # heatmaps, unique-touch counts, touch counts, and raw SLIM mesh purely from the
   # single-touch RF NPZ + SLIM UV cache + merged CSV/PLY (production functions,
   # no contour parameter), so identical upstream inputs yield byte-identical fields.
-  # Output: 4_analysed/2_spatial/40_build_response_fields/<session>/<session>_response_fields.npz
+  # Output: 4_analysis/2_spatial/40_build_response_fields/<session>/<session>_response_fields.npz
   spatial_build_response_fields:
     category: automated
     enabled: true
@@ -258,7 +258,7 @@ tasks:
   # (radial / gradient / inflection). Each method renders per-session 2D RF heatmap
   # PNGs + writes its own contour NPZ into its own subfolder, so methods never
   # overwrite each other:
-  #   Output: 4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/
+  #   Output: 4_analysis/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/
   # Adding a new method = one BoundaryMethod subclass + one node below + one line in
   # the spatial_extract_boundaries (barrier) depends_on + one layout coordinate.
   #
@@ -359,7 +359,7 @@ tasks:
   # subset, previewing raw/smoothed/λmax fields with the live contour, and save
   # one JSON per (session, gesture). Consumed by spatial_extract_boundaries when
   # use_tuned_params is enabled.
-  # Saves to 4_analysed/1_manual_settings/40_tune_rf_contours/iff_<metric>/<session>/
+  # Saves to 4_analysis/1_manual_settings/40_tune_rf_contours/iff_<metric>/<session>/
   #   <session>_<gesture>_contour_params.json.
   spatial_tune_rf_contours:
     category: viewer_required
@@ -390,7 +390,7 @@ tasks:
   # Aggregate inflection boundary metrics across sessions and render comparison visuals.
   # Reads per-session NPZ files from spatial_extract_boundaries.
   # Produces: session_rf_boundary_summary.csv, contour overlay PNGs, metric panel PNGs,
-  # session-x-gesture heatmap PNGs under 4_analysed/2_spatial/60_compare_boundaries/iff_<metric>/
+  # session-x-gesture heatmap PNGs under 4_analysis/2_spatial/60_compare_boundaries/iff_<metric>/
   spatial_compare_boundaries:
     category: spatial_sensitivity
     enabled: true
@@ -408,7 +408,7 @@ tasks:
   # Reads per-session NPZ files from spatial_extract_boundaries; computes boundary metric deltas,
   # contour overlap (IoU/Dice), heatmap correlation, and centroid shift decomposition.
   # Produces contour overlays, heatmap triptychs, metric delta bar charts, population strip charts,
-  # and centroid shift decomposition figures. Output: 4_analysed/2_spatial/60_compare_proximal_distal/iff_<metric>/
+  # and centroid shift decomposition figures. Output: 4_analysis/2_spatial/60_compare_proximal_distal/iff_<metric>/
   spatial_compare_proximal_distal:
     category: spatial_sensitivity
     enabled: true
@@ -426,7 +426,7 @@ tasks:
   # Reads per-session NPZ files from spatial_extract_boundaries; computes boundary metric deltas,
   # contour overlap (IoU/Dice), heatmap correlation, and shift decomposition.
   # Produces contour overlays, heatmap triptychs, metric delta bar charts, population strip charts,
-  # and shift decomposition figures. Output: 4_analysed/2_spatial/60_compare_tap_stroke/iff_<metric>/
+  # and shift decomposition figures. Output: 4_analysis/2_spatial/60_compare_tap_stroke/iff_<metric>/
   spatial_compare_tap_stroke:
     category: spatial_sensitivity
     enabled: true
@@ -443,7 +443,7 @@ tasks:
   # Extract 1D cross-section profiles from interpolated RF heatmap grids.
   # Reads per-session NPZ files from spatial_extract_boundaries.
   # Produces per-gesture CSVs and two PNG figure types (profile strip + representative profiles).
-  # Output: 4_analysed/2_spatial/60_extract_rf_profiles/iff_<iff_metric>/<session_id>/
+  # Output: 4_analysis/2_spatial/60_extract_rf_profiles/iff_<iff_metric>/<session_id>/
   spatial_extract_rf_profiles:
     category: spatial_sensitivity
     enabled: true
@@ -454,7 +454,7 @@ tasks:
     depends_on: [spatial_extract_boundaries]
 
   # Stage 2b (Feature Extraction): Per-session feature extraction. Each enabled feature extracts to its own folder.
-  # Output: 4_analysed/3_stimulus/10_extract_features/<feature>/<session>_touch_summary.csv
+  # Output: 4_analysis/3_stimulus/10_extract_features/<feature>/<session>_touch_summary.csv
   stimulus_extract_features:
     category: stimulus_sensitivity
     enabled: false
@@ -584,7 +584,7 @@ tasks:
   # Bins touches by velocity / depth / contact_area, computes a population RF heatmap per bin,
   # extracts the inflection boundary, and renders scatter + polynomial fit figures.
   # Also produces the area dismissal figure (contact_area → RF area, Spearman annotation).
-  # Output: 4_analysed/4_cross/10_tuning_rf_metrics/{feature}/{gesture_subset}/
+  # Output: 4_analysis/4_cross/10_tuning_rf_metrics/{feature}/{gesture_subset}/
   spatial_tuning_rf_metrics:
     category: spatial_sensitivity
     enabled: false
@@ -612,7 +612,7 @@ tasks:
 
   # Population RF grid: sweep N-D feature space, average single-touch RFs per cell.
   # Depends on: spatial_map_single_touch (RF maps), stimulus_extract_features (feature CSVs).
-  # Output: 4_analysed/4_cross/10_map_feature_grid/[<group_name>/]<session_id>/
+  # Output: 4_analysis/4_cross/10_map_feature_grid/[<group_name>/]<session_id>/
   cross_map_feature_grid:
     category: cross_domain
     enabled: false
@@ -652,7 +652,7 @@ tasks:
         touch_compute_series]
 
   # Reduces per-gesture-type population RF grid NPZ files to scalar metric CSVs.
-  # Output: 4_analysed/4_cross/20_extract_grid_metrics/[<group_name>/]<session_id>/
+  # Output: 4_analysis/4_cross/20_extract_grid_metrics/[<group_name>/]<session_id>/
   cross_extract_grid_metrics:
     category: cross_domain
     enabled: false
@@ -664,7 +664,7 @@ tasks:
         spatial_precompute_slim_uv]
 
   # Renders per-IFF-metric heatmap PNGs from population RF grid metrics CSVs.
-  # Output: 4_analysed/4_cross/30_render_grid_metrics/[<group_name>/]<metric>/
+  # Output: 4_analysis/4_cross/30_render_grid_metrics/[<group_name>/]<metric>/
   cross_render_grid_metrics:
     category: cross_domain
     enabled: true
@@ -683,8 +683,8 @@ tasks:
   # Cross-session comparison heatmap: 1D population RF grid + per-gesture heatmap PNGs.
   # Renders one PNG per gesture type with sessions on Y-axis, velocity bins on X-axis,
   # and color encoding a configurable RF metric (default: mean_iff).
-  # Output: 4_analysed/4_cross/10_render_sessions/session_comparison_heatmaps/<metric>/
-  # (its own grid sub-runs go to 4_analysed/4_cross/10_render_sessions/{grid,grid_metrics}/)
+  # Output: 4_analysis/4_cross/10_render_sessions/session_comparison_heatmaps/<metric>/
+  # (its own grid sub-runs go to 4_analysis/4_cross/10_render_sessions/{grid,grid_metrics}/)
   cross_render_sessions:
     category: cross_domain
     enabled: true
@@ -707,7 +707,7 @@ tasks:
 
   # Stages 3–5 (Reduction + Clustering + Evaluation): Global clustering on pooled feature CSVs.
   # Each cluster_group defines which data types / aggregations to use and its own clustering_methods.
-  # Output: 4_analysed/3_stimulus/20_cluster_touches/<group_name>/<clusterer>/
+  # Output: 4_analysis/3_stimulus/20_cluster_touches/<group_name>/<clusterer>/
   stimulus_cluster_touches:
     category: stimulus_sensitivity
     enabled: false
@@ -890,7 +890,7 @@ tasks:
 
   # Post-pipeline analysis: Statistical comparison of sensor measurements across strata.
   # Discovers clustered CSVs on disk — references cluster_groups by name from stimulus_cluster_touches.
-  # Output: 4_analysed/3_stimulus/30_compare_clusters/<group_name>/<clusterer>/
+  # Output: 4_analysis/3_stimulus/30_compare_clusters/<group_name>/<clusterer>/
   stimulus_compare_clusters:
     category: stimulus_sensitivity
     enabled: false

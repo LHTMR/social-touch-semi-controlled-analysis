@@ -1,4 +1,4 @@
-"""Tests for the ``4_analysed/`` layout contract in ``analysis.pipeline.output_dirs``."""
+"""Tests for the ``4_analysis/`` layout contract in ``analysis.pipeline.output_dirs``."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 
 import analysis.pipeline.output_dirs as od
 from analysis.pipeline.output_dirs import (
-    ANALYSED_ROOT,
+    ANALYSIS_ROOT,
     GROUPS,
     LAYOUT,
     SPATIAL_SET_CAMERA,
@@ -131,9 +131,9 @@ def test_no_unsafe_paths():
 
 def test_analysed_dir_joins():
     assert analysed_dir(Path("X"), SPATIAL_SET_CAMERA) == Path(
-        "X/4_analysed/1_manual_settings/10_set_camera"
+        "X/4_analysis/1_manual_settings/10_set_camera"
     )
-    assert analysed_dir(Path("X"), SPATIAL_SET_CAMERA).parts[1] == ANALYSED_ROOT
+    assert analysed_dir(Path("X"), SPATIAL_SET_CAMERA).parts[1] == ANALYSIS_ROOT
 
 
 @pytest.mark.parametrize(

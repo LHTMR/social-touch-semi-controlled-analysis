@@ -6,7 +6,7 @@ delegates per-feature and per-gesture rendering to
 
 Output layout per group::
 
-    4_analysed/3_stimulus/20_compare_sessions/{group_name}/
+    4_analysis/3_stimulus/20_compare_sessions/{group_name}/
         pooled_feature_summary.csv
         session_comparison_sentinel.json
         {gesture_type}/

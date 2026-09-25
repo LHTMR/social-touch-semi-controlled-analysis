@@ -8,7 +8,7 @@ all sessions and renders:
 
 Output layout::
 
-    4_analysed/3_stimulus/20_response_tuning/
+    4_analysis/3_stimulus/20_response_tuning/
         response_tuning_sentinel.json
         {feature}/
             {gesture_subset}/

@@ -127,10 +127,15 @@ def run_simple_rf_mapping(
 
         # --- Idempotency check ---
         camera_settings_json = camera_settings_dir / RF_CAMERA_SETTINGS_FILENAME
-        extra_inputs = [camera_settings_json] if camera_settings_json.exists() else []
+        if not camera_settings_json.is_file():
+            raise FileNotFoundError(
+                f"[RF Simple] {session_id}: camera settings file not found — "
+                f"spatial_map_baseline needs it as a freshness input; run "
+                f"'spatial_set_camera' first: {camera_settings_json}"
+            )
 
         if not should_process_task(
-            input_paths=[series_csv_path] + extra_inputs,
+            input_paths=[series_csv_path, camera_settings_json],
             output_paths=[sentinel],
             force=force,
         ):

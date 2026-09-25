@@ -1,4 +1,4 @@
-# Plan: Analysed Layout Branches (numbered, grouped `4_analysed/`)
+# Plan: Analysed Layout Branches (numbered, grouped `4_analysis/`)
 
 **Date:** 2026-09-25
 **Author:** the repository author
@@ -10,7 +10,8 @@
 
 ## Overview
 
-**What:** Change `4_analysed/` from 29 flat folders into six group folders
+**What:** Rename the root `4_analysed/` to `4_analysis/` (Phase 5) and change
+its 29 flat folders into six group folders
 (`0_foundation`, `1_manual_settings`, `2_spatial`, `3_stimulus`, `4_cross`,
 `9_viewer`). Inside each group, every folder is named `NN_<short name>`, where
 the short name is the DAG node name with its domain prefix (`touch_`,
@@ -80,7 +81,7 @@ timestamps.
 
 ### In Scope
 1. Rewrite `output_dirs.py` into a declarative `LAYOUT` table, nested relative
-   constants, `ANALYSED_ROOT = "4_analysed"` and
+   constants, `ANALYSIS_ROOT = "4_analysis"` and
    `analysed_dir(database_path, rel) -> Path`. Each `LAYOUT` row records the
    DAG node name(s) that write to the folder.
 2. Replace every `'4_analysed'` literal outside `output_dirs.py` with
@@ -103,7 +104,7 @@ timestamps.
 ### Out of Scope
 - Renaming DAG nodes. Node names stay as they are; only folders move and get
   shorter names.
-- Option D: a manifest/README generator for `4_analysed/`, and its staleness
+- Option D: a manifest/README generator for `4_analysis/`, and its staleness
   reporting. Possible follow-up.
 - Renaming files inside folders. Legacy file names such as
   `single_touch_rf_maps*.npz` and `rf_camera_settings.json` stay.
@@ -117,7 +118,7 @@ timestamps.
 
 ## Success Criteria
 
-- [ ] After migration, listing `4_analysed/` shows only `0_foundation`,
+- [ ] After migration, listing `4_analysis/` shows only `0_foundation`,
       `1_manual_settings`, `2_spatial`, `3_stimulus`, `4_cross`, `9_viewer`, and
       the migration move log (`_migration_log_<timestamp>.json`).
 - [ ] The first processing-DAG run after migration skips every task that was up
@@ -134,12 +135,21 @@ timestamps.
       (for example `spatial_build_response_fields`, `rf_camera_settings` used as
       a folder, `touch_features`, `spatial_slim_uv`) is used as a *path* outside
       `scripts/migrate_output_dirs.py`: no path join with such a literal, and no
-      `4_analysed/<old name>` path text in code, comments, yaml or docs (zero
-      hits). The same strings used as DAG node names (yaml keys, `depends_on`
-      lists, registry keys, log messages) are allowed.
-- [x] Verification grep 3: the literal `'4_analysed'` / `"4_analysed"` appears
-      only in `src/analysis/pipeline/output_dirs.py` (zero hits elsewhere in
-      `src/`, `scripts/`, `sandbox/`).
+      `4_analysis/<old name>` (or old-root `4_analysed/<old name>`) path text in
+      code, comments, yaml or docs (zero hits). The same strings used as DAG
+      node names (yaml keys, `depends_on` lists, registry keys, log messages)
+      are allowed.
+- [x] Verification grep 3: the root literal `'4_analysis'` / `"4_analysis"`
+      appears only in `src/analysis/pipeline/output_dirs.py` (zero hits
+      elsewhere in `src/`, `scripts/`, `sandbox/`), and the old root name
+      `4_analysed` appears in code, configs and tests only in
+      `scripts/migrate_output_dirs.py` (Phase 5).
+- [x] Every former fallback for a missing camera settings file or touch-feature
+      folder raises, naming the missing path and the task that needs it
+      (Phase 5; `tests/test_required_inputs_fail_loud.py`).
+- [x] The migration also renames the root `4_analysed/` → `4_analysis/`: both
+      roots present raises, a rerun after a full migration is a no-op, and a run
+      interrupted right after the root rename resumes (Phase 5).
 - [x] `LAYOUT` unit tests pass: every constant is unique, has the right
       group/number prefix, its short name equals one of its node names with the
       domain prefix stripped (documented exceptions only), no node appears in
@@ -158,8 +168,8 @@ timestamps.
 ## Definitions
 
 - **Layout:** the mapping from each output constant to its relative path under
-  `4_analysed/`, for example `SPATIAL_BUILD_RESPONSE_FIELDS = "2_spatial/40_build_response_fields"`.
-- **Group:** a top-level folder under `4_analysed/` (`0_foundation` …
+  `4_analysis/`, for example `SPATIAL_BUILD_RESPONSE_FIELDS = "2_spatial/40_build_response_fields"`.
+- **Group:** a top-level folder under `4_analysis/` (`0_foundation` …
   `9_viewer`). Groups are fixed by the `LAYOUT` table.
 - **Stage number (`NN`):** a two-digit prefix inside a group. Steps that run in
   parallel share a number. Numbers go up by 10, so a new step can be slotted in
@@ -207,7 +217,7 @@ with the node name minus its domain prefix after the number.
    folder: node → folder is a lookup over `LAYOUT` rows, never a string match.
    The constants are derived from the table, or checked against it at import.
    `analysed_dir(database_path, rel)` is the only function that joins
-   `ANALYSED_ROOT`. Constant values become two-segment relative strings. That
+   `ANALYSIS_ROOT`. Constant values become two-segment relative strings. That
    is safe because every current use is a pathlib `/` join: no f-string,
    dict-key, `.name`, `listdir` or glob use of the constants exists
    (`scripts/scan_edge_rfs.py:470,534` uses one as an argparse default, and it
@@ -248,7 +258,7 @@ path means every session is rerun.
 ### Target layout
 
 ```
-4_analysed/
+4_analysis/
   0_foundation/
     10_summarize_blocks/
     10_prepare_sessions/
@@ -311,7 +321,7 @@ Worked example: a grep for `spatial_build_response_fields` finds the DAG node
 in `configs/analyse_workflow_processing_dag.yaml` and the `LAYOUT` row whose
 `nodes` field names it; that row gives the folder
 `2_spatial/40_build_response_fields/`. A grep for the short name
-`build_response_fields` finds both the node and the folder. `ls 4_analysed/2_spatial`
+`build_response_fields` finds both the node and the folder. `ls 4_analysis/2_spatial`
 lists the spatial branch in run order: 10, 20, 30, 40, 50, and then the four
 60s, which run in parallel.
 
@@ -373,7 +383,7 @@ User choices, 2026-09-25:
 | A only: numeric prefixes, still flat | Order is visible; small change | Spatial/stimulus/cross branches still mixed in one listing; manual inputs still next to derived outputs | Rejected |
 | B only: group folders, no numbers | Branches separated; manual inputs isolated | Order of steps inside a branch cannot be seen | Rejected |
 | C: content-based folder names (e.g. `response_fields/`) | Reads naturally | No systematic link to node names; undoes the last migration (`RENAME_MAPPING`), which aligned folders to node names | Rejected |
-| D: manifest/README in `4_analysed/` describing each folder | Self-documenting; could flag stale folders | Extra generator to keep correct; does not fix listing order or sibling lookups | Out of scope now (possible follow-up) |
+| D: manifest/README in `4_analysis/` describing each folder | Self-documenting; could flag stale folders | Extra generator to keep correct; does not fix listing order or sibling lookups | Out of scope now (possible follow-up) |
 | A + B, keep full node names after the number (`2_spatial/40_spatial_build_response_fields`) | Grep for a node name finds its folder | Long paths; the domain is repeated in group and folder name | Rejected (user chose shorter names, 2026-09-25) |
 | **A + B: groups by branch + `NN_<node name minus domain prefix>` inside** | Branch, order and manual/derived split all visible from `ls`; short paths; parallel steps share a number | Node→folder link must be recorded in `LAYOUT` and tested; needs one migration; the 7 sibling lookups must be removed first | **Chosen** |
 
@@ -381,9 +391,9 @@ User choices, 2026-09-25:
 
 | Module / layer | Responsibility | Inputs → Outputs | Must NOT know about |
 |----------------|----------------|------------------|---------------------|
-| `src/analysis/pipeline/output_dirs.py` | Only owner of the `4_analysed/` layout, including the node → folder mapping | none → `LAYOUT` table (with `nodes` per row), constants (relative nested paths), `ANALYSED_ROOT`, `analysed_dir(database_path: Path, rel: str) -> Path` | Pipeline logic, session ids, database location, old/flat folder names |
-| `scripts/analysis_workflow_processing.py`, `scripts/analysis_workflow_viewers.py` (orchestration) | Resolve every input/output folder once and pass it to stages | DAG config + `database_path` → resolved `Path` args for each stage call | How to build folder strings (no `'4_analysed'`, no `"NN_..."` literals; only `analysed_dir(db, CONST)`) |
-| Stage pipelines / renderers / io modules (`src/analysis/**/pipelines/*`, `*_renderer.py`, `*_io.py`, `data/*`) | Do one computation on folders they are given | Resolved dirs/files as arguments → files written into the given output dir | Sibling folders via `.parent`, group names, `'4_analysed'`, other stages' folder names |
+| `src/analysis/pipeline/output_dirs.py` | Only owner of the `4_analysis/` layout, including the node → folder mapping | none → `LAYOUT` table (with `nodes` per row), constants (relative nested paths), `ANALYSIS_ROOT`, `analysed_dir(database_path: Path, rel: str) -> Path` | Pipeline logic, session ids, database location, old/flat folder names |
+| `scripts/analysis_workflow_processing.py`, `scripts/analysis_workflow_viewers.py` (orchestration) | Resolve every input/output folder once and pass it to stages | DAG config + `database_path` → resolved `Path` args for each stage call | How to build folder strings (no `'4_analysis'`, no `"NN_..."` literals; only `analysed_dir(db, CONST)`) |
+| Stage pipelines / renderers / io modules (`src/analysis/**/pipelines/*`, `*_renderer.py`, `*_io.py`, `data/*`) | Do one computation on folders they are given | Resolved dirs/files as arguments → files written into the given output dir | Sibling folders via `.parent`, group names, `'4_analysis'`, other stages' folder names |
 | `slim_uv_config_io.config_path_for_session` | Path of one session's slim-UV yaml | `configure_dir: Path`, `session_id` → `Path` | The precompute npz folder |
 | `forearm_slim_uv` cache helpers | Load/save the per-session npz | `precompute_dir: Path`, `session_id` (explicit) → npz | Session id guessed from `cache_path.parent.name`; any `"unknown"` default |
 | `rf_session_comparison_renderer` | Render session comparisons with its own grid sub-runs | `camera_dir`, `output_dir` (explicit) → `output_dir/{grid,grid_metrics,session_comparison_heatmaps}` | Where the camera folder sits relative to itself; symlinks or copies |
@@ -392,7 +402,7 @@ User choices, 2026-09-25:
 
 ```python
 # output_dirs.py (sketch)
-ANALYSED_ROOT = "4_analysed"
+ANALYSIS_ROOT = "4_analysis"
 
 @dataclass(frozen=True)
 class LayoutEntry:
@@ -690,25 +700,30 @@ synthetic tree, plus the exact command handed to the user.
       # read the printed plan, snapshot/OneDrive-version 4_analysed, then:
       conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path <DB_ROOT> --apply
       ```
-      `<DB_ROOT>` is the folder that contains `4_analysed/`. The printed plan
-      shows old flat names on the left and short-name nested paths on the
-      right, for example `spatial_set_camera → 1_manual_settings/10_set_camera`.
+      `<DB_ROOT>` is the folder that contains `4_analysed/` (since Phase 5 the
+      run first renames it to `4_analysis/`). The printed plan shows, relative
+      to `<DB_ROOT>`, the root rename `4_analysed -> 4_analysis` first, then the
+      old flat names on the left and short-name nested paths on the right, for
+      example `4_analysis/spatial_set_camera -> 4_analysis/1_manual_settings/10_set_camera`.
 
       **Hand-over (host `<host>`, run from the repo root; the implementer did
-      not run these).** `<DB_ROOT>` is the `database_path` the pipeline
-      resolves on this host:
+      not run these; updated in Phase 5 for the root rename).** `<DB_ROOT>` is
+      the `database_path` the pipeline resolves on this host:
       ```
-      # 1. dry run: prints every step, changes nothing
+      # 1. dry run: prints every step (root rename first), changes nothing
       conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled"
       # 2. check the plan lists every current folder; snapshot 4_analysed or
       #    confirm OneDrive version history; pause OneDrive sync; then:
       conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled" --apply
+      # 3. afterwards <DB_ROOT> holds 4_analysis/ (six groups + log), no 4_analysed/
       ```
-      The dry run raises (and moves nothing) on an unrecognised entry under
-      `4_analysed/`, a collision, a camera copy that differs from
-      `spatial_set_camera/`, or two explorer caches with the same name. A
-      raise during `--apply` leaves `_migration_log_<stamp>.json` with
-      `status: failed` and the moves done so far; fix the cause and rerun.
+      The dry run raises (and moves nothing) when both `4_analysed/` and
+      `4_analysis/` exist, on an unrecognised entry under the root, a
+      collision, a camera copy that differs from `spatial_set_camera/`, or two
+      explorer caches with the same name. A raise during `--apply` leaves
+      `_migration_log_<stamp>.json` (inside `4_analysis/` once the root is
+      renamed) with `status: failed` and the moves done so far; fix the cause
+      and rerun.
 
 **Implementation notes (Phase 3):**
 - The old flat names live only in `FLAT_TO_LAYOUT` (and the nested
@@ -875,6 +890,181 @@ construction is left.
 
 **Dependencies:** Phases 1–3
 
+### Phase 5: Fail loud and rename root to 4_analysis
+**Started:** 2026-09-25
+**Completed:** 2026-09-25
+
+**Goal:** The last silent fallbacks for a missing camera settings file or
+touch-feature folder raise, naming the missing path and the task that needs
+it; and the analysis root is renamed from `4_analysed/` to `4_analysis/`, with
+the migration script moving the real tree in the same one-shot run.
+
+- [x] 5.1 Camera settings file as a required freshness input:
+      `rf_simple_pipeline.run_simple_rf_mapping` and
+      `rf_population_grid_metrics_pipeline.run_population_rf_grid_metrics`
+      drop `extra_inputs = [...] if camera_json.exists() else []`; a missing
+      `rf_camera_settings.json` raises `FileNotFoundError` (path + task).
+- [x] 5.2 `forearm_slim_uv.precompute_forearm_slim_uv`: remove the camera
+      read's `except Exception: cam_settings = None` (and the `.get(session_id)`
+      that silently gave `None`). Checked what the camera is for; see notes.
+- [x] 5.3 `cross_render_sessions` flow (and the identical code in
+      `cross_map_feature_grid`): the `STIMULUS_EXTRACT_FEATURES` folder is
+      required; `touch_features_dir if exists else None` → raise.
+- [x] 5.4 `touch_population_data.load_population_data`: a given
+      `touch_features_dir` that is not a folder raises (was skipped by
+      `is_dir()`).
+- [x] 5.5 Tests on synthetic `tmp_path` fixtures proving each raise.
+- [x] 5.6 `output_dirs.ANALYSED_ROOT = "4_analysed"` →
+      `ANALYSIS_ROOT = "4_analysis"`; no alias for the old value.
+- [x] 5.7 `scripts/migrate_output_dirs.py` renames the root before the inner
+      moves (plan fully validated first), keeping every Phase 3 guarantee.
+- [x] 5.8 Extend `tests/test_migrate_output_dirs.py` (both roots present,
+      rerun after full migration, interrupted after the root rename).
+- [x] 5.9 Update every other `4_analysed` reference in code, configs,
+      comments, tests and docs (not `docs/development/plans/completed/` or
+      `archived/`); re-run the verification greps with the new root.
+- [x] 5.10 Check the parent repo (read-only) for code that reads or writes
+      `4_analysed`.
+
+**Implementation notes (Phase 5):**
+- 5.1: the camera JSON is now always in `should_process_task`'s
+  `input_paths`. Both stages already needed the camera to render
+  (`load_rf_camera_settings` / `load_rf_camera_rotation`); the old guard only
+  let a missing file skip the freshness check. The DAG edges already require
+  it (`spatial_map_baseline` ← `spatial_precompute_slim_uv` ←
+  `spatial_set_camera`; the grid-metrics nodes likewise via
+  `spatial_precompute_slim_uv`), so no configuration legitimately runs these
+  stages without the camera.
+- 5.2: the camera is used by both the QC figures (step 16, always written)
+  and the diagnostic figures (step 17, `save_diagnostics`); the QC figures
+  fall back to the computed skin-normal view when `cam_settings is None`.
+  Orchestration (`spatial_precompute_slim_uv_flow`) passes
+  `camera_settings_dir` only when `save_diagnostics` is on, so in practice the
+  camera is read only then. Implemented: `save_diagnostics=True` with
+  `camera_settings_dir=None` raises `ValueError`; when `camera_settings_dir`
+  is given, `_load_session_camera_settings` reads it strictly, **before** the
+  SLIM computation (missing file → `FileNotFoundError`, invalid JSON or no
+  entry for the session → `ValueError`); when it is `None` the camera file is
+  not read at all (no try/except). Remaining explicit (not silent)
+  configuration, reported rather than changed: with diagnostics off, the QC
+  figures are drawn in the skin-normal view, not the saved camera view,
+  because orchestration passes no camera dir. Making them always use the
+  camera would mean passing the camera unconditionally (the DAG edge already
+  requires it) — a behaviour change left to the user.
+- 5.3: the same fallback also existed in `cross_map_feature_grid_flow`; both
+  flows now raise before the session loop. Every grid feature comes from the
+  Stage 3 CSVs (`pop_data.feature_names` is empty without them), so there is
+  no configuration in which these flows work without the folder.
+  `run_population_rf_grid` now reads `item["touch_features_dir"]` (was
+  `.get(...)`, which gave `None` for a missing key).
+- 5.4: `touch_features_dir=None` stays the explicit "no Stage 3 features"
+  choice of the callers that do not use features (`rf_simple_pipeline`,
+  `rf_spatial_tuning_pipeline`, `rf_boundary_io`,
+  `generate_rf_workflow_doc_figures.py`); the population explorer and the grid
+  pipeline always pass the resolved folder. Only "given but missing" changed
+  (raise instead of skip), checked at function entry so it also covers the
+  cache-hit path. Not changed (out of the requested scope, flagged for
+  follow-up): `_merge_stage3_features` still logs and skips an unreadable CSV,
+  a CSV without the key columns, and a failed join.
+- 5.6: the constant was renamed to `ANALYSIS_ROOT` (used only by
+  `output_dirs.analysed_dir`, the migration script and `tests/test_output_dirs.py`).
+  The helper keeps its name `analysed_dir` (about 100 call sites; not asked).
+- 5.7, migration order: **validate everything, then rename the root, then do
+  the inner moves under `4_analysis/`.** `_plan_root` classifies the roots
+  (`4_analysed` only → `move_root`; `4_analysis` only → `already_done`; both →
+  `RuntimeError`; neither → `FileNotFoundError`; a root that is a symlink or
+  junction → `RuntimeError`). All inner steps are planned and checked inside
+  the root where the tree is *now* (targets via `_layout_path`, which still
+  validates each constant with `analysed_dir`), then rebased to
+  `4_analysis/`. Root first because (a) an interruption at any later point
+  leaves the tree where the new pipeline code looks, and a rerun resumes
+  there; (b) the log, created in the root before the rename, moves with it
+  and ends inside `4_analysis/` (`MoveLog.follow_root`); if the root rename
+  itself fails the log stays in `4_analysed/` with `status: failed` and zero
+  records. The root rename is an ordinary `os.rename` step: EXDEV raises, its
+  own `st_mtime_ns` is checked, and the database folder's mtime is restored.
+  Log format change: `src`/`dst` are now relative to `database_path` (so the
+  root record reads `4_analysed -> 4_analysis`); header keys are
+  `database_path` and `analysis_root` (was `analysed_root`); new kind
+  `move_root`. The literal `4_analysed` lives only in `LEGACY_ROOT` and the
+  script's docstring/help; the tests use `mig.LEGACY_ROOT`.
+- 5.8: `tests/test_migrate_output_dirs.py` 26 tests (25 pass, 1 skipped:
+  symlink creation not permitted on this host). New:
+  `test_legacy_root_differs_from_analysis_root`,
+  `test_rerun_after_full_migration_is_noop`, `test_both_roots_present_raises`,
+  `test_no_root_raises`, `test_interrupted_after_root_rename_resumes`; the
+  existing tests now start from `4_analysed/` and check the result in
+  `4_analysis/` (`test_collision_raises` plants the colliding grouped folder
+  inside the legacy root, since a `4_analysis/` next to it now trips the
+  both-roots check first; `test_mtime_preserved` also checks the database
+  folder's mtime).
+- 5.5: `tests/test_required_inputs_fail_loud.py`, 10 tests, all pass: the two
+  camera freshness inputs, five SLIM UV camera cases (diagnostics without dir,
+  missing file, invalid JSON, no session entry, no camera requested → not
+  read), both cross flows (called via Prefect's `.fn`), and
+  `load_population_data`.
+- 5.9, blanket `4_analysed` → `4_analysis` in: both DAG yamls, the task
+  registry, `docs/claude/architecture.md` (plus a sentence on the root
+  rename), `docs/spatial_extract_boundaries/README.md`, the rf-boundary active
+  plan and brainstorm, `scripts/analysis_workflow_processing.py`, three
+  `scripts/diagnose_*.py` docstrings, `output_dirs.py`, seven
+  `src/**` docstrings/comments, `tests/test_output_dirs.py`. In this plan only
+  text describing the target was changed; the Problem Statement and the
+  Phase 1–4 records keep the old name (they describe what was done then), as
+  do the pre-`--apply` snapshot instructions (the snapshot is of the old root).
+  Verification greps re-run with the new root (Git Bash, same exclusions as
+  Phase 4; `OLD` as in Phase 4):
+  ```
+  # 1  -> 0 hits
+  rg -n '\.parent(\.parent)?\s*/\s*([A-Z_]{3,}|['"][a-z_0-9]+['"])' src scripts | rg -v 'Path\(__file__\)'
+  # 2a -> 0 hits
+  rg -n '(/\s*|join(path)?\([^)]*)['"](OLD)['"]' src scripts tests --glob '!scripts/migrate_output_dirs.py' --glob '!tests/test_migrate_output_dirs.py' | rg -v 'REPO_ROOT / "docs" / "spatial_extract_boundaries"'
+  # 2b -> 0 hits (new root) and 0 hits (old root)
+  rg -n '4_analysis[/\x5c](OLD)' src scripts tests configs docs --glob '!scripts/migrate_output_dirs.py' --glob '!docs/development/plans/completed/**'
+  rg -n '4_analysed[/\x5c](OLD)' src scripts tests configs docs --glob '!scripts/migrate_output_dirs.py' --glob '!docs/development/plans/completed/**'
+  # 3  -> 1 hit: tests/test_migrate_output_dirs.py (pins ANALYSIS_ROOT == "4_analysis"; same allowance as Phase 4)
+  rg -n '['"]4_analysis['"]' src scripts tests --glob '!src/analysis/pipeline/output_dirs.py'
+  # 3b -> hits only in scripts/migrate_output_dirs.py (LEGACY_ROOT, docstring, help)
+  rg -n 4_analysed src scripts tests configs
+  ```
+  `docs/` outside `plans/completed/` still mentions `4_analysed` only in
+  this plan (49 mentions: historical text and the Phase 5 records).
+- 5.10, parent repo `<parent repo>`
+  (branch `feature/contact-interpolation`, read-only): **no code or config
+  reads or writes `4_analysed`** (0 hits outside `*.md`; no `output_dirs`
+  or `ANALYSED_ROOT` reference). Hits are documentation only: 59 `*.md` files,
+  most under `docs/development/plans/completed/`, plus
+  `docs/architecture/analysis-pipeline-outcomes.md`,
+  `docs/development/knowledge-base/{note-rf-camera-settings-connections,note-spatial-alignment-pipeline,investigation-hotspot-images-not-produced}.md`,
+  `docs/development/handover-touch-population-stage3.md`,
+  `docs/implementation-report-since-2026-05-28.md`, and three plans
+  (`pending/rf-output-dir-alignment.md`, `active/contact-interpolation-import.md`,
+  `ideas/contact-point-heatmap-export.md`). The parent repo does not break
+  after the rename; its docs describe the old path.
+- Full suite: 88 failed / 1072 passed / 3 skipped (was 88 / 1057 / 3). The 88
+  failing IDs are identical to a run of HEAD `0ccbbaf` in a temporary
+  worktree (`diff` of the sorted `FAILED` lines is empty); the +15 are the new
+  tests.
+- CuPy-before-`preprocessing` rule: none of the touched scripts imports
+  `preprocessing` or CuPy; nothing to order.
+
+**Files Modified:**
+- `src/analysis/receptive_field_mapping/pipelines/rf_simple_pipeline.py`,
+  `rf_population_grid_metrics_pipeline.py` — camera freshness input required
+- `src/analysis/receptive_field_mapping/surface/forearm_slim_uv.py` — strict,
+  up-front camera read; diagnostics require the camera dir
+- `scripts/analysis_workflow_processing.py` — features folder required (two
+  flows); root name in docstrings
+- `src/analysis/receptive_field_mapping/data/touch_population_data.py`,
+  `pipelines/rf_population_grid_pipeline.py` — missing features folder raises
+- `src/analysis/pipeline/output_dirs.py` — `ANALYSIS_ROOT = "4_analysis"`
+- `scripts/migrate_output_dirs.py` — root rename step, log format
+- `tests/test_required_inputs_fail_loud.py` — new
+- `tests/test_migrate_output_dirs.py`, `tests/test_output_dirs.py` — root rename
+- configs, docs and docstrings listed in note 5.9
+
+**Dependencies:** Phases 1–4
+
 ---
 
 ## Testing Plan
@@ -901,19 +1091,29 @@ construction is left.
       name from `LAYOUT` (for example `spatial_build_response_fields` must not
       occur in any value).
 - [x] `test_groups_fixed`: the set of groups equals the six expected groups.
-- [x] `test_analysed_dir_joins`: `analysed_dir(Path("X"), SPATIAL_SET_CAMERA) == Path("X/4_analysed/1_manual_settings/10_set_camera")`.
+- [x] `test_analysed_dir_joins`: `analysed_dir(Path("X"), SPATIAL_SET_CAMERA) == Path("X/4_analysis/1_manual_settings/10_set_camera")`.
 - [x] `test_analysed_dir_rejects_unknown`: `analysed_dir(db, "spatial_slim_uv")` raises `ValueError`.
 - [x] `test_forearm_slim_uv_requires_session_id`: an empty id raises (no `"unknown"`).
 - [x] `test_explorer_cache_write_failure_raises`: a read-only cache dir → the exception propagates.
 - [x] `test_explorer_missing_camera_raises`: missing camera json → raises (no mtime 0).
 - [x] `test_response_tuning_requires_metadata_dir`: calling without `metadata_dir` raises `TypeError`/`ValueError`.
+- [x] Phase 5, `tests/test_required_inputs_fail_loud.py`: a missing
+      `rf_camera_settings.json` raises in `run_simple_rf_mapping` and
+      `run_population_rf_grid_metrics` (message names the path and task);
+      `precompute_forearm_slim_uv` raises for diagnostics without a camera dir,
+      a missing camera file, invalid JSON and a missing session entry, and does
+      not read the camera when none is given; `cross_map_feature_grid_flow` and
+      `cross_render_sessions_flow` raise without the
+      `3_stimulus/10_extract_features` folder; `load_population_data` raises
+      for a given but missing features folder.
+- [x] Phase 5, `tests/test_output_dirs.py::test_analysed_dir_joins`: the root is `4_analysis`.
 
 ### Integration Tests
 All on a synthetic `tmp_path` tree built as in
 `tests/test_depth_weight_alpha_config.py:374-394`
 (`tmp_path/3_merged/<sid>` + `tmp_path/4_analysed/<flat dirs>`).
 - [x] `tests/test_migrate_output_dirs.py::test_dry_run_changes_nothing`: the tree hash and all mtimes are identical before and after a run without `--apply`.
-- [x] `test_apply_moves_to_groups`: afterwards `4_analysed` holds exactly the six groups + the log, and for example `spatial_build_response_fields/` is now `2_spatial/40_build_response_fields/`.
+- [x] `test_apply_moves_to_groups`: afterwards `4_analysis` holds exactly the six groups + the log, and for example `spatial_build_response_fields/` is now `2_spatial/40_build_response_fields/`.
 - [x] `test_mtime_preserved`: for each moved file, `st_mtime_ns` is unchanged. Example: a file set to `2026-01-01T00:00:00` with `os.utime` still has that mtime.
 - [x] `test_collision_raises`: create both `spatial_set_camera/` and `1_manual_settings/10_set_camera/` → `RuntimeError`, and nothing is moved.
 - [x] `test_rerun_idempotent`: a second `--apply` makes 0 moves and reports N "already done".
@@ -924,11 +1124,20 @@ All on a synthetic `tmp_path` tree built as in
 - [x] `test_log_written`: the log JSON lists every move with `src`, `dst` and equal mtimes.
 - [x] `test_sentinels_follow_decision3`: sentinels are kept (or deleted), as settled in Phase 1 task 1.5.
 - [x] Existing node-name tests (`test_dag_plan.py`, `test_rf_boundary_dag_wiring.py`, `test_task_registry.py`) stay green (node names are unchanged).
+- [x] Phase 5 root rename (`tests/test_migrate_output_dirs.py`): every test
+      starts from `4_analysed/` and checks the result in `4_analysis/`;
+      `test_both_roots_present_raises` (dry run and apply, nothing moved),
+      `test_no_root_raises`, `test_rerun_after_full_migration_is_noop` (dry run
+      and apply report only "already done", data unchanged),
+      `test_interrupted_after_root_rename_resumes` (log moved with the root,
+      rerun finishes, mtimes kept), `test_cross_device_rename_raises` (the root
+      rename itself refused, log left in `4_analysed/`), `test_log_written`
+      (first record `move_root 4_analysed -> 4_analysis`).
 
 ### Manual Verification
 - [ ] The user runs the dry-run command and checks that the printed plan lists every current folder.
 - [ ] The user snapshots or OneDrive-versions `4_analysed/`, then runs `--apply`.
-- [ ] `ls 4_analysed` shows the six groups + log. `ls 4_analysed/2_spatial` is in stage order.
+- [ ] `ls 4_analysis` shows the six groups + log. `ls 4_analysis/2_spatial` is in stage order.
 - [ ] The user launches the AnalysisRunnerGUI (`scripts/launch_analysis_runner_gui.py`) and runs the processing DAG. Every previously completed task is reported as skipped (or, if decision 3 switched to delete, reruns as expected).
 - [ ] The user opens the viewers: the RF feature-space explorer loads its cache from `9_viewer/` and the camera from `1_manual_settings/10_set_camera/`; the gallery and cluster GUI launch without errors.
 
@@ -997,6 +1206,7 @@ All on a synthetic `tmp_path` tree built as in
 | Phase 2: DAG hygiene | 0.5–1 day | Phase 1 |
 | Phase 3: Migration script + tests | 1 day | Phase 1 |
 | Phase 4: Docs + verification greps | 0.5 day | Phases 1–3 |
+| Phase 5: Fail loud + rename root to `4_analysis` | 0.5 day | Phases 1–4 |
 
 ---
 
@@ -1048,6 +1258,7 @@ All on a synthetic `tmp_path` tree built as in
 - src/analysis/receptive_field_mapping/data/rf_explorer_data.py
 - src/analysis/receptive_field_mapping/data/rf_gallery_data.py
 - src/analysis/receptive_field_mapping/data/rf_stroke_axis_io.py
+- src/analysis/receptive_field_mapping/data/touch_population_data.py
 - src/analysis/receptive_field_mapping/gui/rf_contour_tuning_viewer.py
 - src/analysis/receptive_field_mapping/gui/rf_stroke_axis_viewer.py
 - src/analysis/receptive_field_mapping/pipelines/rf_cluster_gui_launchers.py
@@ -1055,6 +1266,7 @@ All on a synthetic `tmp_path` tree built as in
 - src/analysis/receptive_field_mapping/pipelines/rf_cluster_pipeline.py
 - src/analysis/receptive_field_mapping/pipelines/rf_cluster_visualization_pipeline.py
 - src/analysis/receptive_field_mapping/pipelines/rf_population_grid_metrics_pipeline.py
+- src/analysis/receptive_field_mapping/pipelines/rf_population_grid_pipeline.py
 - src/analysis/receptive_field_mapping/pipelines/rf_population_response_field_pipeline.py
 - src/analysis/receptive_field_mapping/pipelines/rf_response_fields_pipeline.py
 - src/analysis/receptive_field_mapping/pipelines/rf_response_instruction_tuning_pipeline.py
@@ -1075,6 +1287,7 @@ All on a synthetic `tmp_path` tree built as in
 - tests/test_forearm_slim_uv.py
 - tests/test_migrate_output_dirs.py
 - tests/test_output_dirs.py
+- tests/test_required_inputs_fail_loud.py
 - tests/test_rf_boundary_dag_wiring.py
 - tests/test_rf_depth_weighting_parity.py
 - tests/test_rf_tap_stroke_comparison.py

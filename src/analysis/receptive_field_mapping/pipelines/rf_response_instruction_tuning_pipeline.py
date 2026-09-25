@@ -7,7 +7,7 @@ Groups single touches by designed metadata instruction levels and renders:
 
 Output layout::
 
-    4_analysed/3_stimulus/20_response_instruction_tuning/iff_{metric}/
+    4_analysis/3_stimulus/20_response_instruction_tuning/iff_{metric}/
         response_instruction_tuning_sentinel.json
         {category_col}/
             {gesture_subset}/
