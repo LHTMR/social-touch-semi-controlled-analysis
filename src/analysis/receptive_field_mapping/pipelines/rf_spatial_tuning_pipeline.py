@@ -7,7 +7,7 @@ pca_aspect_ratio, pca_orientation_deg) as a function of the bin center.
 
 Output layout::
 
-    4_analysed/spatial_tuning_rf_metrics/
+    analysed_dir(db, SPATIAL_TUNING_RF_METRICS)/
         spatial_tuning_sentinel.json
         {feature}/
             {gesture_subset}/
@@ -34,9 +34,10 @@ from scipy.spatial import KDTree
 from analysis.pipeline.output_dirs import (
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
-    SPATIAL_SLIM_UV,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     STIMULUS_EXTRACT_FEATURES,
     TOUCH_COMPUTE_SERIES,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     GESTURE_TYPES,
@@ -684,7 +685,7 @@ def run_spatial_tuning(
 
     output_base_dir:
         Root output directory
-        (e.g. ``database_path / '4_analysed' / SPATIAL_TUNING_RF_METRICS``).
+        (e.g. ``analysed_dir(database_path, SPATIAL_TUNING_RF_METRICS)``).
 
     Raises
     ------
@@ -768,7 +769,7 @@ def run_spatial_tuning(
         print(f"[Spatial Tuning] Validating session {session_id}...", flush=True)
 
         series_csv_path = (
-            database_path / "4_analysed" / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f"{session_id}_series_augmented.csv"
         )
         if not series_csv_path.exists():
@@ -784,7 +785,7 @@ def run_spatial_tuning(
             )
 
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / npz_filename
         )
         if not npz_path.exists():
@@ -794,7 +795,7 @@ def run_spatial_tuning(
             )
 
         slim_cache_path = (
-            database_path / "4_analysed" / SPATIAL_SLIM_UV
+            analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
             / session_id / f"{session_id}_slim_uv.npz"
         )
         if not slim_cache_path.exists():

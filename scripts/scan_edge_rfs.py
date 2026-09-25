@@ -71,7 +71,11 @@ from scipy.ndimage import distance_transform_edt
 
 from _vendor import DagConfigHandler
 from _vendor import path_tools
-from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES
+from analysis.pipeline.output_dirs import (
+    SPATIAL_EXTRACT_BOUNDARIES,
+    SPATIAL_TUNE_RF_CONTOURS,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     ContourFailureBranch,
 )
@@ -465,14 +469,14 @@ def main() -> None:
         ),
     )
     parser.add_argument(
-        "--boundary-subdir",
-        type=str,
-        default=SPATIAL_EXTRACT_BOUNDARIES,
+        "--boundary-dir",
+        type=Path,
+        default=None,
         help=(
-            "Directory under 4_analysed holding the per-session "
-            "'*_population_response_fields.npz' (default: "
-            f"'{SPATIAL_EXTRACT_BOUNDARIES}'). Override to scan a renamed / "
-            "backup / param-sweep variant."
+            "Folder holding 'iff_<metric>/<session>/...' with the per-session "
+            "'*_population_response_fields.npz'. Omit to scan the canonical "
+            "spatial_extract_boundaries output of --database; pass an absolute "
+            "path to scan a renamed / backup / param-sweep variant."
         ),
     )
     parser.add_argument(
@@ -531,8 +535,14 @@ def main() -> None:
             )
         database_path = Path(database_path)
 
-    iff_dir = database_path / "4_analysed" / args.boundary_subdir / f"iff_{iff_metric}"
-    tune_root = contour_params_root(database_path, iff_metric)
+    boundary_dir = (
+        analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
+        if args.boundary_dir is None else args.boundary_dir
+    )
+    iff_dir = boundary_dir / f"iff_{iff_metric}"
+    tune_root = contour_params_root(
+        analysed_dir(database_path, SPATIAL_TUNE_RF_CONTOURS), iff_metric,
+    )
 
     print(f"[scan_edge_rfs] database    : {database_path}")
     print(f"[scan_edge_rfs] boundary dir: {iff_dir}")
@@ -609,7 +619,7 @@ def main() -> None:
                     "k": args.k,
                     "database": str(database_path),
                     "iff_metric": iff_metric,
-                    "boundary_subdir": args.boundary_subdir,
+                    "boundary_dir": str(boundary_dir),
                     "rows": [asdict(r) for r in rows],
                 },
                 fh,

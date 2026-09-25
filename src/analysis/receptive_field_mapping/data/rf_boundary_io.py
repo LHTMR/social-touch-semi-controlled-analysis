@@ -24,8 +24,9 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
-    SPATIAL_SLIM_UV,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     TOUCH_COMPUTE_SERIES,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     session_id_from_path,
@@ -117,14 +118,14 @@ def boundary_session_extract_dir(
 ) -> Path:
     """Resolve one session's ``spatial_extract_boundaries`` output root.
 
-    ``<database>/4_analysed/spatial_extract_boundaries/iff_<metric>/<session_id>`` —
+    ``analysed_dir(<database>, SPATIAL_EXTRACT_BOUNDARIES)/iff_<metric>/<session_id>`` —
     the directory whose immediate ``<method>/`` subfolders
     :func:`load_boundary_contours` / :func:`load_boundary_records` enumerate. The
     single place this path is spelled out, so downstream consumers never hardcode
     it.
     """
     return (
-        Path(database_path) / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES
+        analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
         / f'iff_{iff_metric}' / session_id
     )
 
@@ -147,7 +148,7 @@ def resolve_boundary_input_paths(
     npz_filename = single_touch_npz_filename(iff_metric)
 
     series_csv_path = (
-        database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+        analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
         / f'{session_id}_series_augmented.csv'
     )
     if not series_csv_path.exists():
@@ -164,7 +165,7 @@ def resolve_boundary_input_paths(
         )
 
     npz_path = (
-        database_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+        analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
         / session_id / npz_filename
     )
     if not npz_path.exists():
@@ -174,7 +175,7 @@ def resolve_boundary_input_paths(
         )
 
     slim_cache_path = (
-        database_path / '4_analysed' / SPATIAL_SLIM_UV
+        analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
         / session_id / f'{session_id}_slim_uv.npz'
     )
     if not slim_cache_path.exists():
@@ -195,14 +196,14 @@ def resolve_response_fields_npz(database_path: Path, session_id: str) -> Path:
     """Resolve the shared param-free response-fields NPZ for one session.
 
     Points at
-    ``<database>/4_analysed/spatial_build_response_fields/<session>/<session>_response_fields.npz``
+    ``analysed_dir(<database>, SPATIAL_BUILD_RESPONSE_FIELDS)/<session>/<session>_response_fields.npz``
     — the single source of truth written by ``spatial_build_response_fields`` and
     consumed by both the RF-contour tuner and the boundary extractor. The path
     carries **no** iff-metric subfolder (the param-free fields are metric-
     independent).
     """
     return (
-        Path(database_path) / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS
+        analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)
         / session_id / f'{session_id}_response_fields.npz'
     )
 

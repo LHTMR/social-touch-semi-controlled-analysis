@@ -476,7 +476,7 @@ class RFStrokeAxisViewer(QMainWindow):
 
     ``stroke_axis_root``
         Root directory under which per-session JSONs are read/written:
-        ``<db>/4_analysed/spatial_configure_stroke_axis/``.
+        ``<db>/4_analysed/1_manual_settings/30_configure_stroke_axis/``.
     """
 
     def __init__(

@@ -125,6 +125,8 @@ def load_gallery_data(
     combo_name: str,
     clusterer_name: str,
     gesture_type: str | None = None,
+    *,
+    camera_settings_dir: Path,
 ) -> GalleryData:
     """Scan extraction output for one combo/clusterer pair and load all artifacts.
 
@@ -141,6 +143,9 @@ def load_gallery_data(
         When the cluster group used ``per_type_clustering``, pass the gesture type
         (``"tap"``, ``"stroke_proximal"``, ``"stroke_distal"``) to load the correct
         per-type artifact tree.  ``None`` loads the flat artifact tree.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
 
     Returns
     -------
@@ -244,8 +249,7 @@ def load_gallery_data(
                 tangent_rotation = session_tangent_rotations[session_id]
             else:
                 tangent_rotation = load_rf_camera_rotation(
-                    output_dir.parent / 'rf_camera_settings',
-                    session_id,
+                    camera_settings_dir, session_id,
                 )
                 session_tangent_rotations[session_id] = tangent_rotation
 

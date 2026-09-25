@@ -548,7 +548,6 @@ tasks:
       fit_models: "all"                     # named fit models (overrides fit_degree); "all" or list, e.g. ["poly4", "power", "log"]; available: poly1-9, power, log, naka_rushton, sigmoid, exp_sat
       dot_alpha: 0.35                      # raw_dots: per-session scatter opacity
       show_fit_ci: true                    # raw_dots: degree-1 CI band on fit line
-      metadata_dir: touch_prepare_sessions # under <database>/4_analysed/
       metadata_filename: '{session_id}_prepared.csv'
       count_category_by:  # tuning_feature -> designed-metadata column
         contact_area_mean: contact_area_metadata
@@ -574,7 +573,6 @@ tasks:
       - force_metadata
       - gesture_broad_type
       - gesture_type
-      metadata_dir: touch_prepare_sessions
       metadata_filename: '{session_id}_prepared.csv'
     depends_on:
     - stimulus_extract_features

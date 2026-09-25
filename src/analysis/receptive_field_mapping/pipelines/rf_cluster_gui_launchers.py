@@ -13,11 +13,18 @@ from typing import List, Optional, Tuple
 
 from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
+    SPATIAL_CONFIGURE_SLIM_UV,
+    SPATIAL_CONFIGURE_STROKE_AXIS,
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     SPATIAL_SET_CAMERA,
-    SPATIAL_SLIM_UV,
+    SPATIAL_TUNE_RF_CONTOURS,
+    STIMULUS_EXTRACT_FEATURES,
     TOUCH_PREPARE_SESSIONS,
+    VIEWER_EXPLORE_PRECOMPUTE_CACHES,
+    VIEWER_RF_EXPLORER_SETTINGS,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     resolve_single_touch_npz,
@@ -31,6 +38,27 @@ from .rf_cluster_pipeline import _resolve_explorer_session_paths
 logger = logging.getLogger(__name__)
 
 
+def _resolve_explorer_load_specs(
+    input_items: List[Tuple[Path, Path]],
+) -> List[Tuple[str, Path, Path, Path, Path]]:
+    """Return ``(session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir)``.
+
+    Extends :func:`_resolve_explorer_session_paths` (one spec per input item, in
+    order) with each session's resolved camera-settings folder and explorer
+    cache folder, so ``load_explorer_data`` receives every path explicitly.
+    """
+    session_specs = _resolve_explorer_session_paths(input_items)
+    return [
+        (
+            session_id, series_csv, forearm_ply,
+            analysed_dir(database_path, SPATIAL_SET_CAMERA),
+            analysed_dir(database_path, VIEWER_EXPLORE_PRECOMPUTE_CACHES),
+        )
+        for (session_id, series_csv, forearm_ply), (_, database_path)
+        in zip(session_specs, input_items, strict=True)
+    ]
+
+
 def precompute_explorer_caches(
     input_items: List[Tuple[Path, Path]],
     max_workers: int = 4,
@@ -40,8 +68,10 @@ def precompute_explorer_caches(
     Resolves the series-augmented CSV and forearm PLY for each session, then
     calls ``load_explorer_data()`` in a thread pool so the KDTree computation
     and CSV reads run concurrently.  ``load_explorer_data`` is internally
-    idempotent: sessions with a fresh ``.npz`` sidecar are skipped
-    automatically (cache hit, ~200 ms each).
+    idempotent: sessions with a fresh ``.npz`` cache are skipped
+    automatically (cache hit, ~200 ms each).  Each session's cache lives in
+    ``analysed_dir(database_path, VIEWER_EXPLORE_PRECOMPUTE_CACHES)`` and its
+    camera settings are read from ``analysed_dir(database_path, SPATIAL_SET_CAMERA)``.
 
     Parameters
     ----------
@@ -54,7 +84,7 @@ def precompute_explorer_caches(
     """
     from analysis.receptive_field_mapping.data.rf_explorer_data import load_explorer_data
 
-    session_specs = _resolve_explorer_session_paths(input_items)
+    session_specs = _resolve_explorer_load_specs(input_items)
     n = len(session_specs)
     if n == 0:
         return
@@ -64,10 +94,10 @@ def precompute_explorer_caches(
         f" (max_workers={min(max_workers, n)})..."
     )
 
-    def _compute_one(spec: Tuple[str, Path, Path]) -> None:
-        session_id, series_csv, forearm_ply = spec
+    def _compute_one(spec: Tuple[str, Path, Path, Path, Path]) -> None:
+        session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
         print(f"[RF Explorer] → {session_id} ...", flush=True)
-        load_explorer_data(series_csv, forearm_ply)
+        load_explorer_data(series_csv, forearm_ply, camera_settings_dir, cache_dir)
         print(f"[RF Explorer] ✓ {session_id}", flush=True)
 
     with ThreadPoolExecutor(max_workers=min(max_workers, n)) as executor:
@@ -97,23 +127,25 @@ def launch_feature_space_explorer(
     from analysis.receptive_field_mapping.gui import RFFeatureSpaceExplorer
     from PyQt5.QtWidgets import QApplication
 
-    session_specs = _resolve_explorer_session_paths(input_items)
+    session_specs = _resolve_explorer_load_specs(input_items)
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_feature_space_explorer: no sessions to display.")
 
     print(f"[RF Explorer] Loading {n} session(s)...")
 
-    def _load_one(spec: Tuple[str, Path, Path]) -> Tuple[str, object]:
-        session_id, series_csv, forearm_ply = spec
-        return session_id, load_explorer_data(series_csv, forearm_ply)
+    def _load_one(spec: Tuple[str, Path, Path, Path, Path]) -> Tuple[str, object]:
+        session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
+        return session_id, load_explorer_data(
+            series_csv, forearm_ply, camera_settings_dir, cache_dir,
+        )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
         sessions: List[Tuple[str, object]] = list(executor.map(_load_one, session_specs))
 
     first_label, first_data = sessions[0]
     first_database_path = input_items[0][1]
-    settings_path = first_database_path / "4_analysed" / "rf_explorer_settings.json"
+    settings_path = analysed_dir(first_database_path, VIEWER_RF_EXPLORER_SETTINGS)
 
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFFeatureSpaceExplorer(
@@ -243,7 +275,7 @@ def launch_single_touch_rf_explorer(
     def _resolve_and_load(item: Tuple[Path, Path]) -> Tuple[str, object]:
         csv_path, database_path = item
         session_id = session_id_from_path(csv_path)
-        session_dir = database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH / session_id
+        session_dir = analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH) / session_id
         npz_path = resolve_single_touch_npz(session_dir, iff_metric)
         forearm_ply_path = resolve_forearm_ply(csv_path.parent, session_id)
         if forearm_ply_path is None:
@@ -321,18 +353,23 @@ def launch_touch_population_explorer(
 
     print(f"[Touch Population] Loading {n} session(s)...")
 
-    def _load_one(spec: Tuple[str, Path, Path]) -> Tuple[str, object]:
-        session_id, series_csv, forearm_ply = spec
-        touch_features_dir = series_csv.parent.parent / 'touch_features'
+    # _resolve_explorer_session_paths returns one spec per input item, in order.
+    load_args = [
+        (spec, analysed_dir(database_path, STIMULUS_EXTRACT_FEATURES))
+        for spec, (_, database_path) in zip(session_specs, input_items, strict=True)
+    ]
+
+    def _load_one(arg: Tuple[Tuple[str, Path, Path], Path]) -> Tuple[str, object]:
+        (session_id, series_csv, forearm_ply), touch_features_dir = arg
         return session_id, load_population_data(series_csv, forearm_ply, touch_features_dir=touch_features_dir)
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
-        sessions: List[Tuple[str, object]] = list(executor.map(_load_one, session_specs))
+        sessions: List[Tuple[str, object]] = list(executor.map(_load_one, load_args))
 
     # Resolve RF data per session — None if .npz absent, ValueError propagates if corrupt.
     rf_sessions: List[Optional[PopulationRFData]] = []
     for (csv_path, database_path), (session_id, pop_data) in zip(input_items, sessions):
-        session_dir = database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH / session_id
+        session_dir = analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH) / session_id
         try:
             npz_path = resolve_single_touch_npz(session_dir, iff_metric)
         except FileNotFoundError:
@@ -364,6 +401,8 @@ def launch_gallery_viewer(
     combo_name: str,
     clusterer_name: str,
     gesture_type: str | None = None,
+    *,
+    camera_settings_dir: Path,
 ) -> None:
     """Launch the RF cluster gallery viewer for the given combo/clusterer pair.
 
@@ -382,12 +421,18 @@ def launch_gallery_viewer(
         When the cluster group used ``per_type_clustering``, pass the gesture type
         (``"tap"``, ``"stroke_proximal"``, ``"stroke_distal"``) to load the correct
         per-type artifact tree.  ``None`` loads the flat artifact tree.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
     """
     from analysis.receptive_field_mapping.data.rf_gallery_data import load_gallery_data
     from analysis.receptive_field_mapping.gui import RFClusterGalleryViewer
     from PyQt5.QtWidgets import QApplication
 
-    gallery_data = load_gallery_data(output_dir, combo_name, clusterer_name, gesture_type)
+    gallery_data = load_gallery_data(
+        output_dir, combo_name, clusterer_name, gesture_type,
+        camera_settings_dir=camera_settings_dir,
+    )
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFClusterGalleryViewer(gallery_data)
     viewer.show()
@@ -426,7 +471,7 @@ def launch_rf_surface_viewer(
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_EXTRACT_BOUNDARIES
+            analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
             / f"iff_{iff_metric}" / session_id
             / f"{session_id}_population_response_fields.npz"
         )
@@ -452,7 +497,8 @@ def launch_rf_camera_settings_viewer(
 
     Passes session paths to the viewer which loads data on-demand per session.
     Blocks until the user closes the window.
-    Camera settings are saved to 4_analysed/spatial_set_camera/rf_camera_settings.json.
+    Camera settings are saved to
+    ``analysed_dir(database_path, SPATIAL_SET_CAMERA)/rf_camera_settings.json``.
     """
     from analysis.receptive_field_mapping.gui.rf_camera_settings_viewer import RFCameraSettingsViewer
     from PyQt5.QtWidgets import QApplication
@@ -465,7 +511,7 @@ def launch_rf_camera_settings_viewer(
     print(f"[RF Camera Settings] Launching viewer for {n} session(s)...")
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / SPATIAL_SET_CAMERA
+    output_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
 
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFCameraSettingsViewer(
@@ -483,10 +529,11 @@ def launch_slim_uv_config_viewer(
     """Launch the SLIM UV per-session config GUI for all sessions in input_items.
 
     For each session, resolves the forearm PLY path, the single-touch RF maps
-    NPZ path, and the per-session ``spatial_slim_uv`` output directory; then
-    opens the ``SlimUvConfigViewer`` window.  Blocks until the user closes
-    the window.  Per-session ``slim_uv_config.yaml`` files are written to
-    ``4_analysed/spatial_slim_uv/<session_id>/`` on "Accept".
+    NPZ path, and the ``spatial_configure_slim_uv`` folder; then opens the
+    ``SlimUvConfigViewer`` window.  Blocks until the user closes the window.
+    Per-session ``slim_uv_config.yaml`` files are written to
+    ``analysed_dir(database_path, SPATIAL_CONFIGURE_SLIM_UV)/<session_id>/``
+    on "Accept".
 
     Parameters
     ----------
@@ -526,10 +573,10 @@ def launch_slim_uv_config_viewer(
         # The SLIM UV config viewer always uses the mean-IFF NPZ — it is a
         # diagnostic display tool and mean is the canonical reference.
         rf_maps_npz = (
-            database_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename("mean")
         )
-        output_dir = database_path / '4_analysed' / SPATIAL_SLIM_UV
+        output_dir = analysed_dir(database_path, SPATIAL_CONFIGURE_SLIM_UV)
         sessions.append({
             "session_id": session_id,
             "forearm_ply_path": forearm_ply_path,
@@ -614,7 +661,7 @@ def launch_rf_contour_tuning_viewer(
     for csv_path, database_path in missing_items:
         session_id = session_id_from_path(csv_path)
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_BUILD_RESPONSE_FIELDS
+            analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)
             / session_id / f"{session_id}_response_fields.npz"
         )
         if not npz_path.exists():
@@ -639,7 +686,9 @@ def launch_rf_contour_tuning_viewer(
             "forearm_ply_path": forearm_ply_path,
         })
 
-    root = contour_params_root(missing_items[0][1], iff_metric)
+    root = contour_params_root(
+        analysed_dir(missing_items[0][1], SPATIAL_TUNE_RF_CONTOURS), iff_metric,
+    )
 
     print(f"[RF Contour Tuning] Launching viewer for {n} session(s)...")
 
@@ -665,7 +714,8 @@ def launch_stroke_axis_viewer(
     ``spatial_precompute_slim_uv``), then opens the ``RFStrokeAxisViewer`` window.
     Blocks until the user closes the window. Per-session
     ``<session>_stroke_axis.json`` files are written under
-    ``4_analysed/spatial_configure_stroke_axis/<session>/`` on "Validate".
+    ``analysed_dir(database_path, SPATIAL_CONFIGURE_STROKE_AXIS)/<session>/``
+    on "Validate".
 
     Parameters
     ----------
@@ -686,9 +736,6 @@ def launch_stroke_axis_viewer(
         If a session's prepared CSV or SLIM-UV cache is absent (fail-fast — the
         GUI cannot derive the UV motion without them).
     """
-    from analysis.receptive_field_mapping.data.rf_stroke_axis_io import (
-        stroke_axis_root,
-    )
     from analysis.receptive_field_mapping.gui.rf_stroke_axis_viewer import (
         RFStrokeAxisViewer,
     )
@@ -702,7 +749,7 @@ def launch_stroke_axis_viewer(
     for csv_path, database_path in missing_items:
         session_id = session_id_from_path(csv_path)
         prepared_csv = (
-            database_path / "4_analysed" / TOUCH_PREPARE_SESSIONS
+            analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
             / f"{session_id}_prepared.csv"
         )
         if not prepared_csv.exists():
@@ -711,7 +758,7 @@ def launch_stroke_axis_viewer(
                 f"'{session_id}': {prepared_csv}. Run 'touch_prepare_sessions' first."
             )
         slim_cache_path = (
-            database_path / "4_analysed" / SPATIAL_SLIM_UV
+            analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
             / session_id / f"{session_id}_slim_uv.npz"
         )
         if not slim_cache_path.exists():
@@ -730,7 +777,7 @@ def launch_stroke_axis_viewer(
             "forearm_ply_path": forearm_ply_path,
         })
 
-    root = stroke_axis_root(missing_items[0][1])
+    root = analysed_dir(missing_items[0][1], SPATIAL_CONFIGURE_STROKE_AXIS)
 
     print(f"[Stroke Axis] Launching viewer for {n} session(s)...")
 

@@ -5,8 +5,11 @@ Single source of truth shared by the tuner GUI (writer) and the
 contour-detection parameters. Each (session, gesture) combination persists one
 JSON under::
 
-    <database>/4_analysed/spatial_tune_rf_contours/iff_<metric>/
+    <tune_rf_contours_dir>/iff_<metric>/
         <session>/<session>_<gesture>_contour_params.json
+
+where ``tune_rf_contours_dir`` is the resolved ``SPATIAL_TUNE_RF_CONTOURS``
+folder passed in by the caller (this module does not know the output layout).
 
 The five parameters live on :class:`GestureContourParams` (defined in
 ``rf_boundary_types`` so the boundary-stage DTO module owns every contract). All
@@ -44,7 +47,6 @@ from typing import Iterable
 
 import numpy as np
 
-from analysis.pipeline.output_dirs import SPATIAL_TUNE_RF_CONTOURS
 from analysis.receptive_field_mapping.boundary.registry import params_schema_of
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryParams,
@@ -102,20 +104,16 @@ _OPTIONAL_JSON_KEYS: tuple[str, ...] = ("param_enabled", "prominence", "plateau_
 # Path convention
 # ---------------------------------------------------------------------------
 
-def contour_params_root(database_path: Path, iff_metric: str) -> Path:
-    """Return ``<database>/4_analysed/spatial_tune_rf_contours/iff_<metric>``.
+def contour_params_root(tune_rf_contours_dir: Path, iff_metric: str) -> Path:
+    """Return ``<tune_rf_contours_dir>/iff_<metric>``.
 
+    *tune_rf_contours_dir* is the resolved ``SPATIAL_TUNE_RF_CONTOURS`` folder.
     Mirrors the ``spatial_extract_boundaries`` layout so both stages resolve the
     same per-metric root.
     """
     if not iff_metric:
         raise ValueError("contour_params_root: iff_metric must be a non-empty string.")
-    return (
-        Path(database_path)
-        / "4_analysed"
-        / SPATIAL_TUNE_RF_CONTOURS
-        / f"iff_{iff_metric}"
-    )
+    return Path(tune_rf_contours_dir) / f"iff_{iff_metric}"
 
 
 def contour_params_path(root: Path, session_id: str, gtype: str) -> Path:

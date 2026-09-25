@@ -11,7 +11,7 @@ so identical upstream inputs yield byte-identical fields.
     build   -> data.rf_boundary_preparation (build_param_free_fields)
     persist -> ``<session>_response_fields.npz``
 
-Output: ``4_analysed/spatial_build_response_fields/<session>/<session>_response_fields.npz``.
+Output: ``analysed_dir(db, SPATIAL_BUILD_RESPONSE_FIELDS)/<session>/<session>_response_fields.npz``.
 """
 
 import logging
@@ -20,7 +20,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import TOUCH_PREPARE_SESSIONS
+from analysis.pipeline.output_dirs import (
+    SPATIAL_CONFIGURE_STROKE_AXIS,
+    TOUCH_PREPARE_SESSIONS,
+    analysed_dir,
+)
 from analysis.pipeline.shared_constants import session_id_from_path
 from analysis.receptive_field_mapping.data.rf_boundary_io import (
     load_boundary_inputs,
@@ -33,7 +37,6 @@ from analysis.receptive_field_mapping.data.rf_boundary_types import BoundaryInpu
 from analysis.receptive_field_mapping.data.rf_stroke_axis_io import (
     load_stroke_axis,
     stroke_axis_path,
-    stroke_axis_root,
 )
 from analysis.receptive_field_mapping.metrics.rf_stroke_axis import (
     compute_stroke_uv_motion,
@@ -161,7 +164,7 @@ def run_response_field_generation(
         Reprocess even when the NPZ is newer than every upstream input.
     output_dir:
         Root output directory for this task
-        (``database_path / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS``).
+        (``analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)``).
     iff_metric:
         Which IFF aggregation NPZ to consume — ``"mean"`` or ``"max"``.
     use_manual_stroke_axis:
@@ -186,7 +189,7 @@ def run_response_field_generation(
         )
 
         stroke_axis_json = stroke_axis_path(
-            stroke_axis_root(database_path), session_id,
+            analysed_dir(database_path, SPATIAL_CONFIGURE_STROKE_AXIS), session_id,
         )
         extra_input_paths: list = []
         if use_manual_stroke_axis:
@@ -213,7 +216,7 @@ def run_response_field_generation(
 
         if use_manual_stroke_axis:
             prepared_csv = (
-                database_path / '4_analysed' / TOUCH_PREPARE_SESSIONS
+                analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
                 / f'{session_id}_prepared.csv'
             )
             # input_paths == [series_csv, forearm_ply, single_touch_npz, slim_cache].

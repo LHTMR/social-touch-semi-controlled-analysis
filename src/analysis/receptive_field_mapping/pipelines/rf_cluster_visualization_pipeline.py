@@ -43,6 +43,8 @@ def run_cluster_rf_visualization(
     gallery_viewer: bool = False,
     input_items: List[Tuple[Path, Path]] = None,
     slim_uv_cache_dir: Optional[Path] = None,
+    *,
+    camera_settings_dir: Path,
 ) -> List[Path]:
     """Render heatmaps from extraction artifacts.
 
@@ -74,6 +76,9 @@ def run_cluster_rf_visualization(
     input_items:
         List of ``(aggregated_csv_path, database_path)`` tuples.  Unused by
         this function; accepted for forward-compatibility.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
 
     Returns
     -------
@@ -96,9 +101,6 @@ def run_cluster_rf_visualization(
             "run_cluster_rf_visualization: 'gallery_viewer=True' is deprecated — "
             "use the standalone 'explore_rf_gallery' DAG task instead."
         )
-
-    from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA
-    camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
 
     pairs = _build_pairs(
         cluster_groups, cluster_group_defs, feature_combinations, clustering_profiles,
@@ -138,7 +140,10 @@ def run_cluster_rf_visualization(
                 if gallery_viewer:
                     from .rf_cluster_gui_launchers import launch_gallery_viewer
                     print(f"[RF Gallery] Launching gallery viewer for {combo_name}/{clusterer_name}{_type_label}...")
-                    launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                    launch_gallery_viewer(
+                        output_dir, combo_name, clusterer_name, gesture_type,
+                        camera_settings_dir=camera_settings_dir,
+                    )
                 continue
 
             extraction_mtime = extraction_json.stat().st_mtime
@@ -334,6 +339,9 @@ def run_cluster_rf_visualization(
             if gallery_viewer:
                 from .rf_cluster_gui_launchers import launch_gallery_viewer
                 print(f"[RF Gallery] Launching gallery viewer for {combo_name}/{clusterer_name}{_type_label}...")
-                launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                launch_gallery_viewer(
+                    output_dir, combo_name, clusterer_name, gesture_type,
+                    camera_settings_dir=camera_settings_dir,
+                )
 
     return produced

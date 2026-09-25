@@ -110,7 +110,7 @@ def run_feature_extraction(
         (backward-compat translation is applied automatically).
     output_dir
         Root directory for extraction outputs
-        (e.g. ``database / '4_analysed' / 'unified_touches'``).
+        (e.g. ``analysed_dir(database, STIMULUS_EXTRACT_FEATURES)``).
     force
         Override idempotency checks.
 

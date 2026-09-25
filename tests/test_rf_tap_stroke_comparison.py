@@ -58,7 +58,7 @@ _stub("analysis.receptive_field_mapping")
 # ---------------------------------------------------------------------------
 
 from analysis.pipeline.shared_constants import session_id_from_path  # noqa: E402
-from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES  # noqa: E402
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +225,7 @@ def _build_synthetic_npz(
         data[f'threshold_{gtype}'] = np.float64(0.5)
 
     npz_dir = (
-        tmp_dir / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES
+        analysed_dir(tmp_dir, SPATIAL_EXTRACT_BOUNDARIES)
         / f'iff_{iff_metric}' / session_id
     )
     npz_dir.mkdir(parents=True, exist_ok=True)

@@ -86,8 +86,11 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_TUNING_RF_METRICS,
     SPATIAL_MAP_BASELINE,
     SPATIAL_MAP_SINGLE_TOUCH,
+    SPATIAL_CONFIGURE_SLIM_UV,
+    SPATIAL_CONFIGURE_STROKE_AXIS,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     SPATIAL_SET_CAMERA,
-    SPATIAL_SLIM_UV,
+    SPATIAL_TUNE_RF_CONTOURS,
     STIMULUS_ANALYSE_EFFICACY,
     STIMULUS_CLUSTER_TOUCHES,
     STIMULUS_COMPARE_CLUSTERS,
@@ -99,6 +102,7 @@ from analysis.pipeline.output_dirs import (
     TOUCH_COMPUTE_SERIES,
     TOUCH_PREPARE_SESSIONS,
     TOUCH_SUMMARIZE_BLOCKS,
+    analysed_dir,
 )
 
 from analysis.pipeline import (
@@ -111,16 +115,24 @@ from analysis.pipeline.shared_constants import single_touch_npz_filename
 
 # --- Module-level helpers ---
 
+def _prepare_sessions_dirs(input_items: List[Tuple[Path, Path]]) -> Dict[Path, Path]:
+    """Map each input item's ``database_path`` to its resolved ``touch_prepare_sessions`` folder."""
+    return {
+        Path(database_path): analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
+        for _, database_path in input_items
+    }
+
+
 def _collect_unified_files(input_items: List[Tuple[Path, Path]]) -> List[Path]:
     """
     Reconstruct expected paths of touch-summary CSVs written by stimulus_extract_features.
-    Scans all extraction profile subdirectories under '4_analysed/unified_touches/'.
+    Scans all extraction profile subdirectories under ``analysed_dir(db, STIMULUS_EXTRACT_FEATURES)``.
     Returns deduplicated list of existing paths.
     """
     seen: set = set()
     unified_files = []
     for input_file, database_path in input_items:
-        unified_root = database_path / "4_analysed" / STIMULUS_EXTRACT_FEATURES
+        unified_root = analysed_dir(database_path, STIMULUS_EXTRACT_FEATURES)
         filename = input_file.name
 
         if "_semicontrolled_" in filename:
@@ -150,7 +162,7 @@ def touch_summarize_blocks_flow(
     """
     STEP 1: Session Block Summary.
     Reads all aggregated session CSVs and writes a single combined CSV
-    (``4_analysed/session_block_summary.csv``) with one row per block,
+    (``4_analysed/0_foundation/10_summarize_blocks/session_block_summary.csv``) with one row per block,
     describing block IDs, trial counts, and trial ID lists.
     """
     print(f"[Batch Analysis] Generating session block summary for {len(input_items)} item(s)...")
@@ -162,7 +174,7 @@ def touch_summarize_blocks_flow(
     input_paths = [item[0] for item in input_items]
     anchor_db_path = input_items[0][1]
 
-    output_dir = anchor_db_path / "4_analysed" / TOUCH_SUMMARIZE_BLOCKS
+    output_dir = analysed_dir(anchor_db_path, TOUCH_SUMMARIZE_BLOCKS)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "session_block_summary.csv"
 
@@ -189,12 +201,13 @@ def spatial_map_baseline_flow(
     """
     Simple RF mapping: raw spike-position CSV + forearm heatmap per session.
     Runs before feature extraction — no dependency on clustering or extraction.
-    Output: ``4_analysed/spatial_map_baseline/<session_id>/``
+    Output: ``4_analysed/2_spatial/30_map_baseline/<session_id>/``
     """
     print(f"[Batch Analysis] Running simple RF mapping for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    output_dir = input_items[0][1] / '4_analysed' / SPATIAL_MAP_BASELINE
+    database_path = input_items[0][1]
+    output_dir = analysed_dir(database_path, SPATIAL_MAP_BASELINE)
     return run_simple_rf_mapping(
         input_items=input_items,
         output_dir=output_dir,
@@ -202,6 +215,8 @@ def spatial_map_baseline_flow(
         show_interactive=show_interactive,
         projection_method=projection_method,
         save_diagnostics=save_diagnostics,
+        camera_settings_dir=analysed_dir(database_path, SPATIAL_SET_CAMERA),
+        slim_uv_cache_dir=analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV),
     )
 
 
@@ -218,8 +233,9 @@ def spatial_configure_slim_uv_flow(
 ) -> None:
     """Launch the per-session SLIM UV config GUI for sessions missing a config.
 
-    For each session, checks whether ``4_analysed/spatial_slim_uv/<session_id>/
-    slim_uv_config.yaml`` already exists. Sessions that already have a config
+    For each session, checks whether
+    ``analysed_dir(db, SPATIAL_CONFIGURE_SLIM_UV)/<session_id>/slim_uv_config.yaml``
+    already exists. Sessions that already have a config
     are skipped (unless ``force_processing`` is True, which forces the GUI for
     every session). The GUI saves per-session YAML configs consumed by
     ``precompute_forearm_slim_uv_flow``.
@@ -237,9 +253,6 @@ def spatial_configure_slim_uv_flow(
         )
         return
 
-    database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / SPATIAL_SLIM_UV
-
     if force_processing:
         missing_items = list(input_items)
         print(
@@ -251,7 +264,7 @@ def spatial_configure_slim_uv_flow(
         for csv_path, db_path in input_items:
             session_id = session_id_from_path(csv_path)
             cfg_path = config_path_for_session(
-                db_path / '4_analysed' / SPATIAL_SLIM_UV,
+                analysed_dir(db_path, SPATIAL_CONFIGURE_SLIM_UV),
                 session_id,
             )
             if not cfg_path.exists():
@@ -297,7 +310,7 @@ def spatial_precompute_slim_uv_flow(
     For each session, loads the forearm PLY (via load_or_build_forearm_mesh)
     and the single-touch RF maps NPZ (from spatial_map_single_touch output), runs
     SLIM, and caches the UV map as
-    ``4_analysed/spatial_slim_uv/<session_id>/<session_id>_slim_uv.npz``.
+    ``analysed_dir(db, SPATIAL_PRECOMPUTE_SLIM_UV)/<session_id>/<session_id>_slim_uv.npz``.
 
     The UV origin (center_vid) is placed at the IFF-weighted centroid of all
     single-touch RF maps, giving a neuroscientifically meaningful anchor point.
@@ -332,16 +345,16 @@ def spatial_precompute_slim_uv_flow(
 
         # SLIM UV always anchors on the mean-IFF centroid — use the mean NPZ.
         rf_maps_npz = (
-            db_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(db_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename("mean")
         )
 
-        output_dir = db_path / '4_analysed' / SPATIAL_SLIM_UV / session_id
+        output_dir = analysed_dir(db_path, SPATIAL_PRECOMPUTE_SLIM_UV) / session_id
         output_dir.mkdir(parents=True, exist_ok=True)
         cache_path = output_dir / f"{session_id}_slim_uv.npz"
 
         cfg_path = config_path_for_session(
-            db_path / '4_analysed' / SPATIAL_SLIM_UV, session_id,
+            analysed_dir(db_path, SPATIAL_CONFIGURE_SLIM_UV), session_id,
         )
         if cfg_path.exists():
             cfg = load_slim_uv_config(cfg_path)
@@ -410,7 +423,7 @@ def spatial_precompute_slim_uv_flow(
                 results.append(cache_path)
                 continue
 
-        camera_settings_dir = db_path / '4_analysed' / SPATIAL_SET_CAMERA
+        camera_settings_dir = analysed_dir(db_path, SPATIAL_SET_CAMERA)
         print(
             f"[SLIM UV] {session_id}: computing SLIM UV map "
             f"(n_iter={session_n_iter}, mesh_method={session_mesh_method!r})..."
@@ -426,6 +439,7 @@ def spatial_precompute_slim_uv_flow(
             clean_steps=session_clean_steps,
             mesh_method=session_mesh_method,
             max_edge_mm=session_max_edge_mm,
+            session_id=session_id,
         )
         print(f"[SLIM UV] {session_id}: cached → {result.name}")
         results.append(result)
@@ -448,7 +462,7 @@ def spatial_map_single_touch_flow(
     Reads the prepared CSV produced by ``touch_prepare_sessions`` via
     ``load_playback_data()``, accumulates IFF or spike values per forearm vertex
     for each touch event, and saves results as a sparse ``.npz`` file.
-    Output: ``4_analysed/spatial_map_single_touch/<session_id>/``
+    Output: ``4_analysed/2_spatial/10_map_single_touch/<session_id>/``
 
     ``depth_weight_alpha`` is **keyword-only and required**: it is the exponent of
     the per-contact-point depth weighting and there is no default at any level of
@@ -458,7 +472,7 @@ def spatial_map_single_touch_flow(
     print(f"[Batch Analysis] Running single-touch RF mapping for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    output_dir = input_items[0][1] / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+    output_dir = analysed_dir(input_items[0][1], SPATIAL_MAP_SINGLE_TOUCH)
     return run_single_touch_rf_mapping(
         input_items=input_items,
         output_dir=output_dir,
@@ -482,7 +496,7 @@ def spatial_configure_stroke_axis_flow(
     motion arrows coloured by their current proximal/distal label with an
     editable, auto-initialised stroke axis, lets the researcher swap labels /
     redraw the axis, and persists one
-    ``4_analysed/spatial_configure_stroke_axis/<session>/<session>_stroke_axis.json``
+    ``analysed_dir(db, SPATIAL_CONFIGURE_STROKE_AXIS)/<session>/<session>_stroke_axis.json``
     on "Validate". Consumed by ``spatial_build_response_fields`` when its
     ``use_manual_stroke_axis`` toggle is enabled, so the corrected labels
     propagate to contour tuning, boundary extraction, and the proximal/distal
@@ -507,7 +521,6 @@ def spatial_configure_stroke_axis_flow(
 
     from analysis.receptive_field_mapping.data.rf_stroke_axis_io import (
         stroke_axis_path,
-        stroke_axis_root,
     )
 
     if force_processing:
@@ -520,7 +533,9 @@ def spatial_configure_stroke_axis_flow(
         missing_items = []
         for csv_path, db_path in input_items:
             session_id = session_id_from_path(csv_path)
-            json_path = stroke_axis_path(stroke_axis_root(db_path), session_id)
+            json_path = stroke_axis_path(
+                analysed_dir(db_path, SPATIAL_CONFIGURE_STROKE_AXIS), session_id,
+            )
             if not json_path.exists():
                 missing_items.append((csv_path, db_path))
 
@@ -551,7 +566,7 @@ def spatial_build_response_fields_flow(
     For each session, computes the parameter-independent raw heatmaps, unique
     touch counts, touch counts, and the raw SLIM mesh purely from the upstream
     single-touch RF NPZ + SLIM UV cache + merged CSV/PLY, and saves them to
-    ``4_analysed/spatial_build_response_fields/<session>/<session>_response_fields.npz``.
+    ``4_analysed/2_spatial/40_build_response_fields/<session>/<session>_response_fields.npz``.
     Idempotent via an mtime gate on the NPZ. Both ``spatial_tune_rf_contours``
     and ``spatial_extract_boundaries`` consume these shared fields.
 
@@ -572,7 +587,7 @@ def spatial_build_response_fields_flow(
             "to 'mean' or 'max'."
         )
 
-    output_dir = input_items[0][1] / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS
+    output_dir = analysed_dir(input_items[0][1], SPATIAL_BUILD_RESPONSE_FIELDS)
     run_response_field_generation(
         input_items=input_items,
         force_processing=force_processing,
@@ -608,7 +623,7 @@ def spatial_extract_boundary_flow(
     never branches on the method string.
 
     Each method writes/renders its own per-method folder
-    ``4_analysed/spatial_extract_boundaries/iff_<metric>/<session_id>/<method>/`` so
+    ``4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/`` so
     running several methods produces non-overlapping trees.
 
     When ``use_tuned_params`` is True, each session/gesture regenerates its contour
@@ -628,9 +643,12 @@ def spatial_extract_boundary_flow(
 
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
-        output_dir = input_items[0][1] / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES / f"iff_{metric}"
+        output_dir = analysed_dir(input_items[0][1], SPATIAL_EXTRACT_BOUNDARIES) / f"iff_{metric}"
         contour_params_dir = (
-            contour_params_root(input_items[0][1], metric) if use_tuned_params else None
+            contour_params_root(
+                analysed_dir(input_items[0][1], SPATIAL_TUNE_RF_CONTOURS), metric,
+            )
+            if use_tuned_params else None
         )
         run_population_response_field_extraction(
             session_configs=input_items,
@@ -684,7 +702,7 @@ def spatial_extract_boundaries_flow(
         )
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES / f"iff_{iff_metric}"
+    output_dir = analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES) / f"iff_{iff_metric}"
 
     missing: List[str] = []
     for csv_path, _db in input_items:
@@ -761,7 +779,7 @@ def spatial_tune_rf_contours_flow(
 
     def _response_fields_npz(db_path: Path, session_id: str) -> Path:
         return (
-            db_path / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS
+            analysed_dir(db_path, SPATIAL_BUILD_RESPONSE_FIELDS)
             / session_id / f"{session_id}_response_fields.npz"
         )
 
@@ -784,7 +802,9 @@ def spatial_tune_rf_contours_flow(
                 )
             with _np.load(npz_path, allow_pickle=True) as d:
                 gesture_keys = [str(g) for g in d["gesture_types"]]
-            root = contour_params_root(db_path, iff_metric)
+            root = contour_params_root(
+                analysed_dir(db_path, SPATIAL_TUNE_RF_CONTOURS), iff_metric,
+            )
             all_present = all(
                 contour_params_path(root, session_id, gtype).exists()
                 for gtype in gesture_keys
@@ -834,7 +854,7 @@ def spatial_compare_boundaries_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     builds a summary CSV, and renders UV contour overlays, per-gesture metric panels,
     and session-x-gesture heatmaps.
-    Output: 4_analysed/spatial_compare_boundaries/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_boundaries/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing session RF boundaries for {len(input_items)} item(s)...")
     if not input_items:
@@ -843,7 +863,7 @@ def spatial_compare_boundaries_flow(
     xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
-        output_dir = input_items[0][1] / '4_analysed' / SPATIAL_COMPARE_BOUNDARIES / f"iff_{metric}"
+        output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_BOUNDARIES) / f"iff_{metric}"
         run_session_rf_boundary_comparison(
             session_configs=input_items,
             output_dir=output_dir,
@@ -873,7 +893,7 @@ def spatial_compare_proximal_distal_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     renders per-session center-marked heatmap PNGs, and produces a cross-session
     aggregate scatter plot and summary CSV.
-    Output: 4_analysed/spatial_compare_proximal_distal/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_proximal_distal/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing proximal-distal RF properties for {len(input_items)} item(s)...")
     if not input_items:
@@ -882,7 +902,7 @@ def spatial_compare_proximal_distal_flow(
     xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
-        output_dir = input_items[0][1] / '4_analysed' / SPATIAL_COMPARE_PROXIMAL_DISTAL / f"iff_{metric}"
+        output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_PROXIMAL_DISTAL) / f"iff_{metric}"
         run_proximal_distal_comparison(
             session_configs=input_items,
             output_dir=output_dir,
@@ -912,7 +932,7 @@ def spatial_compare_tap_stroke_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     renders per-session center-marked heatmap PNGs, and produces cross-session
     aggregate figures and summary CSV.
-    Output: 4_analysed/spatial_compare_tap_stroke/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_tap_stroke/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing tap-stroke RF properties for {len(input_items)} item(s)...")
     if not input_items:
@@ -921,7 +941,7 @@ def spatial_compare_tap_stroke_flow(
     xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
-        output_dir = input_items[0][1] / '4_analysed' / SPATIAL_COMPARE_TAP_STROKE / f"iff_{metric}"
+        output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_TAP_STROKE) / f"iff_{metric}"
         run_tap_stroke_comparison(
             session_configs=input_items,
             output_dir=output_dir,
@@ -948,7 +968,7 @@ def spatial_extract_rf_profiles_flow(
 
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
-        output_dir = input_items[0][1] / '4_analysed' / SPATIAL_EXTRACT_RF_PROFILES
+        output_dir = analysed_dir(input_items[0][1], SPATIAL_EXTRACT_RF_PROFILES)
         run_rf_profile_extraction(
             session_configs=input_items,
             output_dir=output_dir,
@@ -974,8 +994,8 @@ def cross_map_feature_grid_flow(
     For each session, builds an N-dimensional grid over configured touch features,
     filters touches per cell, averages their single-touch RF maps, and saves
     one NPZ per cell grid (or per gesture type if configured).
-    Output: ``4_analysed/population_rf_grid/<session_id>/`` (flat, backward compat)
-    or ``4_analysed/population_rf_grid/<group_name>/<session_id>/`` (when grid_groups).
+    Output: ``4_analysed/4_cross/10_map_feature_grid/<session_id>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/10_map_feature_grid/<group_name>/<session_id>/`` (when grid_groups).
     """
     print(f"[Batch Analysis] Running population RF grid for {len(input_items)} item(s)...")
     if not input_items:
@@ -1007,14 +1027,14 @@ def cross_map_feature_grid_flow(
         }}
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_MAP_FEATURE_GRID
-    touch_features_dir = database_path / '4_analysed' / STIMULUS_EXTRACT_FEATURES
+    output_dir = analysed_dir(database_path, CROSS_MAP_FEATURE_GRID)
+    touch_features_dir = analysed_dir(database_path, STIMULUS_EXTRACT_FEATURES)
 
     resolved_items = []
     for csv_path, db_path in input_items:
         session_id = session_id_from_path(csv_path)
         series_csv_path = (
-            db_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            analysed_dir(db_path, TOUCH_COMPUTE_SERIES)
             / f'{session_id}_series_augmented.csv'
         )
         if not series_csv_path.exists():
@@ -1029,7 +1049,7 @@ def cross_map_feature_grid_flow(
                 f"session '{session_id}' in {csv_path.parent}"
             )
         npz_path = (
-            db_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(db_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename(iff_metric)
         )
         if not npz_path.exists():
@@ -1076,8 +1096,8 @@ def cross_extract_grid_metrics_flow(
 
     Reads NPZ files produced by ``cross_map_feature_grid`` and computes per-cell
     scalar descriptors (IFF intensity, topographic, distributional, shape metrics).
-    Output: ``4_analysed/population_rf_grid_metrics/<session_id>/`` (flat, backward compat)
-    or ``4_analysed/population_rf_grid_metrics/<group_name>/<session_id>/`` (when grid_group_defs).
+    Output: ``4_analysed/4_cross/20_extract_grid_metrics/<session_id>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/20_extract_grid_metrics/<group_name>/<session_id>/`` (when grid_group_defs).
     """
     print(f"[Batch Analysis] Running population RF grid metrics for {len(input_items)} item(s)...")
     if not input_items:
@@ -1093,9 +1113,10 @@ def cross_extract_grid_metrics_flow(
         enabled_group_names = [None]
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_EXTRACT_GRID_METRICS
+    output_dir = analysed_dir(database_path, CROSS_EXTRACT_GRID_METRICS)
+    camera_settings_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
     slim_uv_cache_dir = (
-        database_path / '4_analysed' / SPATIAL_SLIM_UV
+        analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
         if projection_method == 'slim' else None
     )
 
@@ -1113,9 +1134,9 @@ def cross_extract_grid_metrics_flow(
                     f"session '{session_id}' in {csv_path.parent}"
                 )
             if group_name is not None:
-                grid_dir = db_path / '4_analysed' / CROSS_MAP_FEATURE_GRID / group_name / session_id
+                grid_dir = analysed_dir(db_path, CROSS_MAP_FEATURE_GRID) / group_name / session_id
             else:
-                grid_dir = db_path / '4_analysed' / CROSS_MAP_FEATURE_GRID / session_id
+                grid_dir = analysed_dir(db_path, CROSS_MAP_FEATURE_GRID) / session_id
             if not grid_dir.exists():
                 raise ValueError(
                     f"cross_extract_grid_metrics_flow: population_rf_grid directory not found "
@@ -1139,6 +1160,7 @@ def cross_extract_grid_metrics_flow(
             force=force_processing,
             group_name=group_name,
             slim_uv_cache_dir=slim_uv_cache_dir,
+            camera_settings_dir=camera_settings_dir,
         )
         all_results.extend(results)
     return all_results
@@ -1155,8 +1177,8 @@ def cross_render_grid_metrics_flow(
 
     Reads CSVs produced by ``cross_extract_grid_metrics`` and renders one PNG
     per IFF metric per session+gesture type into a metric-organized folder.
-    Output: ``4_analysed/cross_render_grid_metrics/<metric>/`` (flat, backward compat)
-    or ``4_analysed/cross_render_grid_metrics/<group_name>/<metric>/`` (when grid_group_defs).
+    Output: ``4_analysed/4_cross/30_render_grid_metrics/<metric>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/30_render_grid_metrics/<group_name>/<metric>/`` (when grid_group_defs).
     """
     print(f"[Batch Analysis] Visualizing population RF grid metrics for {len(input_items)} item(s)...")
     if not input_items:
@@ -1180,11 +1202,11 @@ def cross_render_grid_metrics_flow(
 
     for group_name in enabled_group_names:
         if group_name is not None:
-            output_dir = database_path / '4_analysed' / CROSS_RENDER_GRID_METRICS / group_name
-            metrics_base_dir = database_path / '4_analysed' / CROSS_EXTRACT_GRID_METRICS / group_name
+            output_dir = analysed_dir(database_path, CROSS_RENDER_GRID_METRICS) / group_name
+            metrics_base_dir = analysed_dir(database_path, CROSS_EXTRACT_GRID_METRICS) / group_name
         else:
-            output_dir = database_path / '4_analysed' / CROSS_RENDER_GRID_METRICS
-            metrics_base_dir = None
+            output_dir = analysed_dir(database_path, CROSS_RENDER_GRID_METRICS)
+            metrics_base_dir = analysed_dir(database_path, CROSS_EXTRACT_GRID_METRICS)
         run_population_rf_grid_metrics_visualization(
             input_items=resolved_items,
             output_dir=output_dir,
@@ -1209,7 +1231,7 @@ def cross_render_sessions_flow(
 
     Builds a 1D feature-space grid, computes RF metrics, and renders one PNG
     per gesture type with sessions on Y-axis and feature bins on X-axis.
-    Output: ``4_analysed/session_comparison/session_comparison_heatmaps/<metric>/``
+    Output: ``analysed_dir(db, CROSS_RENDER_SESSIONS)/{grid,grid_metrics,session_comparison_heatmaps/<metric>}/``
     """
     print(f"[Batch Analysis] Visualizing session comparison for {len(input_items)} item(s)...")
     if not input_items:
@@ -1222,13 +1244,13 @@ def cross_render_sessions_flow(
         )
 
     database_path = input_items[0][1]
-    touch_features_dir = database_path / '4_analysed' / STIMULUS_EXTRACT_FEATURES
+    touch_features_dir = analysed_dir(database_path, STIMULUS_EXTRACT_FEATURES)
 
     resolved_items = []
     for csv_path, db_path in input_items:
         session_id = session_id_from_path(csv_path)
         series_csv_path = (
-            db_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            analysed_dir(db_path, TOUCH_COMPUTE_SERIES)
             / f'{session_id}_series_augmented.csv'
         )
         if not series_csv_path.exists():
@@ -1243,7 +1265,7 @@ def cross_render_sessions_flow(
                 f"session '{session_id}' in {csv_path.parent}"
             )
         npz_path = (
-            db_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(db_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename(iff_metric)
         )
         if not npz_path.exists():
@@ -1259,10 +1281,9 @@ def cross_render_sessions_flow(
             "touch_features_dir": touch_features_dir if touch_features_dir.exists() else None,
         })
 
-    output_dir = database_path / '4_analysed' / CROSS_RENDER_SESSIONS
+    output_dir = analysed_dir(database_path, CROSS_RENDER_SESSIONS)
     run_session_comparison_visualization(
         input_items=resolved_items,
-        database_path=database_path,
         output_dir=output_dir,
         features=features,
         metric_name=metric_name,
@@ -1270,6 +1291,7 @@ def cross_render_sessions_flow(
         vertex_threshold_ratio=vertex_threshold_ratio,
         projection_method=projection_method,
         force=force_processing,
+        camera_settings_dir=analysed_dir(database_path, SPATIAL_SET_CAMERA),
     )
 
 
@@ -1281,12 +1303,12 @@ def touch_prepare_sessions_flow(
 ) -> List[Path]:
     """
     Stage 1: Per-session data preparation (block-ID synthesis + NaN-gap interpolation).
-    Writes ``4_analysed/touch_prepare_sessions/<session_id>_prepared.csv``.
+    Writes ``4_analysed/0_foundation/10_prepare_sessions/<session_id>_prepared.csv``.
     """
     print(f"[Batch Analysis] Running touch preparation for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    output_dir = input_items[0][1] / '4_analysed' / TOUCH_PREPARE_SESSIONS
+    output_dir = analysed_dir(input_items[0][1], TOUCH_PREPARE_SESSIONS)
     return run_preparation(
         input_items=input_items,
         preparation_cfg=preparation or {},
@@ -1304,12 +1326,12 @@ def touch_compute_series_flow(
 ) -> List[Path]:
     """
     Stage 2a: Per-session series-level transforms (kinematics, pressure, MoS).
-    Writes ``4_analysed/touch_compute_series/<session>_series_augmented.csv``.
+    Writes ``4_analysed/0_foundation/20_compute_series/<session>_series_augmented.csv``.
     """
     print(f"[Batch Analysis] Running touch series transforms for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    output_dir = input_items[0][1] / '4_analysed' / TOUCH_COMPUTE_SERIES
+    output_dir = analysed_dir(input_items[0][1], TOUCH_COMPUTE_SERIES)
     return run_series_transforms(
         input_items=input_items,
         transforms=transforms or {},
@@ -1330,13 +1352,13 @@ def stimulus_extract_features_flow(
     """
     Stage 2b: Per-session feature extraction.
     Writes one CSV per (session, feature) to
-    ``4_analysed/stimulus_extract_features/<feature>/<session>_touch_summary.csv``.
+    ``4_analysed/3_stimulus/10_extract_features/<feature>/<session>_touch_summary.csv``.
     """
     print(f"[Batch Analysis] Running touch feature extraction for {len(input_items)} item(s)...")
     if not input_items:
         return []
     feature_dict = features or {'max': {'enabled': True}}
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_EXTRACT_FEATURES
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_EXTRACT_FEATURES)
     per_feature = run_feature_extraction(
         input_items=input_items,
         features=feature_dict,
@@ -1357,12 +1379,12 @@ def stimulus_render_radar_flow(
     """
     Stage 2c: Per-session radar plots of touch feature distributions.
     Writes one PNG per gesture type + composite to
-    ``4_analysed/touch_feature_radar/<group_name>/<session_id>/``.
+    ``4_analysed/3_stimulus/20_render_radar/<group_name>/<session_id>/``.
     """
     print(f"[Batch Analysis] Rendering touch feature radar plots for {len(input_items)} item(s)...")
     if not input_items:
         return
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_RENDER_RADAR
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_RENDER_RADAR)
     run_touch_feature_radar(
         session_configs=input_items,
         radar_groups=radar_groups,
@@ -1383,12 +1405,12 @@ def stimulus_compare_sessions_flow(
 
     Pools per-session feature CSVs and renders box/violin/bar plots with all
     sessions on one figure, one PNG per feature per gesture type.
-    Output: 4_analysed/stimulus_compare_sessions/{group_name}/
+    Output: 4_analysed/3_stimulus/20_compare_sessions/{group_name}/
     """
     print(f"[Batch Analysis] Running stimulus session comparison for {len(input_items)} item(s)...")
     if not input_items:
         return
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_COMPARE_SESSIONS
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_COMPARE_SESSIONS)
     run_stimulus_session_comparison(
         session_configs=input_items,
         comparison_groups=comparison_groups,
@@ -1413,7 +1435,6 @@ def stimulus_response_tuning_flow(
     fit_degree: int = 1,
     dot_alpha: float = 0.35,
     show_fit_ci: bool = False,
-    metadata_dir: str = "touch_prepare_sessions",
     metadata_filename: str = "{session_id}_prepared.csv",
     count_category_by: Optional[dict] = None,
     secondary_color_by: Optional[dict] = None,
@@ -1425,12 +1446,12 @@ def stimulus_response_tuning_flow(
     Bins each selected touch feature into equal-width ranges, computes the
     requested response metric per bin, and renders dual Y-axis per-session PNGs
     plus cross-session overlay PNGs, faceted by gesture subset.
-    Output: 4_analysed/stimulus_response_tuning/<subdir>/
+    Output: 4_analysed/3_stimulus/20_response_tuning/<subdir>/
     """
     print(f"[Batch Analysis] Rendering response tuning curves for {len(input_items)} item(s)...")
     if not input_items:
         return
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_RESPONSE_TUNING
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_RESPONSE_TUNING)
     run_response_tuning(
         session_config_paths=input_items,
         options={
@@ -1445,7 +1466,6 @@ def stimulus_response_tuning_flow(
             "fit_degree": fit_degree,
             "dot_alpha": dot_alpha,
             "show_fit_ci": show_fit_ci,
-            "metadata_dir": metadata_dir,
             "metadata_filename": metadata_filename,
             "count_category_by": count_category_by or {},
             "secondary_color_by": secondary_color_by or {},
@@ -1453,6 +1473,7 @@ def stimulus_response_tuning_flow(
             "neuron_summary_xlsx": neuron_summary_xlsx,
         },
         output_base_dir=output_dir,
+        metadata_dirs=_prepare_sessions_dirs(input_items),
     )
 
 
@@ -1480,12 +1501,12 @@ def spatial_tuning_rf_metrics_flow(
     inflection boundary, and renders 4-subplot scatter + fit figures
     (area_mm2, circularity, pca_aspect_ratio, pca_orientation_deg).
     Also renders cross-session overlay figures coloured by neuron type.
-    Output: 4_analysed/spatial_tuning_rf_metrics/{feature}/{gesture_subset}/
+    Output: 4_analysed/4_cross/10_tuning_rf_metrics/{feature}/{gesture_subset}/
     """
     print(f"[Batch Analysis] Rendering RF spatial tuning curves for {len(input_items)} item(s)...")
     if not input_items:
         return
-    output_dir = input_items[0][1] / '4_analysed' / SPATIAL_TUNING_RF_METRICS
+    output_dir = analysed_dir(input_items[0][1], SPATIAL_TUNING_RF_METRICS)
     run_spatial_tuning(
         session_config_paths=input_items,
         options={
@@ -1514,7 +1535,6 @@ def stimulus_response_instruction_tuning_flow(
     tuning_categories: Optional[list] = None,
     iff_metric: str = "mean",
     clip_percentile: float = 1.0,
-    metadata_dir: str = "touch_prepare_sessions",
     metadata_filename: str = "{session_id}_prepared.csv",
     neuron_summary_xlsx: Optional[str] = None,
 ) -> None:
@@ -1523,12 +1543,12 @@ def stimulus_response_instruction_tuning_flow(
     Groups touches by designed metadata instruction levels, computes mean IFF
     per category, and renders per-session bar charts plus cross-session overlay
     dot-plots, faceted by gesture subset.
-    Output: 4_analysed/stimulus_response_instruction_tuning/iff_{metric}/
+    Output: 4_analysed/3_stimulus/20_response_instruction_tuning/iff_{metric}/
     """
     print(f"[Batch Analysis] Rendering response instruction tuning for {len(input_items)} item(s)...")
     if not input_items:
         return
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_RESPONSE_INSTRUCTION_TUNING
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_RESPONSE_INSTRUCTION_TUNING)
     run_response_instruction_tuning(
         session_config_paths=input_items,
         options={
@@ -1536,11 +1556,11 @@ def stimulus_response_instruction_tuning_flow(
             "iff_metric": iff_metric,
             "clip_percentile": clip_percentile,
             "force_processing": force_processing,
-            "metadata_dir": metadata_dir,
             "metadata_filename": metadata_filename,
             "neuron_summary_xlsx": neuron_summary_xlsx,
         },
         output_base_dir=output_dir,
+        metadata_dirs=_prepare_sessions_dirs(input_items),
     )
 
 
@@ -1558,13 +1578,13 @@ def stimulus_cluster_touches_flow(
     Stage 2: Global clustering on pooled feature CSVs.
     Discovers CSVs written by stimulus_extract_features, merges per group,
     and writes
-    ``4_analysed/stimulus_cluster_touches/<group>/<clusterer>/pooled_touch_summary_clustered.csv``.
+    ``4_analysed/3_stimulus/20_cluster_touches/<group>/<clusterer>/pooled_touch_summary_clustered.csv``.
     """
     print(f"[Batch Analysis] Running touch clustering for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    extraction_dir = input_items[0][1] / '4_analysed' / STIMULUS_EXTRACT_FEATURES
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_CLUSTER_TOUCHES
+    extraction_dir = analysed_dir(input_items[0][1], STIMULUS_EXTRACT_FEATURES)
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_CLUSTER_TOUCHES)
     per_key = run_clustering(
         output_dir=output_dir,
         cluster_groups=cluster_groups,
@@ -1598,8 +1618,8 @@ def stimulus_compare_clusters_flow(
     print(f"[Batch Analysis] Running touch comparing for {len(input_items)} item(s)...")
     if not input_items:
         return []
-    clustering_dir = input_items[0][1] / '4_analysed' / STIMULUS_CLUSTER_TOUCHES
-    output_dir = input_items[0][1] / '4_analysed' / STIMULUS_COMPARE_CLUSTERS
+    clustering_dir = analysed_dir(input_items[0][1], STIMULUS_CLUSTER_TOUCHES)
+    output_dir = analysed_dir(input_items[0][1], STIMULUS_COMPARE_CLUSTERS)
     return run_comparing(
         output_dir=output_dir,
         cluster_groups=cluster_groups,
@@ -1621,7 +1641,7 @@ def stimulus_analyse_efficacy_flow(
 ) -> List[Path]:
     """
     STEP 3: Matrix Generation (Efficacy).
-    Generates a matrix of AP efficacy into '4_analysed/stimulus_analyse_efficacy'.
+    Generates a matrix of AP efficacy into '4_analysed/3_stimulus/20_analyse_efficacy'.
     """
     print(f"[Batch Analysis - AP Efficacy] Generating Efficacy Matrix...")
 
@@ -1631,7 +1651,7 @@ def stimulus_analyse_efficacy_flow(
         try:
             anchor_db_path = input_items[0][1]
 
-            output_dir = anchor_db_path / "4_analysed" / STIMULUS_ANALYSE_EFFICACY
+            output_dir = analysed_dir(anchor_db_path, STIMULUS_ANALYSE_EFFICACY)
             output_dir.mkdir(parents=True, exist_ok=True)
 
             matrix_output_path = output_dir / "batch_ap_efficacy_matrix.csv"
@@ -1664,15 +1684,15 @@ def cross_extract_cluster_rf_flow(
     """
     Extraction-only step: load aggregated CSVs, count spikes per contact point,
     and write intermediate artifacts to disk.
-    Output: ``4_analysed/cross_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF extraction for {len(input_items)} item(s)...")
     if not input_items:
         return []
 
     database_path = input_items[0][1]
-    clustering_dir = database_path / '4_analysed' / STIMULUS_CLUSTER_TOUCHES
-    output_dir = database_path / '4_analysed' / CROSS_CLUSTER_RF
+    clustering_dir = analysed_dir(database_path, STIMULUS_CLUSTER_TOUCHES)
+    output_dir = analysed_dir(database_path, CROSS_CLUSTER_RF)
 
     return run_cluster_rf_extraction(
         clustering_dir=clustering_dir,
@@ -1701,16 +1721,16 @@ def cross_compute_cluster_metrics_flow(
     Metrics-only step: load extraction artifacts and compute RF metrics
     (centroid, hull area, Gaussian fit) per cluster, writing rf_metrics.json
     and rf_metrics_summary.csv.
-    Output: ``4_analysed/cross_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF metrics computation for {len(input_items)} item(s)...")
     if not input_items:
         return
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_CLUSTER_RF
+    output_dir = analysed_dir(database_path, CROSS_CLUSTER_RF)
     slim_uv_cache_dir = (
-        database_path / '4_analysed' / SPATIAL_SLIM_UV
+        analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
         if projection_method == 'slim' else None
     )
 
@@ -1723,6 +1743,7 @@ def cross_compute_cluster_metrics_flow(
         projection_method=projection_method,
         force=force_processing,
         slim_uv_cache_dir=slim_uv_cache_dir,
+        camera_settings_dir=analysed_dir(database_path, SPATIAL_SET_CAMERA),
     )
 
 
@@ -1741,16 +1762,16 @@ def cross_render_cluster_rf_flow(
     """
     Visualization-only step: load extraction artifacts, compute RF metrics,
     and render per-session heatmap PNGs.
-    Output: ``4_analysed/cross_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF visualization for {len(input_items)} item(s)...")
     if not input_items:
         return []
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_CLUSTER_RF
+    output_dir = analysed_dir(database_path, CROSS_CLUSTER_RF)
     slim_uv_cache_dir = (
-        database_path / '4_analysed' / SPATIAL_SLIM_UV
+        analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
         if projection_method == 'slim' else None
     )
 
@@ -1766,6 +1787,7 @@ def cross_render_cluster_rf_flow(
         gallery_viewer=gallery_viewer,
         input_items=input_items,
         slim_uv_cache_dir=slim_uv_cache_dir,
+        camera_settings_dir=analysed_dir(database_path, SPATIAL_SET_CAMERA),
     )
 
     return result
@@ -1790,7 +1812,7 @@ def spatial_set_camera_flow(
         return
 
     database_path = input_items[0][1]
-    camera_settings_dir = database_path / '4_analysed' / SPATIAL_SET_CAMERA
+    camera_settings_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
     session_ids = [session_id_from_path(csv_path) for csv_path, _ in input_items]
 
     if not force_processing:
@@ -1985,12 +2007,12 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
 
     def _preparation_dir() -> Optional[Path]:
         if database_path is not None and _task_enabled("touch_prepare_sessions"):
-            return database_path / '4_analysed' / TOUCH_PREPARE_SESSIONS
+            return analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
         return None
 
     def _series_dir() -> Optional[Path]:
         if database_path is not None and _task_enabled("touch_compute_series"):
-            return database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            return analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
         return None
 
     return [
@@ -2184,7 +2206,6 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "fit_degree": int(dag_handler.get_task_options("stimulus_response_tuning").get("fit_degree", 1)),
                 "dot_alpha": float(dag_handler.get_task_options("stimulus_response_tuning").get("dot_alpha", 0.35)),
                 "show_fit_ci": bool(dag_handler.get_task_options("stimulus_response_tuning").get("show_fit_ci", False)),
-                "metadata_dir": str(dag_handler.get_task_options("stimulus_response_tuning").get("metadata_dir", "touch_prepare_sessions")),
                 "metadata_filename": str(dag_handler.get_task_options("stimulus_response_tuning").get("metadata_filename", "{session_id}_prepared.csv")),
                 "count_category_by": dag_handler.get_task_options("stimulus_response_tuning").get("count_category_by") or {},
                 "secondary_color_by": dag_handler.get_task_options("stimulus_response_tuning").get("secondary_color_by") or {},
@@ -2199,7 +2220,6 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "tuning_categories": list(dag_handler.get_task_options("stimulus_response_instruction_tuning").get("tuning_categories") or []),
                 "iff_metric": str(dag_handler.get_task_options("stimulus_response_instruction_tuning").get("iff_metric", "mean")),
                 "clip_percentile": float(dag_handler.get_task_options("stimulus_response_instruction_tuning").get("clip_percentile", 1.0)),
-                "metadata_dir": str(dag_handler.get_task_options("stimulus_response_instruction_tuning").get("metadata_dir", "touch_prepare_sessions")),
                 "metadata_filename": str(dag_handler.get_task_options("stimulus_response_instruction_tuning").get("metadata_filename", "{session_id}_prepared.csv")),
                 "neuron_summary_xlsx": dag_handler.get_parameter("neuron_summary_xlsx") or None,
             },

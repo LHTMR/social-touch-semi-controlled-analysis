@@ -12,11 +12,11 @@ Two normalization scopes are produced for each group:
 
 Output layout per group and session::
 
-    4_analysed/touch_feature_radar/{group_name}/session/{session_id}/
+    4_analysed/3_stimulus/20_render_radar/{group_name}/session/{session_id}/
         {session_id}_radar_{gesture_name}.png
         radar_sentinel.json
 
-    4_analysed/touch_feature_radar/{group_name}/global/{session_id}/
+    4_analysed/3_stimulus/20_render_radar/{group_name}/global/{session_id}/
         {session_id}_radar_{gesture_name}.png
 """
 
@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import STIMULUS_EXTRACT_FEATURES
+from analysis.pipeline.output_dirs import STIMULUS_EXTRACT_FEATURES, analysed_dir
 from analysis.pipeline.shared_constants import (
     GESTURE_TYPES,
     TOUCH_ID_COLS_WITH_SESSION,
@@ -93,7 +93,7 @@ def _find_feature_csv(db_path: Path, aggregation: str, session_id: str) -> Path:
     ValueError
         If no CSV is found, or if more than one CSV matches the pattern.
     """
-    feature_dir = db_path / "4_analysed" / STIMULUS_EXTRACT_FEATURES / aggregation
+    feature_dir = analysed_dir(db_path, STIMULUS_EXTRACT_FEATURES) / aggregation
     candidates = sorted(feature_dir.glob(f"{session_id}_*_touch_summary.csv"))
     if not candidates:
         raise ValueError(
@@ -118,7 +118,7 @@ def _resolve_required_aggregation_folders(features_spec: dict) -> list[str]:
     """Return deduplicated folder names required for *features_spec*.
 
     Each value in ``features_spec`` is a list of aggregation method names,
-    which correspond to subfolder names under ``4_analysed/touch_features/``.
+    which correspond to subfolder names under ``4_analysed/3_stimulus/10_extract_features/``.
     The ``location: [mean]`` special case does not add ``mean`` to the folder
     list because mean location values are already present as shared columns in
     every per-aggregation CSV — this mirrors the clustering pipeline's
@@ -464,7 +464,7 @@ def run_touch_feature_radar(
         aggregation methods).  Groups with ``enabled: false`` are skipped.
     output_dir:
         Root output directory for this task
-        (e.g. ``database_path / '4_analysed' / STIMULUS_RENDER_RADAR``).
+        (e.g. ``analysed_dir(database_path, STIMULUS_RENDER_RADAR)``).
     force_processing:
         If ``True``, reprocess sessions even when the sentinel file is fresh.
 

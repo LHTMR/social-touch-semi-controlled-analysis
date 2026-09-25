@@ -40,6 +40,8 @@ def run_cluster_rf_metrics_computation(
     projection_method: Optional[str] = None,
     force: bool = False,
     slim_uv_cache_dir: Optional[Path] = None,
+    *,
+    camera_settings_dir: Path,
 ) -> None:
     """Compute RF metrics from extraction artifacts and write rf_metrics.json per cluster.
 
@@ -66,14 +68,14 @@ def run_cluster_rf_metrics_computation(
     slim_uv_cache_dir:
         Directory containing per-session SLIM UV cache files.  ``None`` skips
         SLIM cache look-up (non-SLIM projection methods).
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
     """
     if cluster_groups is None and feature_combinations is None:
         raise ValueError(
             "run_cluster_rf_metrics_computation: either 'cluster_groups' or 'feature_combinations' must be provided."
         )
-
-    from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA
-    camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
 
     pairs = _build_pairs(
         cluster_groups, cluster_group_defs, feature_combinations, clustering_profiles,

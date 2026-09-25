@@ -5,7 +5,7 @@ extracts spike-associated contact vertex indices, saves them as
 ``spike_positions.csv`` (x, y, z), and renders a forearm heatmap PNG.
 
 Reads the series-augmented CSV produced by ``touch_compute_series``
-(``4_analysed/touch_compute_series/<session_id>_series_augmented.csv``).
+(``analysed_dir(db, TOUCH_COMPUTE_SERIES)/<session_id>_series_augmented.csv``).
 
 Runs early in the analysis workflow — no dependency on feature extraction
 or clustering.
@@ -44,7 +44,7 @@ from analysis.receptive_field_mapping.surface.tangent_plane_alignment import (
 from analysis.receptive_field_mapping.data.touch_population_data import (
     load_population_data,
 )
-from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA, SPATIAL_SLIM_UV, TOUCH_COMPUTE_SERIES
+from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES, analysed_dir
 from analysis.pipeline.shared_constants import session_id_from_path
 from _vendor.should_process_task import should_process_task
 
@@ -58,12 +58,15 @@ def run_simple_rf_mapping(
     show_interactive: bool = False,
     projection_method: Optional[str] = None,
     save_diagnostics: bool = False,
+    *,
+    camera_settings_dir: Path,
+    slim_uv_cache_dir: Path,
 ) -> List[Path]:
     """Extract raw spike-associated contact positions and render forearm heatmaps.
 
     For each session in ``input_items``:
     1. Loads per-touch population data via ``load_population_data()`` from the
-       series-augmented CSV (``4_analysed/touch_compute_series/<session_id>_series_augmented.csv``).
+       series-augmented CSV (``analysed_dir(db, TOUCH_COMPUTE_SERIES)/<session_id>_series_augmented.csv``).
     2. Extracts spike-associated contact vertex indices (``cp_vertex_idx[cp_spike]``).
     3. Saves ``spike_positions.csv`` (columns: x, y, z) — one row per spike contact vertex.
     4. Aggregates positions by vertex index using ``np.bincount()`` and renders
@@ -84,13 +87,19 @@ def run_simple_rf_mapping(
         If True, display an interactive 3D PyVista window per session
         (blocking — waits for user to close before processing the next session)
         in addition to saving the PNG.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
+    slim_uv_cache_dir:
+        Resolved ``spatial_precompute_slim_uv`` folder holding
+        ``<session_id>/<session_id>_slim_uv.npz`` (keyword-only, required; read
+        only when the projection method is ``"slim"``).
 
     Returns
     -------
     List of paths to produced spike_positions.csv files.
     """
     produced: List[Path] = []
-    camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
 
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
@@ -99,7 +108,7 @@ def run_simple_rf_mapping(
 
         # --- Resolve series-augmented CSV ---
         series_csv_path = (
-            database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f'{session_id}_series_augmented.csv'
         )
         if not series_csv_path.exists():
@@ -252,7 +261,7 @@ def run_simple_rf_mapping(
                     _slim_cache_path = None
                     if proj_method == "slim":
                         _slim_cache_path = (
-                            database_path / '4_analysed' / SPATIAL_SLIM_UV
+                            Path(slim_uv_cache_dir)
                             / session_id / f"{session_id}_slim_uv.npz"
                         )
                     uv_spikes = project_to_2d(

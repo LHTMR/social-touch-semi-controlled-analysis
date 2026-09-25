@@ -1,5 +1,10 @@
 """Rename existing on-disk output directories under ``4_analysed/`` from legacy
-names to the canonical names defined in ``analysis.pipeline.output_dirs``.
+names to the flat node-aligned names (the previous migration).
+
+The legacy -> flat mapping lives in this script only (it was removed from
+``analysis.pipeline.output_dirs``; git history keeps the original). Sentinels
+are kept on move: no sentinel's content is read back for a skip decision
+(analysed-layout-branches plan, resolved decision 3).
 
 Usage::
 
@@ -9,29 +14,35 @@ Usage::
 
 import argparse
 import shutil
-import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Make ``code/src`` importable so ``analysis.pipeline.output_dirs`` resolves
-# when this script is executed standalone.
-# ---------------------------------------------------------------------------
-_SRC_DIR = Path(__file__).resolve().parent.parent / "src"
-sys.path.insert(0, str(_SRC_DIR))
-
-from analysis.pipeline.output_dirs import RENAME_MAPPING  # noqa: E402
-
-
-def _delete_sentinels(directory: Path) -> int:
-    """Delete ``*_done.json`` and ``*_summary.json`` sentinel files inside
-    *directory* (recursive).  Returns the number of deleted files."""
-    deleted = 0
-    for pattern in ("**/*_done.json", "**/*_summary.json"):
-        for sentinel in directory.glob(pattern):
-            sentinel.unlink()
-            print(f"  deleted sentinel: {sentinel}")
-            deleted += 1
-    return deleted
+# Legacy name -> flat node-aligned name (old -> new), historical record.
+RENAME_MAPPING: dict[str, str] = {
+    "preparation": "touch_prepare_sessions",
+    "series_transforms": "touch_compute_series",
+    "session_summary": "touch_summarize_blocks",
+    "single_touch_rf_maps": "spatial_map_single_touch",
+    "rf_camera_settings": "spatial_set_camera",
+    "receptive_field_maps_simple": "spatial_map_baseline",
+    "forearm_slim_uv": "spatial_slim_uv",
+    "population_response_fields": "spatial_extract_boundaries",
+    "session_rf_boundary_comparison": "spatial_compare_boundaries",
+    "rf_center_proximal_distal": "spatial_compare_proximal_distal",
+    "spatial_compare_rf_centers": "spatial_compare_proximal_distal",
+    "touch_features": "stimulus_extract_features",
+    "touch_clusters": "stimulus_cluster_touches",
+    "touch_comparisons": "stimulus_compare_clusters",
+    "touch_feature_radar": "stimulus_render_radar",
+    "stimulus_compare_sessions": "stimulus_compare_sessions",
+    "stimulus_iff_tuning_curves": "stimulus_response_tuning",
+    "stimulus_iff_instruction_tuning": "stimulus_response_instruction_tuning",
+    "ap_efficacy": "stimulus_analyse_efficacy",
+    "population_rf_grid": "cross_map_feature_grid",
+    "population_rf_grid_metrics": "cross_extract_grid_metrics",
+    "population_rf_grid_metrics_heatmaps": "cross_render_grid_metrics",
+    "session_comparison": "cross_render_sessions",
+    "receptive_field_maps_clustered": "cross_cluster_rf",
+}
 
 
 def migrate(database_path: Path, *, dry_run: bool) -> None:
@@ -43,7 +54,6 @@ def migrate(database_path: Path, *, dry_run: bool) -> None:
 
     renamed = 0
     skipped = 0
-    sentinels_deleted = 0
 
     for old_name, new_name in RENAME_MAPPING.items():
         old_dir = analysed_root / old_name
@@ -71,15 +81,13 @@ def migrate(database_path: Path, *, dry_run: bool) -> None:
         else:
             shutil.move(str(old_dir), str(new_dir))
             print(f"renamed: {old_dir} -> {new_dir}")
-            sentinels_deleted += _delete_sentinels(new_dir)
         renamed += 1
 
     # Summary
     mode = "[dry-run] " if dry_run else ""
     print(
         f"\n{mode}Migration complete: "
-        f"{renamed} renamed, {skipped} skipped, "
-        f"{sentinels_deleted} sentinels deleted."
+        f"{renamed} renamed, {skipped} skipped."
     )
 
 
@@ -87,7 +95,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "Rename legacy output directories under 4_analysed/ to their "
-            "canonical names defined in analysis.pipeline.output_dirs."
+            "flat node-aligned names."
         ),
     )
     parser.add_argument(

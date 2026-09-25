@@ -214,7 +214,7 @@ class TestPrecomputeForearmSlimUv:
             lambda path: V,
         )
 
-        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20)
+        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20, session_id="test_session")
         assert cache_path.exists()
 
         data = np.load(cache_path, allow_pickle=False)
@@ -240,7 +240,7 @@ class TestPrecomputeForearmSlimUv:
 
         missing_npz = tmp_path / "nonexistent_rf_maps.npz"
         with pytest.raises(FileNotFoundError):
-            precompute_forearm_slim_uv(ply_path, missing_npz)
+            precompute_forearm_slim_uv(ply_path, missing_npz, session_id="test_session")
 
     def test_empty_rf_data_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -262,7 +262,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError):
-            precompute_forearm_slim_uv(ply_path, empty_npz)
+            precompute_forearm_slim_uv(ply_path, empty_npz, session_id="test_session")
 
     def test_centre_on_boundary_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -290,7 +290,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError, match="boundary"):
-            precompute_forearm_slim_uv(ply_path, rf_npz)
+            precompute_forearm_slim_uv(ply_path, rf_npz, session_id="test_session")
 
 
 # ===========================================================================

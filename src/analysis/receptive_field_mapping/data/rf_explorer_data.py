@@ -61,49 +61,44 @@ class ExplorerData:
 # Sidecar cache helpers
 # ------------------------------------------------------------------
 
-def _explorer_cache_path(series_csv_path: Path) -> Path:
-    """Return the .npz sidecar cache path for *series_csv_path*."""
-    return series_csv_path.parent / f"{series_csv_path.stem}_explorer_cache.npz"
+def _explorer_cache_path(cache_dir: Path, series_csv_path: Path) -> Path:
+    """Return the .npz cache path for *series_csv_path* inside *cache_dir*."""
+    return Path(cache_dir) / f"{series_csv_path.stem}_explorer_cache.npz"
 
 
-def _save_explorer_cache(series_csv_path: Path, data: ExplorerData) -> None:
-    """Persist *data* to a compressed .npz sidecar next to *series_csv_path*.
+def _save_explorer_cache(cache_path: Path, data: ExplorerData) -> None:
+    """Persist *data* to the compressed .npz cache at *cache_path*.
 
     gesture_types (object array of strings) are encoded as integer codes plus a
     labels array so they survive the round-trip through numpy's .npz format.
-    Write failures are logged as warnings rather than raised, to keep the caller
-    on the happy path.
+    A failed write raises: the cache directory is supplied by the caller and
+    must be writable.
     """
-    cache_path = _explorer_cache_path(series_csv_path)
-
     unique_labels, codes = np.unique(data.gesture_types, return_inverse=True)
 
-    try:
-        np.savez_compressed(
-            cache_path,
-            pressure=data.pressure,
-            velocity_signed=data.velocity_signed,
-            gesture_type_codes=codes.astype(np.int32),
-            gesture_type_labels=np.array(unique_labels, dtype=str),
-            spikes=data.spikes,
-            iff=data.iff,
-            cp_frame_idx=data.cp_frame_idx,
-            cp_vertex_idx=data.cp_vertex_idx,
-            forearm_vertices=data.session_data.forearm_vertices,
-            tangent_rotation=data.session_data.tangent_rotation,
-        )
-    except Exception as exc:
-        logger.warning(
-            "_save_explorer_cache: could not write cache %s — %s", cache_path, exc
-        )
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        cache_path,
+        pressure=data.pressure,
+        velocity_signed=data.velocity_signed,
+        gesture_type_codes=codes.astype(np.int32),
+        gesture_type_labels=np.array(unique_labels, dtype=str),
+        spikes=data.spikes,
+        iff=data.iff,
+        cp_frame_idx=data.cp_frame_idx,
+        cp_vertex_idx=data.cp_vertex_idx,
+        forearm_vertices=data.session_data.forearm_vertices,
+        tangent_rotation=data.session_data.tangent_rotation,
+    )
 
 
 def _load_explorer_cache(
+    cache_path: Path,
     series_csv_path: Path,
     forearm_ply_path: Path,
     camera_settings_json: Path,
 ) -> Optional[ExplorerData]:
-    """Load the .npz sidecar cache for *series_csv_path* when it is fresh.
+    """Load the .npz cache at *cache_path* when it is fresh.
 
     Returns an ``ExplorerData`` on a valid cache hit, or ``None`` when:
     - the cache file does not exist,
@@ -112,8 +107,16 @@ def _load_explorer_cache(
 
     A ``ValueError`` on shape mismatch propagates to the caller so that corrupt
     cache files fail loudly rather than silently returning wrong data.
+
+    Raises ``FileNotFoundError`` when *camera_settings_json* is missing: the
+    camera rotation is an input of the cache, so freshness cannot be judged
+    without it (run ``spatial_set_camera`` first).
     """
-    cache_path = _explorer_cache_path(series_csv_path)
+    if not camera_settings_json.exists():
+        raise FileNotFoundError(
+            f"_load_explorer_cache: camera settings not found: {camera_settings_json}. "
+            f"Run 'spatial_set_camera' first."
+        )
 
     if not cache_path.exists():
         return None
@@ -121,7 +124,7 @@ def _load_explorer_cache(
     cache_mtime = cache_path.stat().st_mtime
     csv_mtime = series_csv_path.stat().st_mtime
     ply_mtime = forearm_ply_path.stat().st_mtime
-    cam_mtime = camera_settings_json.stat().st_mtime if camera_settings_json.exists() else 0.0
+    cam_mtime = camera_settings_json.stat().st_mtime
 
     if cache_mtime < max(csv_mtime, ply_mtime, cam_mtime):
         logger.debug(
@@ -215,13 +218,24 @@ def _load_explorer_cache(
 def load_explorer_data(
     series_csv_path: Path,
     forearm_ply_path: Path,
+    camera_settings_dir: Path,
+    cache_dir: Path,
 ) -> ExplorerData:
+    """Load (or compute and cache) the explorer data for one session.
+
+    *camera_settings_dir* is the resolved ``spatial_set_camera`` folder holding
+    ``rf_camera_settings.json``; *cache_dir* is the resolved explorer-cache
+    folder the ``.npz`` is read from and written to. Both are supplied by the
+    caller — this loader does not know the output layout.
+    """
     session_id = series_csv_path.stem.removesuffix("_series_augmented")
-    camera_settings_dir = series_csv_path.parent.parent / "rf_camera_settings"
-    camera_settings_json = camera_settings_dir / RF_CAMERA_SETTINGS_FILENAME
+    camera_settings_json = Path(camera_settings_dir) / RF_CAMERA_SETTINGS_FILENAME
+    cache_path = _explorer_cache_path(cache_dir, series_csv_path)
 
     t_session = time.perf_counter()
-    cached = _load_explorer_cache(series_csv_path, forearm_ply_path, camera_settings_json)
+    cached = _load_explorer_cache(
+        cache_path, series_csv_path, forearm_ply_path, camera_settings_json,
+    )
     if cached is not None:
         print(f"{_ts()} | [RF Explorer] [{series_csv_path.stem}]: cache hit ({time.perf_counter() - t_session:.2f}s)", flush=True)
         return cached
@@ -419,7 +433,7 @@ def load_explorer_data(
     )
 
     t = time.perf_counter()
-    _save_explorer_cache(series_csv_path, result)
+    _save_explorer_cache(cache_path, result)
     print(f"{_ts()} | [RF Explorer] [{tag}]   cache saved: {time.perf_counter() - t:.1f}s", flush=True)
 
     print(

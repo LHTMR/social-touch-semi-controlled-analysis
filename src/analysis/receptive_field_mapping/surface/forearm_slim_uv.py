@@ -590,11 +590,17 @@ def precompute_forearm_slim_uv(
     clean_steps: dict | None = None,
     mesh_method: str = "bpa",
     max_edge_mm: float | None = None,
+    *,
+    session_id: str,
 ) -> Path:
     """Build SLIM UV cache for a single session.  Raises on any failure.
 
     Parameters
     ----------
+    session_id:
+        Session identifier (keyword-only, required, non-empty). Used for the
+        config hash, the camera-settings lookup and diagnostic labels; it is
+        never guessed from the cache path.
     forearm_ply_path:
         Path to the forearm point-cloud PLY file.
     rf_maps_npz:
@@ -639,6 +645,11 @@ def precompute_forearm_slim_uv(
         If the cotangent-harmonic initialisation has flipped triangles
         (propagated from ``flatten_slim``).
     """
+    if not session_id:
+        raise ValueError(
+            "precompute_forearm_slim_uv: session_id must be a non-empty string."
+        )
+
     # 1. Default cache path.
     if cache_path is None:
         cache_path = forearm_ply_path.with_name(
@@ -677,7 +688,7 @@ def precompute_forearm_slim_uv(
                 exc,
             )
             _launch_slim_steps_viewer(
-                session_id=cache_path.parent.name,
+                session_id=session_id,
                 V_raw=partial_capture["V_raw"],
                 F_raw=partial_capture["F_raw"],
                 clean_diag=clean_diag_capture,
@@ -730,7 +741,6 @@ def precompute_forearm_slim_uv(
     phash = _ply_hash(forearm_ply_path)
 
     # 13b. Compute config hash from current parameters for staleness detection.
-    session_id_for_hash = cache_path.parent.name or "unknown"
     clean_steps_dict = (
         dict(clean_steps) if clean_steps is not None
         else {
@@ -742,7 +752,7 @@ def precompute_forearm_slim_uv(
         }
     )
     cfg = make_default_config(
-        session_id=session_id_for_hash,
+        session_id=session_id,
         mesh_method=mesh_method,
         max_edge_mm=float(max_edge_mm) if max_edge_mm is not None else 0.0,
         n_iter=n_iter,
@@ -771,7 +781,6 @@ def precompute_forearm_slim_uv(
 
     # 15. Load RF camera settings (used by both QC and diagnostic figures).
     out_dir = cache_path.parent
-    session_id = out_dir.name
     cam_settings: dict | None = None
     if camera_settings_dir is not None:
         settings_path = camera_settings_dir / "rf_camera_settings.json"

@@ -23,7 +23,7 @@ from analysis.receptive_field_mapping import (
     launch_gallery_viewer,
     launch_rf_surface_viewer,
 )
-from analysis.pipeline.output_dirs import CROSS_CLUSTER_RF
+from analysis.pipeline.output_dirs import CROSS_CLUSTER_RF, SPATIAL_SET_CAMERA, analysed_dir
 from analysis.touch_analytics.gui import launch_preparation_viewer
 from analysis.pipeline import (
     collect_unique_session_dirs,
@@ -64,7 +64,10 @@ def explore_precompute_caches_flow(
     force_processing: bool = False,
     max_workers: int = 4,
 ) -> None:
-    """Pre-compute .npz sidecar caches for the RF Feature-Space Explorer.
+    """Pre-compute .npz caches for the RF Feature-Space Explorer.
+
+    Caches are written to ``analysed_dir(db, VIEWER_EXPLORE_PRECOMPUTE_CACHES)``
+    (resolved per session by ``precompute_explorer_caches``).
 
     Runs ``load_explorer_data()`` for each session in a thread pool so that
     the subsequent ``explore_feature_space`` GUI task opens instantly on a
@@ -243,7 +246,8 @@ def explore_rf_gallery_flow(
         )
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_CLUSTER_RF
+    output_dir = analysed_dir(database_path, CROSS_CLUSTER_RF)
+    camera_settings_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
     available = _discover_processed_groups(output_dir)
 
     for combo_name in cluster_groups:
@@ -260,10 +264,16 @@ def explore_rf_gallery_flow(
                         f"[RF Gallery] Launching viewer for "
                         f"{combo_name}/{clusterer_name}/{gesture_type}..."
                     )
-                    launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                    launch_gallery_viewer(
+                        output_dir, combo_name, clusterer_name, gesture_type,
+                        camera_settings_dir=camera_settings_dir,
+                    )
             else:
                 print(f"[RF Gallery] Launching viewer for {combo_name}/{clusterer_name}...")
-                launch_gallery_viewer(output_dir, combo_name, clusterer_name)
+                launch_gallery_viewer(
+                    output_dir, combo_name, clusterer_name,
+                    camera_settings_dir=camera_settings_dir,
+                )
 
 
 @flow(name="explore_preparation")

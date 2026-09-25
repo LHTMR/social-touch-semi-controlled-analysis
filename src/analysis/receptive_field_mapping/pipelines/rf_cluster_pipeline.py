@@ -33,7 +33,7 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
 )
 from analysis.touch_analytics.clustering_pipeline import DATA_TYPE_TO_COLUMNS
 from analysis.pipeline.shared_constants import GESTURE_TYPES, NERVE_SPIKE_COL, CONTACT_POINTS_COL
-from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES
+from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES, analysed_dir
 from analysis.touch_analytics.pipeline_shared import (
     SHARED_COLUMNS,
     filter_enabled_profiles,
@@ -442,7 +442,7 @@ def _resolve_explorer_session_paths(
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
         series_csv_path = (
-            database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f'{session_id}_series_augmented.csv'
         )
         if not series_csv_path.exists():
@@ -746,12 +746,15 @@ def run_cluster_rf_mapping(
     force: bool = False,
     projection_method: Optional[str] = None,
     disjoint_mask_distance_mm: float = 8.0,
+    *,
+    camera_settings_dir: Path,
 ) -> List[Path]:
     """Backward-compatible wrapper: calls extraction, metrics, and visualization sequentially.
 
     Calls ``run_cluster_rf_extraction()``, ``run_cluster_rf_metrics_computation()``,
     and ``run_cluster_rf_visualization()``, each with its own idempotency sentinel.
-    Callers that previously used this function are unaffected.
+    *camera_settings_dir* (keyword-only, required) is the resolved
+    ``spatial_set_camera`` folder, forwarded to metrics and visualization.
 
     Returns the list of spike_counts.csv paths produced by the extraction step.
     """
@@ -776,6 +779,7 @@ def run_cluster_rf_mapping(
         clustering_profiles=clustering_profiles,
         projection_method=projection_method,
         force=force,
+        camera_settings_dir=camera_settings_dir,
     )
     run_cluster_rf_visualization(
         output_dir=output_dir,
@@ -786,5 +790,6 @@ def run_cluster_rf_mapping(
         projection_method=projection_method,
         disjoint_mask_distance_mm=disjoint_mask_distance_mm,
         force=force,
+        camera_settings_dir=camera_settings_dir,
     )
     return result

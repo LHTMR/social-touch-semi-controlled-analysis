@@ -89,7 +89,7 @@ def run_population_response_field_extraction(
     For each session it produces one PNG per gesture subset (all, stroke, tap,
     stroke_proximal, stroke_distal) plus two composite PNGs (scatter and
     interpolated) under
-    ``4_analysed/spatial_extract_boundaries/iff_<metric>/<session_id>/<method>/``.
+    ``4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/``.
     ``stroke`` is a virtual subset combining stroke_proximal + stroke_distal.
 
     Composites use a global colour scale and UV axis range across all sessions
@@ -110,7 +110,7 @@ def run_population_response_field_extraction(
         ``run_single_touch_rf_mapping``.
     output_dir:
         Root output directory for this task
-        (e.g. ``database_path / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES / iff_<metric>``).
+        (e.g. ``analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES) / iff_<metric>``).
     boundary_method:
         Registry name of the single method to run (``registry.get_method`` resolves
         it, fail-fast on an unknown name).
