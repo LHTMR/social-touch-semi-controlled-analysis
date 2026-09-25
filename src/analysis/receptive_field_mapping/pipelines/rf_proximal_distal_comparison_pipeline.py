@@ -42,6 +42,44 @@ _REQUIRED_GTYPES = ('stroke', 'stroke_proximal', 'stroke_distal')
 _HOTSPOT_GTYPES = ('stroke', 'stroke_proximal', 'stroke_distal')
 
 
+def _load_gesture_hotspots(
+    npz,
+    gtypes: tuple[str, ...],
+    *,
+    log_prefix: str,
+    session_id: str,
+    method_name: str,
+) -> dict[str, np.ndarray]:
+    """Per-gesture hotspot (peak) UV, NaN for a gesture that has no boundary.
+
+    The boundary contract makes ``peak_uv`` a mandatory field of every contour, so
+    the view exposes ``boundary_peak_uv_<g>`` iff gesture ``<g>`` has a boundary.
+    An absent gesture is a legitimate state: only its own hotspot is NaN (and any
+    quantity derived from it), the other gestures keep their values. A boundary
+    present without its hotspot key (or vice versa) is corrupt input → raise.
+    """
+    hotspots: dict[str, np.ndarray] = {}
+    for g in gtypes:
+        has_contour = f'boundary_contour_uv_{g}' in npz
+        has_peak = f'boundary_peak_uv_{g}' in npz
+        if has_contour != has_peak:
+            raise KeyError(
+                f"{log_prefix} {session_id} [{method_name}]: gesture '{g}' has "
+                f"boundary_contour_uv={has_contour} but boundary_peak_uv={has_peak} "
+                f"— inconsistent boundary data."
+            )
+        if has_peak:
+            hotspots[g] = npz[f'boundary_peak_uv_{g}'].astype(np.float64)
+        else:
+            logger.warning(
+                "%s %s [%s]: no '%s' boundary — '%s' hotspot and dependent hotspot "
+                "metrics will be NaN; other gestures' hotspots are kept.",
+                log_prefix, session_id, method_name, g, g,
+            )
+            hotspots[g] = np.full(2, np.nan, dtype=np.float64)
+    return hotspots
+
+
 def run_proximal_distal_comparison(
     session_configs: list[tuple[Path, Path]],
     output_dir: Path,
@@ -177,35 +215,22 @@ def _run_for_method(
         offset_distal = (centroid_distal - centroid_stroke) * uv_to_mm
         dist_mm = float(np.linalg.norm(centroid_proximal - centroid_distal)) * uv_to_mm
 
-        # Task 4.1 — attempt hotspot loading; degrade gracefully if keys missing
-        hotspot_available = True
-        missing_hotspot = [g for g in _HOTSPOT_GTYPES if f'boundary_peak_uv_{g}' not in npz]
-        if missing_hotspot:
-            for mg in missing_hotspot:
-                logger.warning(
-                    "[RF Proximal-Distal Comparison] %s: missing hotspot key 'boundary_peak_uv_%s' — "
-                    "hotspot data unavailable for this session.",
-                    session_id, mg,
-                )
-            hotspot_available = False
+        # Hotspots are loaded per gesture: an absent gesture only NaNs its own
+        # hotspot columns (and derived distances/offsets), not the whole session.
+        _hotspots = _load_gesture_hotspots(
+            npz, _HOTSPOT_GTYPES, log_prefix="[RF Proximal-Distal Comparison]",
+            session_id=session_id, method_name=method_name,
+        )
+        # All three hotspots present → session eligible for the hotspot aggregate plot.
+        hotspot_available = all(f'boundary_peak_uv_{g}' in npz for g in _HOTSPOT_GTYPES)
+        hotspot_stroke = _hotspots['stroke']
+        hotspot_proximal = _hotspots['stroke_proximal']
+        hotspot_distal = _hotspots['stroke_distal']
 
-        if hotspot_available:
-            hotspot_stroke = npz['boundary_peak_uv_stroke'].astype(np.float64)
-            hotspot_proximal = npz['boundary_peak_uv_stroke_proximal'].astype(np.float64)
-            hotspot_distal = npz['boundary_peak_uv_stroke_distal'].astype(np.float64)
-
-            hotspot_offset_proximal = (hotspot_proximal - hotspot_stroke) * uv_to_mm
-            hotspot_offset_distal = (hotspot_distal - hotspot_stroke) * uv_to_mm
-            hotspot_dist_mm = float(np.linalg.norm(hotspot_proximal - hotspot_distal)) * uv_to_mm
-            centroid_hotspot_distance_mm_stroke = float(np.linalg.norm(centroid_stroke - hotspot_stroke)) * uv_to_mm
-        else:
-            hotspot_stroke = None
-            hotspot_proximal = None
-            hotspot_distal = None
-            hotspot_offset_proximal = None
-            hotspot_offset_distal = None
-            hotspot_dist_mm = None
-            centroid_hotspot_distance_mm_stroke = None
+        hotspot_offset_proximal = (hotspot_proximal - hotspot_stroke) * uv_to_mm
+        hotspot_offset_distal = (hotspot_distal - hotspot_stroke) * uv_to_mm
+        hotspot_dist_mm = float(np.linalg.norm(hotspot_proximal - hotspot_distal)) * uv_to_mm
+        centroid_hotspot_distance_mm_stroke = float(np.linalg.norm(centroid_stroke - hotspot_stroke)) * uv_to_mm
 
         # Task 1.2–1.6 — extract boundary scalar metrics for both directions
         _dir_metrics: dict[str, dict] = {}
@@ -432,13 +457,9 @@ def _run_for_method(
             _cc_shift_across_arm_mm = nan
 
         # Peak (hotspot) shift decomposition (proximal − distal in UV → mm)
-        if hotspot_available:
-            _peak_shift_uv = hotspot_proximal - hotspot_distal
-            _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
-            _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
-        else:
-            _peak_shift_along_arm_mm = nan
-            _peak_shift_across_arm_mm = nan
+        _peak_shift_uv = hotspot_proximal - hotspot_distal
+        _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
+        _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
 
         # Contour-center for 'all' gesture type (reference for aggregate scatter)
         _cc_all = None
@@ -554,18 +575,18 @@ def _run_for_method(
             'offset_u_distal_mm': float(offset_distal[0]),
             'offset_v_distal_mm': float(offset_distal[1]),
             'proximal_distal_distance_mm': dist_mm,
-            'hotspot_u_stroke': float(hotspot_stroke[0]) if hotspot_available else nan,
-            'hotspot_v_stroke': float(hotspot_stroke[1]) if hotspot_available else nan,
-            'hotspot_u_proximal': float(hotspot_proximal[0]) if hotspot_available else nan,
-            'hotspot_v_proximal': float(hotspot_proximal[1]) if hotspot_available else nan,
-            'hotspot_u_distal': float(hotspot_distal[0]) if hotspot_available else nan,
-            'hotspot_v_distal': float(hotspot_distal[1]) if hotspot_available else nan,
-            'hotspot_offset_u_proximal_mm': float(hotspot_offset_proximal[0]) if hotspot_available else nan,
-            'hotspot_offset_v_proximal_mm': float(hotspot_offset_proximal[1]) if hotspot_available else nan,
-            'hotspot_offset_u_distal_mm': float(hotspot_offset_distal[0]) if hotspot_available else nan,
-            'hotspot_offset_v_distal_mm': float(hotspot_offset_distal[1]) if hotspot_available else nan,
-            'hotspot_proximal_distal_distance_mm': hotspot_dist_mm if hotspot_available else nan,
-            'centroid_hotspot_distance_mm_stroke': centroid_hotspot_distance_mm_stroke if hotspot_available else nan,
+            'hotspot_u_stroke': float(hotspot_stroke[0]),
+            'hotspot_v_stroke': float(hotspot_stroke[1]),
+            'hotspot_u_proximal': float(hotspot_proximal[0]),
+            'hotspot_v_proximal': float(hotspot_proximal[1]),
+            'hotspot_u_distal': float(hotspot_distal[0]),
+            'hotspot_v_distal': float(hotspot_distal[1]),
+            'hotspot_offset_u_proximal_mm': float(hotspot_offset_proximal[0]),
+            'hotspot_offset_v_proximal_mm': float(hotspot_offset_proximal[1]),
+            'hotspot_offset_u_distal_mm': float(hotspot_offset_distal[0]),
+            'hotspot_offset_v_distal_mm': float(hotspot_offset_distal[1]),
+            'hotspot_proximal_distal_distance_mm': hotspot_dist_mm,
+            'centroid_hotspot_distance_mm_stroke': centroid_hotspot_distance_mm_stroke,
             # Phase 1 — per-direction boundary scalar metrics
             'area_mm2_proximal': _pm['area_mm2'],
             'area_mm2_distal': _dm['area_mm2'],

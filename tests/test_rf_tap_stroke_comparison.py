@@ -597,6 +597,82 @@ class TestEdgeCases:
             with pytest.raises(KeyError, match="inconsistent boundary data"):
                 _run_pipeline([(csv_path, db_path)], tmp_path / "output")
 
+    def test_absent_stroke_keeps_tap_and_all_hotspots(
+        self, tmp_path: Path, caplog,
+    ) -> None:
+        """An absent stroke boundary NaNs only the stroke hotspot columns (and the
+        tap-stroke hotspot distance); tap and all hotspots keep their values."""
+        csv_path, db_path, _ = _make_session_config(
+            tmp_path, session_id="ST14-01", exclude_contour_gtype="stroke",
+            tap_center=(0.4, 0.5), all_center=(0.5, 0.5),
+        )
+        output_dir = tmp_path / "output"
+        with caplog.at_level(logging.WARNING):
+            _run_pipeline([(csv_path, db_path)], output_dir)
+
+        row = pd.read_csv(
+            _method_out(output_dir) / 'rf_tap_stroke_comparison_summary.csv'
+        ).iloc[0]
+        assert row['hotspot_u_tap'] == pytest.approx(0.4)
+        assert row['hotspot_v_tap'] == pytest.approx(0.5)
+        assert row['hotspot_u_all'] == pytest.approx(0.5)
+        assert row['hotspot_v_all'] == pytest.approx(0.5)
+        # tap - all offset: (0.4 - 0.5) UV -> negative along-arm mm, zero across
+        assert row['hotspot_offset_u_tap_mm'] < 0.0
+        assert row['hotspot_offset_v_tap_mm'] == pytest.approx(0.0)
+        assert math.isfinite(row['centroid_hotspot_distance_mm_all'])
+        for col in ('hotspot_u_stroke', 'hotspot_v_stroke',
+                    'hotspot_offset_u_stroke_mm', 'hotspot_offset_v_stroke_mm',
+                    'hotspot_tap_stroke_distance_mm',
+                    'peak_shift_along_arm_mm', 'peak_shift_across_arm_mm'):
+            assert pd.isna(row[col]), col
+        assert any("ST14-01 [radial]" in r.getMessage()
+                   and "'stroke' hotspot" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_absent_all_keeps_tap_and_stroke_hotspots(self, tmp_path: Path) -> None:
+        """An absent 'all' boundary NaNs only the 'all'-referenced hotspot columns;
+        the tap/stroke hotspots and their mutual distance survive."""
+        csv_path, db_path, _ = _make_session_config(
+            tmp_path, session_id="ST14-01", exclude_contour_gtype="all",
+            tap_center=(0.4, 0.5), stroke_center=(0.6, 0.5),
+        )
+        output_dir = tmp_path / "output"
+        _run_pipeline([(csv_path, db_path)], output_dir)
+
+        row = pd.read_csv(
+            _method_out(output_dir) / 'rf_tap_stroke_comparison_summary.csv'
+        ).iloc[0]
+        assert row['hotspot_u_tap'] == pytest.approx(0.4)
+        assert row['hotspot_u_stroke'] == pytest.approx(0.6)
+        assert row['hotspot_tap_stroke_distance_mm'] == pytest.approx(
+            0.2 * row['uv_to_mm_scale'])
+        assert row['peak_shift_along_arm_mm'] == pytest.approx(
+            -0.2 * row['uv_to_mm_scale'])
+        for col in ('hotspot_u_all', 'hotspot_v_all',
+                    'hotspot_offset_u_tap_mm', 'hotspot_offset_u_stroke_mm',
+                    'centroid_hotspot_distance_mm_all'):
+            assert pd.isna(row[col]), col
+
+    def test_boundary_without_hotspot_raises(self, tmp_path: Path) -> None:
+        """The contract makes peak_uv mandatory for every boundary, so a gesture
+        whose contour is present but whose hotspot key is missing is corrupt
+        input and must raise (not silently NaN the hotspot)."""
+        from analysis.receptive_field_mapping.data import rf_boundary_io
+
+        csv_path, db_path, _ = _make_session_config(tmp_path, session_id="ST14-01")
+        real_view = rf_boundary_io.load_boundary_npz_view
+
+        def _view_without_tap_peak(*args, **kwargs):
+            view = real_view(*args, **kwargs)
+            del view._bkeys['boundary_peak_uv_tap']
+            return view
+
+        with patch(f"{_PIPELINE_MOD}.load_boundary_npz_view",
+                   side_effect=_view_without_tap_peak):
+            with pytest.raises(KeyError, match="boundary_peak_uv=False"):
+                _run_pipeline([(csv_path, db_path)], tmp_path / "output")
+
     def test_empty_session_configs_raises(self, tmp_path: Path) -> None:
         """Passing empty session_configs should raise ValueError."""
         from analysis.receptive_field_mapping.pipelines.rf_tap_stroke_comparison_pipeline import (

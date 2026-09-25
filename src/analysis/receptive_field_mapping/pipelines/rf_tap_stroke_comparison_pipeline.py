@@ -16,6 +16,7 @@ from analysis.receptive_field_mapping.data.rf_boundary_io import (
 from analysis.receptive_field_mapping.pipelines.rf_proximal_distal_comparison_pipeline import (
     _compute_contour_overlap,
     _compute_heatmap_similarity,
+    _load_gesture_hotspots,
 )
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     SessionColorScheme,
@@ -204,35 +205,22 @@ def _run_for_method(
         offset_stroke = (centroid_stroke - centroid_all) * uv_to_mm
         dist_mm = float(np.linalg.norm(centroid_tap - centroid_stroke)) * uv_to_mm
 
-        # Hotspot loading — all hotspot gtypes must be present
-        hotspot_available = True
-        missing_hotspot = [g for g in _HOTSPOT_GTYPES if f'boundary_peak_uv_{g}' not in npz]
-        if missing_hotspot:
-            for mg in missing_hotspot:
-                logger.warning(
-                    "[RF Tap-Stroke Comparison] %s: missing hotspot key 'boundary_peak_uv_%s' — "
-                    "hotspot data unavailable for this session.",
-                    session_id, mg,
-                )
-            hotspot_available = False
+        # Hotspots are loaded per gesture: an absent gesture only NaNs its own
+        # hotspot columns (and derived distances/offsets), not the whole session.
+        _hotspots = _load_gesture_hotspots(
+            npz, _HOTSPOT_GTYPES, log_prefix="[RF Tap-Stroke Comparison]",
+            session_id=session_id, method_name=method_name,
+        )
+        # All three hotspots present → session eligible for the hotspot aggregate plot.
+        hotspot_available = all(f'boundary_peak_uv_{g}' in npz for g in _HOTSPOT_GTYPES)
+        hotspot_all = _hotspots['all']
+        hotspot_tap = _hotspots['tap']
+        hotspot_stroke = _hotspots['stroke']
 
-        if hotspot_available:
-            hotspot_all = npz['boundary_peak_uv_all'].astype(np.float64)
-            hotspot_tap = npz['boundary_peak_uv_tap'].astype(np.float64)
-            hotspot_stroke = npz['boundary_peak_uv_stroke'].astype(np.float64)
-
-            hotspot_offset_tap = (hotspot_tap - hotspot_all) * uv_to_mm
-            hotspot_offset_stroke = (hotspot_stroke - hotspot_all) * uv_to_mm
-            hotspot_dist_mm = float(np.linalg.norm(hotspot_tap - hotspot_stroke)) * uv_to_mm
-            centroid_hotspot_distance_mm_all = float(np.linalg.norm(centroid_all - hotspot_all)) * uv_to_mm
-        else:
-            hotspot_all = None
-            hotspot_tap = None
-            hotspot_stroke = None
-            hotspot_offset_tap = None
-            hotspot_offset_stroke = None
-            hotspot_dist_mm = None
-            centroid_hotspot_distance_mm_all = None
+        hotspot_offset_tap = (hotspot_tap - hotspot_all) * uv_to_mm
+        hotspot_offset_stroke = (hotspot_stroke - hotspot_all) * uv_to_mm
+        hotspot_dist_mm = float(np.linalg.norm(hotspot_tap - hotspot_stroke)) * uv_to_mm
+        centroid_hotspot_distance_mm_all = float(np.linalg.norm(centroid_all - hotspot_all)) * uv_to_mm
 
         # Extract boundary scalar metrics for both tap and stroke
         _dir_metrics: dict[str, dict] = {}
@@ -454,13 +442,9 @@ def _run_for_method(
             _cc_shift_across_arm_mm = nan
 
         # Peak (hotspot) shift decomposition (tap − stroke in UV → mm)
-        if hotspot_available:
-            _peak_shift_uv = hotspot_tap - hotspot_stroke
-            _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
-            _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
-        else:
-            _peak_shift_along_arm_mm = nan
-            _peak_shift_across_arm_mm = nan
+        _peak_shift_uv = hotspot_tap - hotspot_stroke
+        _peak_shift_along_arm_mm = float(_peak_shift_uv[0]) * uv_to_mm
+        _peak_shift_across_arm_mm = float(_peak_shift_uv[1]) * uv_to_mm
 
         # Contour-center for 'all' gesture type (reference for aggregate scatter)
         _cc_all = None
@@ -576,18 +560,18 @@ def _run_for_method(
             'offset_u_stroke_mm': float(offset_stroke[0]),
             'offset_v_stroke_mm': float(offset_stroke[1]),
             'tap_stroke_distance_mm': dist_mm,
-            'hotspot_u_all': float(hotspot_all[0]) if hotspot_available else nan,
-            'hotspot_v_all': float(hotspot_all[1]) if hotspot_available else nan,
-            'hotspot_u_tap': float(hotspot_tap[0]) if hotspot_available else nan,
-            'hotspot_v_tap': float(hotspot_tap[1]) if hotspot_available else nan,
-            'hotspot_u_stroke': float(hotspot_stroke[0]) if hotspot_available else nan,
-            'hotspot_v_stroke': float(hotspot_stroke[1]) if hotspot_available else nan,
-            'hotspot_offset_u_tap_mm': float(hotspot_offset_tap[0]) if hotspot_available else nan,
-            'hotspot_offset_v_tap_mm': float(hotspot_offset_tap[1]) if hotspot_available else nan,
-            'hotspot_offset_u_stroke_mm': float(hotspot_offset_stroke[0]) if hotspot_available else nan,
-            'hotspot_offset_v_stroke_mm': float(hotspot_offset_stroke[1]) if hotspot_available else nan,
-            'hotspot_tap_stroke_distance_mm': hotspot_dist_mm if hotspot_available else nan,
-            'centroid_hotspot_distance_mm_all': centroid_hotspot_distance_mm_all if hotspot_available else nan,
+            'hotspot_u_all': float(hotspot_all[0]),
+            'hotspot_v_all': float(hotspot_all[1]),
+            'hotspot_u_tap': float(hotspot_tap[0]),
+            'hotspot_v_tap': float(hotspot_tap[1]),
+            'hotspot_u_stroke': float(hotspot_stroke[0]),
+            'hotspot_v_stroke': float(hotspot_stroke[1]),
+            'hotspot_offset_u_tap_mm': float(hotspot_offset_tap[0]),
+            'hotspot_offset_v_tap_mm': float(hotspot_offset_tap[1]),
+            'hotspot_offset_u_stroke_mm': float(hotspot_offset_stroke[0]),
+            'hotspot_offset_v_stroke_mm': float(hotspot_offset_stroke[1]),
+            'hotspot_tap_stroke_distance_mm': hotspot_dist_mm,
+            'centroid_hotspot_distance_mm_all': centroid_hotspot_distance_mm_all,
             # Per-gtype boundary scalar metrics
             'area_mm2_tap': _tm['area_mm2'],
             'area_mm2_stroke': _sm['area_mm2'],
