@@ -490,15 +490,16 @@ class TestSerialization:
 
 
 class TestCleanHeatmapIslands:
-    """clean_heatmap_islands keeps only the peak's connected component."""
+    """clean_heatmap_islands keeps only the largest connected component."""
 
     @staticmethod
     def _make_two_blob_grid() -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
         """Return (grid_z, peak_rc, secondary_mask).
 
-        Main blob (the higher peak) on the left half, a separate secondary blob
-        on the right half, separated by a NaN wall column so the two are not
-        4-connected. ``secondary_mask`` marks the secondary blob's valid cells.
+        Main blob (larger, and also the higher peak) on the left half, a
+        separate smaller secondary blob on the right half, separated by a NaN
+        wall column so the two are not 4-connected. ``secondary_mask`` marks
+        the secondary blob's valid cells.
         """
         size = 60
         grid_z = np.full((size, size), np.nan)
@@ -531,11 +532,11 @@ class TestCleanHeatmapIslands:
             "secondary blob cells should be NaN after island cleaning"
         )
 
-    def test_peak_component_preserved(self) -> None:
+    def test_largest_component_preserved(self) -> None:
         grid_z, peak_rc, _sec_mask = self._make_two_blob_grid()
         cleaned = clean_heatmap_islands(grid_z)
-        # The peak's component must retain valid (non-NaN) cells.
-        assert not np.isnan(cleaned[peak_rc]), "peak cell should remain valid"
+        # The main blob is the largest component; it must retain its cells.
+        assert not np.isnan(cleaned[peak_rc]), "main-blob peak cell should remain valid"
         # The main blob should retain more than just one cell.
         assert np.count_nonzero(~np.isnan(cleaned)) > 1
 
@@ -557,7 +558,40 @@ class TestCleanHeatmapIslands:
 
     def test_all_nan_raises_value_error(self) -> None:
         grid_z = np.full((40, 40), np.nan)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="all-NaN"):
+            clean_heatmap_islands(grid_z)
+
+    def test_large_island_kept_over_small_higher_peak_island(self) -> None:
+        """ST18-01-shaped case: a big field with max 17.74 and a tiny edge
+        patch with max 17.90. The big field is kept, the patch is blanked."""
+        grid_z = np.full((50, 50), np.nan)
+        # Big island: 30x30 = 900 cells, max 17.74.
+        grid_z[5:35, 5:35] = 10.0
+        grid_z[20, 20] = 17.74
+        # Tiny island at the grid edge: 11 cells, max 17.90, separated by NaN.
+        grid_z[49, 39:50] = 17.0
+        grid_z[49, 45] = 17.90
+        big_mask = np.zeros_like(grid_z, dtype=bool)
+        big_mask[5:35, 5:35] = True
+
+        cleaned = clean_heatmap_islands(grid_z)
+
+        assert np.array_equal(cleaned[big_mask], grid_z[big_mask])
+        assert np.all(np.isnan(cleaned[~big_mask]))
+        assert np.nanmax(cleaned) == 17.74
+
+    def test_single_island_unchanged(self) -> None:
+        grid_z = np.full((30, 30), np.nan)
+        grid_z[10:20, 5:25] = np.linspace(0.0, 5.0, 200).reshape(10, 20)
+        cleaned = clean_heatmap_islands(grid_z)
+        assert np.array_equal(cleaned, grid_z, equal_nan=True)
+
+    def test_tie_for_largest_island_raises_value_error(self) -> None:
+        grid_z = np.full((20, 20), np.nan)
+        grid_z[2:5, 2:5] = 1.0  # 9 cells
+        grid_z[10:13, 10:13] = 2.0  # 9 cells, disjoint
+        grid_z[17, 17] = 3.0  # 1 cell
+        with pytest.raises(ValueError, match="tie for the largest size"):
             clean_heatmap_islands(grid_z)
 
 

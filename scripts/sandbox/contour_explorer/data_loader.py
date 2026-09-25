@@ -54,7 +54,7 @@ def build_session_grid(arrays, min_overlap_pct, median_filter_size, clean_island
 
     Mirrors the ``spatial_extract_boundaries`` pipeline: vertex threshold from
     ``min_overlap_pct`` → interpolation → optional island cleaning (keep only the
-    peak's connected component). Returns (grid_u, grid_v, grid_z, title, n_touches).
+    largest connected component). Returns (grid_u, grid_v, grid_z, title, n_touches).
     """
     n_touches = arrays["n_touches"]
     threshold = compute_threshold_from_ratio(min_overlap_pct, n_touches)

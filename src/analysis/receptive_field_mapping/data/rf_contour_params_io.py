@@ -447,7 +447,7 @@ def build_session_grid(
 
     Mirrors the ``spatial_extract_boundaries`` pipeline: vertex threshold from
     ``min_overlap_pct`` -> interpolation -> optional island cleaning (keep only
-    the peak's connected component). Composes only production functions so the
+    the largest connected component). Composes only production functions so the
     GUI preview and the pipeline produce identical grids. Returns
     ``(grid_u, grid_v, grid_z, title, n_touches)``.
     """
