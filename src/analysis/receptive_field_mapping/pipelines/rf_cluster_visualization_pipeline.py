@@ -32,6 +32,40 @@ from .rf_cluster_pipeline import _build_pairs
 logger = logging.getLogger(__name__)
 
 
+def _load_cluster_description(cluster_desc_json: Path) -> dict:
+    """Load a cluster_description.json strictly.
+
+    The file is required: ``rf_cluster_pipeline`` writes it unconditionally
+    for every cluster folder it creates, and the gallery loader also requires
+    it. A missing file, malformed JSON, a non-dict payload, or a missing
+    ``cluster_label`` key all raise with the offending path in the message.
+    """
+    if not cluster_desc_json.exists():
+        raise FileNotFoundError(
+            f"run_cluster_rf_visualization: required cluster description missing: "
+            f"{cluster_desc_json} — re-run RF cluster extraction."
+        )
+    with open(cluster_desc_json) as _f:
+        try:
+            data = json.load(_f)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"run_cluster_rf_visualization: malformed JSON in cluster description "
+                f"{cluster_desc_json}: {exc}"
+            ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"run_cluster_rf_visualization: cluster description {cluster_desc_json} "
+            f"must be a JSON object, got {type(data).__name__}."
+        )
+    if 'cluster_label' not in data:
+        raise ValueError(
+            f"run_cluster_rf_visualization: cluster description {cluster_desc_json} "
+            f"has no 'cluster_label' key."
+        )
+    return data
+
+
 def run_cluster_rf_visualization(
     output_dir: Path,
     cluster_groups: list = None,
@@ -182,15 +216,8 @@ def run_cluster_rf_visualization(
                     logger.exception("Failed to read spike_counts.csv: %s", spike_counts_csv)
                     continue
 
-                cluster_description_data: dict = {}
-                if cluster_desc_json.exists():
-                    try:
-                        with open(cluster_desc_json) as _f:
-                            cluster_description_data = json.load(_f)
-                    except Exception:
-                        pass
-
-                cluster_label = cluster_description_data.get('cluster_label', cluster_label_folder)
+                cluster_description_data = _load_cluster_description(cluster_desc_json)
+                cluster_label = cluster_description_data['cluster_label']
                 description_line = description_summary_line(cluster_description_data)
 
                 try:
