@@ -89,25 +89,32 @@ def build_gesture_touch_indices(gesture_types: np.ndarray, gtype: str) -> np.nda
 
 
 def clean_heatmap_islands(grid_z: np.ndarray) -> np.ndarray:
-    """Keep only the connected component of ``grid_z`` containing the global peak.
+    """Keep only the largest connected component (island) of ``grid_z``.
 
     The interpolated heatmap is frequently not one unified blob: sparse
-    disconnected groups ("islands") surround the main peak and produce artifacts
-    in every downstream contour mechanism. This collapses the field to a single
-    unified region by NaN-filling every component that does not contain the
-    global maximum.
+    disconnected groups ("islands") surround the main field and produce
+    artifacts in every downstream contour mechanism. This collapses the field
+    to a single unified region by NaN-filling every component except the one
+    with the most non-NaN cells.
+
+    Size, not peak value, selects the island: a tiny patch at the mesh edge can
+    carry a marginally higher value than the real receptive field (e.g. an
+    11-cell patch with max 17.90 vs an 11,772-cell field with max 17.74), and
+    keeping the peak's island would discard the real field.
 
     Algorithm:
       1. ``valid = ~np.isnan(grid_z)``.
       2. Label connected components of ``valid`` with ``scipy.ndimage.label``
          using the default 4-connectivity structure (matching
          ``_select_peak_basin_contour``'s convention in rf_inflection_boundary).
-      3. Locate the peak cell via ``np.nanargmax``.
-      4. On a copy, set every cell outside the peak's component to NaN; return
-         the copy.
+      3. Count the cells of each component and select the one with the largest
+         count.
+      4. On a copy, set every cell outside that component to NaN; return the
+         copy.
 
-    Fail-fast contract: raises ``ValueError`` if ``grid_z`` is all-NaN, since
-    there is then no valid component (and no peak) to retain.
+    Fail-fast contract: raises ``ValueError`` if ``grid_z`` is all-NaN (no
+    valid component to retain), or if two or more components tie for the
+    largest cell count (no unique island to retain).
     """
     if np.all(np.isnan(grid_z)):
         raise ValueError(
@@ -115,10 +122,19 @@ def clean_heatmap_islands(grid_z: np.ndarray) -> np.ndarray:
         )
 
     valid = ~np.isnan(grid_z)
-    labeled, _ = label(valid)
-    peak_rc = np.unravel_index(np.nanargmax(grid_z), grid_z.shape)
-    peak_label = labeled[peak_rc]
+    labeled, n_components = label(valid)
+    # Component labels run 1..n_components; label 0 is the NaN background.
+    component_sizes = np.bincount(labeled[valid], minlength=n_components + 1)[1:]
+    largest_size = int(component_sizes.max())
+    largest_labels = np.flatnonzero(component_sizes == largest_size) + 1
+    if len(largest_labels) > 1:
+        raise ValueError(
+            "clean_heatmap_islands: components "
+            f"{largest_labels.tolist()} tie for the largest size "
+            f"({largest_size} cells); no unique island to retain."
+        )
+    keep_label = int(largest_labels[0])
 
     cleaned = grid_z.copy()
-    cleaned[labeled != peak_label] = np.nan
+    cleaned[labeled != keep_label] = np.nan
     return cleaned
