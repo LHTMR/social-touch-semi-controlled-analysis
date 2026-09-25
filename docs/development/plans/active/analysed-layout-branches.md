@@ -711,10 +711,10 @@ synthetic tree, plus the exact command handed to the user.
       the `database_path` the pipeline resolves on this host:
       ```
       # 1. dry run: prints every step (root rename first), changes nothing
-      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled"
+      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<data root>"
       # 2. check the plan lists every current folder; snapshot 4_analysed or
       #    confirm OneDrive version history; pause OneDrive sync; then:
-      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled" --apply
+      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<data root>" --apply
       # 3. afterwards <DB_ROOT> holds 4_analysis/ (six groups + log), no 4_analysed/
       ```
       The dry run raises (and moves nothing) when both `4_analysed/` and
