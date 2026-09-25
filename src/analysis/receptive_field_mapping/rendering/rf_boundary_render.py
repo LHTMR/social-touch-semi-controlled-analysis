@@ -20,6 +20,7 @@ from typing import List, Tuple
 
 import numpy as np
 
+from analysis.receptive_field_mapping.boundary.contract import validate_contour
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryParams,
     BoundaryResults,
@@ -247,12 +248,33 @@ def _render_one_session_composites(
     produced.append(colorbar_local_path)
     print(f"[Population Response Fields] {session_id}: saved {colorbar_local_path.name}")
 
-    all_boundary = results.gesture_boundaries.get('all')
-    if all_boundary is None:
-        raise ValueError(
-            "render_population_rf_circular_crop requires a boundary for gesture 'all' "
-            "but none is available — ensure inflection_sigma is configured"
+    # Circular crops are centred on the 'all' boundary. Two states are distinct:
+    # * absent — the detector ran and legitimately found no boundary, recorded
+    #   as an explicit ``None`` value: skip ONLY the circular crops (warn);
+    # * corrupt — the 'all' key/grid is missing, or the record violates the
+    #   BoundaryContour contract: raise.
+    gesture_boundaries = results.gesture_boundaries
+    if 'all' not in gesture_boundaries:
+        raise KeyError(
+            f"{session_id}: boundary results for method {results.boundary_method!r} "
+            f"carry no 'all' entry (gestures: {sorted(gesture_boundaries)}); an "
+            "absent boundary must be recorded as an explicit None"
         )
+    if 'all' not in prepared.per_gesture_grids:
+        raise KeyError(
+            f"{session_id}: no interpolation grid for gesture 'all' "
+            f"(grids: {sorted(prepared.per_gesture_grids)})"
+        )
+    all_boundary = gesture_boundaries['all']
+    if all_boundary is None:
+        logger.warning(
+            "[Population Response Fields] %s: method %r found no boundary for "
+            "gesture 'all' — skipping the 'all' circular-crop composites; all "
+            "other figures were rendered.",
+            session_id, results.boundary_method,
+        )
+        return
+    validate_contour(all_boundary)
     all_grid_u, all_grid_v, all_grid_z = prepared.per_gesture_grids['all']
 
     centroid_uv = np.array(all_boundary.centroid_uv)
