@@ -142,7 +142,7 @@ timestamps.
       group/number prefix, its short name equals one of its node names with the
       domain prefix stripped (documented exceptions only), no node appears in
       two rows, and no constant value contains a full node name.
-- [ ] Migration tests on a synthetic tree pass: mtimes kept, a collision
+- [x] Migration tests on a synthetic tree pass: mtimes kept, a collision
       raises, a rerun changes nothing, slim_uv split, cross_render_sessions
       nested renames, 9_viewer moves, log written, dry run touches nothing.
 - [ ] The full test suite passes. Collection errors from the missing `data`
@@ -633,17 +633,20 @@ match the new layout, and dead config is gone.
 the explicit viewer args)
 
 ### Phase 3: Migration script
+**Started:** 2026-09-25
+**Completed:** 2026-09-25
+
 **Goal:** A safe, rerunnable one-shot move of the real data, validated on a
 synthetic tree, plus the exact command handed to the user.
 
-- [ ] 3.1 Rewrite `scripts/migrate_output_dirs.py`. The mapping from current
+- [x] 3.1 Rewrite `scripts/migrate_output_dirs.py`. The mapping from current
       flat names to nested paths lives only in this script, with nested values
       taken from `output_dirs` (for example `spatial_build_response_fields` →
       `2_spatial/40_build_response_fields`). Drop the legacy `RENAME_MAPPING`
       import. Fix the stale `code/scripts/...` docstring path.
-- [ ] 3.2 CLI: `--database-path` (required) and `--apply`. Without `--apply` it
+- [x] 3.2 CLI: `--database-path` (required) and `--apply`. Without `--apply` it
       only prints the plan (replaces `--dry-run`, `:93-104`).
-- [ ] 3.3 Per mapping:
+- [x] 3.3 Per mapping:
       - source present, target absent → `mkdir(parents=True)` on the target's
         parent, then `os.rename`;
       - both present → raise (as `:55-61`);
@@ -652,30 +655,30 @@ synthetic tree, plus the exact command handed to the user.
         `:63-66`).
       An `OSError` with `errno.EXDEV` (cross-device) raises. The script never
       falls back to `shutil.move`/copy.
-- [ ] 3.4 slim_uv split, per session: `spatial_slim_uv/<sid>/slim_uv_config.yaml`
+- [x] 3.4 slim_uv split, per session: `spatial_slim_uv/<sid>/slim_uv_config.yaml`
       → `1_manual_settings/20_configure_slim_uv/<sid>/`; every other file
       → `2_spatial/20_precompute_slim_uv/<sid>/`. When
       `spatial_slim_uv/` is empty afterwards, remove it; if anything is left,
       raise.
-- [ ] 3.5 `cross_render_sessions` nested folders: after the folder moves to
+- [x] 3.5 `cross_render_sessions` nested folders: after the folder moves to
       `4_cross/10_render_sessions/`, rename `cross_map_feature_grid/` → `grid/`
       and `cross_extract_grid_metrics/` → `grid_metrics/` inside it. Remove the
       in-folder `spatial_set_camera` link. If it is a real directory (the copy
       fallback), delete it only after every file in it is byte-identical to the
       canonical camera folder; otherwise raise. Log each removal.
-- [ ] 3.6 Viewer moves: every `touch_compute_series/**/*_explorer_cache.npz` →
+- [x] 3.6 Viewer moves: every `touch_compute_series/**/*_explorer_cache.npz` →
       `9_viewer/explore_precompute_caches/`. On a name collision, raise.
       `4_analysed/rf_explorer_settings.json` → `9_viewer/`.
-- [ ] 3.7 Sentinels: follow resolved decision 3 (keep by default; delete only
+- [x] 3.7 Sentinels: follow resolved decision 3 (keep by default; delete only
       if Phase 1 task 1.5 found stored absolute paths).
-- [ ] 3.8 Before any move, check that every folder directly under `4_analysed/`
+- [x] 3.8 Before any move, check that every folder directly under `4_analysed/`
       is either a known flat name or a group name. Anything unknown raises and
       stops the run, so a folder is never silently left behind.
-- [ ] 3.9 With `--apply`, write `4_analysed/_migration_log_<timestamp>.json`:
+- [x] 3.9 With `--apply`, write `4_analysed/_migration_log_<timestamp>.json`:
       one record `{src, dst, kind, mtime_before, mtime_after}` per move or
       removal, and every "already done" or "absent" mapping.
-- [ ] 3.10 Add `tests/test_migrate_output_dirs.py` (see Testing Plan).
-- [ ] 3.11 Hand-over command for the user. The implementer never runs it on the
+- [x] 3.10 Add `tests/test_migrate_output_dirs.py` (see Testing Plan).
+- [x] 3.11 Hand-over command for the user. The implementer never runs it on the
       database:
       ```
       conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path <DB_ROOT>
@@ -685,6 +688,65 @@ synthetic tree, plus the exact command handed to the user.
       `<DB_ROOT>` is the folder that contains `4_analysed/`. The printed plan
       shows old flat names on the left and short-name nested paths on the
       right, for example `spatial_set_camera → 1_manual_settings/10_set_camera`.
+
+      **Hand-over (host `<host>`, run from the repo root; the implementer did
+      not run these).** `<DB_ROOT>` is the `database_path` the pipeline
+      resolves on this host:
+      ```
+      # 1. dry run: prints every step, changes nothing
+      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled"
+      # 2. check the plan lists every current folder; snapshot 4_analysed or
+      #    confirm OneDrive version history; pause OneDrive sync; then:
+      conda run -n social-touch-analysis python scripts/migrate_output_dirs.py --database-path "<team folder>_data\semi-controlled" --apply
+      ```
+      The dry run raises (and moves nothing) on an unrecognised entry under
+      `4_analysed/`, a collision, a camera copy that differs from
+      `spatial_set_camera/`, or two explorer caches with the same name. A
+      raise during `--apply` leaves `_migration_log_<stamp>.json` with
+      `status: failed` and the moves done so far; fix the cause and rerun.
+
+**Implementation notes (Phase 3):**
+- The old flat names live only in `FLAT_TO_LAYOUT` (and the nested
+  `cross_render_sessions` names) in the script; every target is an
+  `output_dirs` constant resolved with `analysed_dir`. The sub-run targets
+  `grid`/`grid_metrics` are imported from `rf_session_comparison_renderer`
+  (`GRID_SUBDIR`, `GRID_METRICS_SUBDIR`) and the slim-UV yaml target from
+  `slim_uv_config_io.config_path_for_session`, their owners. An import-time
+  check raises if the mapping does not cover every `LAYOUT` path exactly once.
+- Plan first, then act: the full list of steps is built and checked before the
+  first rename, so every refusal (unknown top-level entry, collision, differing
+  camera copy, duplicate cache name, stray file directly in `spatial_slim_uv/`)
+  happens with nothing moved. Nested steps are checked against the folder's
+  current location (flat or already moved), which makes a resumed run work.
+- Beyond the plan: each rename's own `st_mtime_ns` is re-checked after the
+  rename (raises if changed), and the mtimes of the directories an entry is
+  moved out of or into (and of a folder whose child is removed) are restored.
+  Otherwise `touch_compute_series/` (caches moved out) and
+  `4_cross/10_render_sessions/` (sub-runs renamed) would look newer than
+  before.
+- Camera copy check: every file in the copy must exist in the canonical camera
+  folder and be byte-identical (`filecmp.cmp(shallow=False)`); an extra file
+  counts as different. A symlink is unlinked; a Windows junction raises.
+  Symlinks cannot be created on this host without privilege (WinError 1314),
+  so the old renderer most likely left a copy; the symlink test skips here.
+- Explorer caches: "already done" is reported per cache already in
+  `9_viewer/explore_precompute_caches/` with no source left.
+- Log: `_migration_log_<YYYYMMDDTHHMMSS_ffffff>Z.json` (microseconds, so two
+  runs in one second never collide), rewritten via tmp + `os.replace` after
+  every record; header `script`, `analysed_root`, `started_utc`, `status`
+  (`in_progress`/`completed`/`failed`), `error`; paths relative to
+  `analysed_root`. Removals (`remove_link`, `remove_copy_file`,
+  `remove_empty_dir`) are logged with `mtime_after: null`.
+- Sentinels: kept (decision 3); they move with their folders.
+- Test names differ slightly from the Testing Plan: the decision-3 test is
+  `test_sentinels_kept`; the differing-copy case is its own
+  `test_differing_camera_copy_raises` (plus `test_camera_copy_with_extra_file_raises`);
+  the locked-file / partly-filled edge cases are `test_interrupted_run_resumes`;
+  EXDEV is `test_cross_device_rename_raises`.
+- Tests: `tests/test_migrate_output_dirs.py`, 21 tests (20 pass, 1 skipped:
+  symlink creation not permitted on this host). Full suite 88 failed /
+  1057 passed / 3 skipped vs 88 / 1037 / 2 after Phase 2: the 88 are the
+  pre-existing failures; nothing imports the script.
 
 **Files Modified:**
 - `scripts/migrate_output_dirs.py` — rewritten
@@ -769,18 +831,18 @@ construction is left.
 All on a synthetic `tmp_path` tree built as in
 `tests/test_depth_weight_alpha_config.py:374-394`
 (`tmp_path/3_merged/<sid>` + `tmp_path/4_analysed/<flat dirs>`).
-- [ ] `tests/test_migrate_output_dirs.py::test_dry_run_changes_nothing`: the tree hash and all mtimes are identical before and after a run without `--apply`.
-- [ ] `test_apply_moves_to_groups`: afterwards `4_analysed` holds exactly the six groups + the log, and for example `spatial_build_response_fields/` is now `2_spatial/40_build_response_fields/`.
-- [ ] `test_mtime_preserved`: for each moved file, `st_mtime_ns` is unchanged. Example: a file set to `2026-01-01T00:00:00` with `os.utime` still has that mtime.
-- [ ] `test_collision_raises`: create both `spatial_set_camera/` and `1_manual_settings/10_set_camera/` → `RuntimeError`, and nothing is moved.
-- [ ] `test_rerun_idempotent`: a second `--apply` makes 0 moves and reports N "already done".
-- [ ] `test_slim_uv_split`: `spatial_slim_uv/S1/{slim_uv_config.yaml,S1_slim_uv.npz}` → yaml under `1_manual_settings/20_configure_slim_uv/S1/`, npz under `2_spatial/20_precompute_slim_uv/S1/`, and the old folder is gone.
-- [ ] `test_cross_render_sessions_nested`: under `4_cross/10_render_sessions/`, `grid/` and `grid_metrics/` exist, `session_comparison_heatmaps/` is untouched, and the camera symlink/copy is gone. A differing copy raises.
-- [ ] `test_viewer_moves`: `touch_compute_series/S1/S1_series_augmented_explorer_cache.npz` and `rf_explorer_settings.json` end up under `9_viewer/`.
-- [ ] `test_unknown_top_level_dir_raises`: `4_analysed/mystery/` → raises before any move.
-- [ ] `test_log_written`: the log JSON lists every move with `src`, `dst` and equal mtimes.
-- [ ] `test_sentinels_follow_decision3`: sentinels are kept (or deleted), as settled in Phase 1 task 1.5.
-- [ ] Existing node-name tests (`test_dag_plan.py`, `test_rf_boundary_dag_wiring.py`, `test_task_registry.py`) stay green (node names are unchanged).
+- [x] `tests/test_migrate_output_dirs.py::test_dry_run_changes_nothing`: the tree hash and all mtimes are identical before and after a run without `--apply`.
+- [x] `test_apply_moves_to_groups`: afterwards `4_analysed` holds exactly the six groups + the log, and for example `spatial_build_response_fields/` is now `2_spatial/40_build_response_fields/`.
+- [x] `test_mtime_preserved`: for each moved file, `st_mtime_ns` is unchanged. Example: a file set to `2026-01-01T00:00:00` with `os.utime` still has that mtime.
+- [x] `test_collision_raises`: create both `spatial_set_camera/` and `1_manual_settings/10_set_camera/` → `RuntimeError`, and nothing is moved.
+- [x] `test_rerun_idempotent`: a second `--apply` makes 0 moves and reports N "already done".
+- [x] `test_slim_uv_split`: `spatial_slim_uv/S1/{slim_uv_config.yaml,S1_slim_uv.npz}` → yaml under `1_manual_settings/20_configure_slim_uv/S1/`, npz under `2_spatial/20_precompute_slim_uv/S1/`, and the old folder is gone.
+- [x] `test_cross_render_sessions_nested`: under `4_cross/10_render_sessions/`, `grid/` and `grid_metrics/` exist, `session_comparison_heatmaps/` is untouched, and the camera symlink/copy is gone. A differing copy raises.
+- [x] `test_viewer_moves`: `touch_compute_series/S1/S1_series_augmented_explorer_cache.npz` and `rf_explorer_settings.json` end up under `9_viewer/`.
+- [x] `test_unknown_top_level_dir_raises`: `4_analysed/mystery/` → raises before any move.
+- [x] `test_log_written`: the log JSON lists every move with `src`, `dst` and equal mtimes.
+- [x] `test_sentinels_follow_decision3`: sentinels are kept (or deleted), as settled in Phase 1 task 1.5.
+- [x] Existing node-name tests (`test_dag_plan.py`, `test_rf_boundary_dag_wiring.py`, `test_task_registry.py`) stay green (node names are unchanged).
 
 ### Manual Verification
 - [ ] The user runs the dry-run command and checks that the printed plan lists every current folder.
@@ -790,12 +852,12 @@ All on a synthetic `tmp_path` tree built as in
 - [ ] The user opens the viewers: the RF feature-space explorer loads its cache from `9_viewer/` and the camera from `1_manual_settings/10_set_camera/`; the gallery and cluster GUI launch without errors.
 
 ### Edge Cases
-- [ ] A session has `slim_uv_config.yaml` but no npz (precompute never run) → only the yaml moves, and nothing raises.
-- [ ] A group folder already exists but is partly filled (an earlier run was interrupted) → remaining moves are done, and completed ones are reported as "already done".
-- [ ] A file is locked by OneDrive sync → `os.rename` raises `PermissionError`, the script stops, and the log for moves done so far is still written (write the log incrementally or in `finally`).
-- [ ] `4_analysed` sits on another volume than a temp dir → not relevant, because every rename stays inside `4_analysed`. A real cross-device error raises `EXDEV`.
-- [ ] Two sessions produce the same explorer cache filename → raises.
-- [ ] A disabled DAG node's folder is absent → reported as "absent", not an error.
+- [x] A session has `slim_uv_config.yaml` but no npz (precompute never run) → only the yaml moves, and nothing raises.
+- [x] A group folder already exists but is partly filled (an earlier run was interrupted) → remaining moves are done, and completed ones are reported as "already done".
+- [x] A file is locked by OneDrive sync → `os.rename` raises `PermissionError`, the script stops, and the log for moves done so far is still written (write the log incrementally or in `finally`).
+- [x] `4_analysed` sits on another volume than a temp dir → not relevant, because every rename stays inside `4_analysed`. A real cross-device error raises `EXDEV`.
+- [x] Two sessions produce the same explorer cache filename → raises.
+- [x] A disabled DAG node's folder is absent → reported as "absent", not an error.
 
 ---
 
@@ -807,7 +869,7 @@ All on a synthetic `tmp_path` tree built as in
 - [ ] `docs/development/plans/active/rf-boundary-plugin-architecture.md` — update folder references.
 - [ ] `configs/analysis_task_registry.yaml` descriptions and the DAG yaml `# Output:` comments (Phase 2).
 - [ ] Module docstring of `output_dirs.py` — explain the groups, numbering (gaps of 10, shared numbers for parallel steps), the short-name rule and its exceptions, and the manual/viewer split.
-- [ ] Docstring of `scripts/migrate_output_dirs.py` — hand-over commands and log format.
+- [x] Docstring of `scripts/migrate_output_dirs.py` — hand-over commands and log format.
 - [ ] No CLAUDE.md change beyond the `architecture.md` link target.
 
 ---
