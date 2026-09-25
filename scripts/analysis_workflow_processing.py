@@ -162,7 +162,7 @@ def touch_summarize_blocks_flow(
     """
     STEP 1: Session Block Summary.
     Reads all aggregated session CSVs and writes a single combined CSV
-    (``4_analysis/0_foundation/10_summarize_blocks/session_block_summary.csv``) with one row per block,
+    (``4_analysed/0_foundation/10_summarize_blocks/session_block_summary.csv``) with one row per block,
     describing block IDs, trial counts, and trial ID lists.
     """
     print(f"[Batch Analysis] Generating session block summary for {len(input_items)} item(s)...")
@@ -201,7 +201,7 @@ def spatial_map_baseline_flow(
     """
     Simple RF mapping: raw spike-position CSV + forearm heatmap per session.
     Runs before feature extraction — no dependency on clustering or extraction.
-    Output: ``4_analysis/2_spatial/30_map_baseline/<session_id>/``
+    Output: ``4_analysed/2_spatial/30_map_baseline/<session_id>/``
     """
     print(f"[Batch Analysis] Running simple RF mapping for {len(input_items)} item(s)...")
     if not input_items:
@@ -462,7 +462,7 @@ def spatial_map_single_touch_flow(
     Reads the prepared CSV produced by ``touch_prepare_sessions`` via
     ``load_playback_data()``, accumulates IFF or spike values per forearm vertex
     for each touch event, and saves results as a sparse ``.npz`` file.
-    Output: ``4_analysis/2_spatial/10_map_single_touch/<session_id>/``
+    Output: ``4_analysed/2_spatial/10_map_single_touch/<session_id>/``
 
     ``depth_weight_alpha`` is **keyword-only and required**: it is the exponent of
     the per-contact-point depth weighting and there is no default at any level of
@@ -566,7 +566,7 @@ def spatial_build_response_fields_flow(
     For each session, computes the parameter-independent raw heatmaps, unique
     touch counts, touch counts, and the raw SLIM mesh purely from the upstream
     single-touch RF NPZ + SLIM UV cache + merged CSV/PLY, and saves them to
-    ``4_analysis/2_spatial/40_build_response_fields/<session>/<session>_response_fields.npz``.
+    ``4_analysed/2_spatial/40_build_response_fields/<session>/<session>_response_fields.npz``.
     Idempotent via an mtime gate on the NPZ. Both ``spatial_tune_rf_contours``
     and ``spatial_extract_boundaries`` consume these shared fields.
 
@@ -623,7 +623,7 @@ def spatial_extract_boundary_flow(
     never branches on the method string.
 
     Each method writes/renders its own per-method folder
-    ``4_analysis/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/`` so
+    ``4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/`` so
     running several methods produces non-overlapping trees.
 
     When ``use_tuned_params`` is True, each session/gesture regenerates its contour
@@ -854,7 +854,7 @@ def spatial_compare_boundaries_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     builds a summary CSV, and renders UV contour overlays, per-gesture metric panels,
     and session-x-gesture heatmaps.
-    Output: 4_analysis/2_spatial/60_compare_boundaries/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_boundaries/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing session RF boundaries for {len(input_items)} item(s)...")
     if not input_items:
@@ -893,7 +893,7 @@ def spatial_compare_proximal_distal_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     renders per-session center-marked heatmap PNGs, and produces a cross-session
     aggregate scatter plot and summary CSV.
-    Output: 4_analysis/2_spatial/60_compare_proximal_distal/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_proximal_distal/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing proximal-distal RF properties for {len(input_items)} item(s)...")
     if not input_items:
@@ -932,7 +932,7 @@ def spatial_compare_tap_stroke_flow(
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     renders per-session center-marked heatmap PNGs, and produces cross-session
     aggregate figures and summary CSV.
-    Output: 4_analysis/2_spatial/60_compare_tap_stroke/iff_<iff_metric>/
+    Output: 4_analysed/2_spatial/60_compare_tap_stroke/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing tap-stroke RF properties for {len(input_items)} item(s)...")
     if not input_items:
@@ -994,8 +994,8 @@ def cross_map_feature_grid_flow(
     For each session, builds an N-dimensional grid over configured touch features,
     filters touches per cell, averages their single-touch RF maps, and saves
     one NPZ per cell grid (or per gesture type if configured).
-    Output: ``4_analysis/4_cross/10_map_feature_grid/<session_id>/`` (flat, backward compat)
-    or ``4_analysis/4_cross/10_map_feature_grid/<group_name>/<session_id>/`` (when grid_groups).
+    Output: ``4_analysed/4_cross/10_map_feature_grid/<session_id>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/10_map_feature_grid/<group_name>/<session_id>/`` (when grid_groups).
     """
     print(f"[Batch Analysis] Running population RF grid for {len(input_items)} item(s)...")
     if not input_items:
@@ -1102,8 +1102,8 @@ def cross_extract_grid_metrics_flow(
 
     Reads NPZ files produced by ``cross_map_feature_grid`` and computes per-cell
     scalar descriptors (IFF intensity, topographic, distributional, shape metrics).
-    Output: ``4_analysis/4_cross/20_extract_grid_metrics/<session_id>/`` (flat, backward compat)
-    or ``4_analysis/4_cross/20_extract_grid_metrics/<group_name>/<session_id>/`` (when grid_group_defs).
+    Output: ``4_analysed/4_cross/20_extract_grid_metrics/<session_id>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/20_extract_grid_metrics/<group_name>/<session_id>/`` (when grid_group_defs).
     """
     print(f"[Batch Analysis] Running population RF grid metrics for {len(input_items)} item(s)...")
     if not input_items:
@@ -1183,8 +1183,8 @@ def cross_render_grid_metrics_flow(
 
     Reads CSVs produced by ``cross_extract_grid_metrics`` and renders one PNG
     per IFF metric per session+gesture type into a metric-organized folder.
-    Output: ``4_analysis/4_cross/30_render_grid_metrics/<metric>/`` (flat, backward compat)
-    or ``4_analysis/4_cross/30_render_grid_metrics/<group_name>/<metric>/`` (when grid_group_defs).
+    Output: ``4_analysed/4_cross/30_render_grid_metrics/<metric>/`` (flat, backward compat)
+    or ``4_analysed/4_cross/30_render_grid_metrics/<group_name>/<metric>/`` (when grid_group_defs).
     """
     print(f"[Batch Analysis] Visualizing population RF grid metrics for {len(input_items)} item(s)...")
     if not input_items:
@@ -1315,7 +1315,7 @@ def touch_prepare_sessions_flow(
 ) -> List[Path]:
     """
     Stage 1: Per-session data preparation (block-ID synthesis + NaN-gap interpolation).
-    Writes ``4_analysis/0_foundation/10_prepare_sessions/<session_id>_prepared.csv``.
+    Writes ``4_analysed/0_foundation/10_prepare_sessions/<session_id>_prepared.csv``.
     """
     print(f"[Batch Analysis] Running touch preparation for {len(input_items)} item(s)...")
     if not input_items:
@@ -1338,7 +1338,7 @@ def touch_compute_series_flow(
 ) -> List[Path]:
     """
     Stage 2a: Per-session series-level transforms (kinematics, pressure, MoS).
-    Writes ``4_analysis/0_foundation/20_compute_series/<session>_series_augmented.csv``.
+    Writes ``4_analysed/0_foundation/20_compute_series/<session>_series_augmented.csv``.
     """
     print(f"[Batch Analysis] Running touch series transforms for {len(input_items)} item(s)...")
     if not input_items:
@@ -1364,7 +1364,7 @@ def stimulus_extract_features_flow(
     """
     Stage 2b: Per-session feature extraction.
     Writes one CSV per (session, feature) to
-    ``4_analysis/3_stimulus/10_extract_features/<feature>/<session>_touch_summary.csv``.
+    ``4_analysed/3_stimulus/10_extract_features/<feature>/<session>_touch_summary.csv``.
     """
     print(f"[Batch Analysis] Running touch feature extraction for {len(input_items)} item(s)...")
     if not input_items:
@@ -1391,7 +1391,7 @@ def stimulus_render_radar_flow(
     """
     Stage 2c: Per-session radar plots of touch feature distributions.
     Writes one PNG per gesture type + composite to
-    ``4_analysis/3_stimulus/20_render_radar/<group_name>/<session_id>/``.
+    ``4_analysed/3_stimulus/20_render_radar/<group_name>/<session_id>/``.
     """
     print(f"[Batch Analysis] Rendering touch feature radar plots for {len(input_items)} item(s)...")
     if not input_items:
@@ -1417,7 +1417,7 @@ def stimulus_compare_sessions_flow(
 
     Pools per-session feature CSVs and renders box/violin/bar plots with all
     sessions on one figure, one PNG per feature per gesture type.
-    Output: 4_analysis/3_stimulus/20_compare_sessions/{group_name}/
+    Output: 4_analysed/3_stimulus/20_compare_sessions/{group_name}/
     """
     print(f"[Batch Analysis] Running stimulus session comparison for {len(input_items)} item(s)...")
     if not input_items:
@@ -1458,7 +1458,7 @@ def stimulus_response_tuning_flow(
     Bins each selected touch feature into equal-width ranges, computes the
     requested response metric per bin, and renders dual Y-axis per-session PNGs
     plus cross-session overlay PNGs, faceted by gesture subset.
-    Output: 4_analysis/3_stimulus/20_response_tuning/<subdir>/
+    Output: 4_analysed/3_stimulus/20_response_tuning/<subdir>/
     """
     print(f"[Batch Analysis] Rendering response tuning curves for {len(input_items)} item(s)...")
     if not input_items:
@@ -1513,7 +1513,7 @@ def spatial_tuning_rf_metrics_flow(
     inflection boundary, and renders 4-subplot scatter + fit figures
     (area_mm2, circularity, pca_aspect_ratio, pca_orientation_deg).
     Also renders cross-session overlay figures coloured by neuron type.
-    Output: 4_analysis/4_cross/10_tuning_rf_metrics/{feature}/{gesture_subset}/
+    Output: 4_analysed/4_cross/10_tuning_rf_metrics/{feature}/{gesture_subset}/
     """
     print(f"[Batch Analysis] Rendering RF spatial tuning curves for {len(input_items)} item(s)...")
     if not input_items:
@@ -1555,7 +1555,7 @@ def stimulus_response_instruction_tuning_flow(
     Groups touches by designed metadata instruction levels, computes mean IFF
     per category, and renders per-session bar charts plus cross-session overlay
     dot-plots, faceted by gesture subset.
-    Output: 4_analysis/3_stimulus/20_response_instruction_tuning/iff_{metric}/
+    Output: 4_analysed/3_stimulus/20_response_instruction_tuning/iff_{metric}/
     """
     print(f"[Batch Analysis] Rendering response instruction tuning for {len(input_items)} item(s)...")
     if not input_items:
@@ -1590,7 +1590,7 @@ def stimulus_cluster_touches_flow(
     Stage 2: Global clustering on pooled feature CSVs.
     Discovers CSVs written by stimulus_extract_features, merges per group,
     and writes
-    ``4_analysis/3_stimulus/20_cluster_touches/<group>/<clusterer>/pooled_touch_summary_clustered.csv``.
+    ``4_analysed/3_stimulus/20_cluster_touches/<group>/<clusterer>/pooled_touch_summary_clustered.csv``.
     """
     print(f"[Batch Analysis] Running touch clustering for {len(input_items)} item(s)...")
     if not input_items:
@@ -1653,7 +1653,7 @@ def stimulus_analyse_efficacy_flow(
 ) -> List[Path]:
     """
     STEP 3: Matrix Generation (Efficacy).
-    Generates a matrix of AP efficacy into '4_analysis/3_stimulus/20_analyse_efficacy'.
+    Generates a matrix of AP efficacy into '4_analysed/3_stimulus/20_analyse_efficacy'.
     """
     print(f"[Batch Analysis - AP Efficacy] Generating Efficacy Matrix...")
 
@@ -1696,7 +1696,7 @@ def cross_extract_cluster_rf_flow(
     """
     Extraction-only step: load aggregated CSVs, count spikes per contact point,
     and write intermediate artifacts to disk.
-    Output: ``4_analysis/4_cross/10_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF extraction for {len(input_items)} item(s)...")
     if not input_items:
@@ -1733,7 +1733,7 @@ def cross_compute_cluster_metrics_flow(
     Metrics-only step: load extraction artifacts and compute RF metrics
     (centroid, hull area, Gaussian fit) per cluster, writing rf_metrics.json
     and rf_metrics_summary.csv.
-    Output: ``4_analysis/4_cross/10_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF metrics computation for {len(input_items)} item(s)...")
     if not input_items:
@@ -1774,7 +1774,7 @@ def cross_render_cluster_rf_flow(
     """
     Visualization-only step: load extraction artifacts, compute RF metrics,
     and render per-session heatmap PNGs.
-    Output: ``4_analysis/4_cross/10_cluster_rf/<group>/<clusterer>/``
+    Output: ``4_analysed/4_cross/10_cluster_rf/<group>/<clusterer>/``
     """
     print(f"[Batch Analysis] Running RF visualization for {len(input_items)} item(s)...")
     if not input_items:

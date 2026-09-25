@@ -1,23 +1,17 @@
-"""One-shot move of ``4_analysed/`` (flat layout) to ``4_analysis/`` (grouped layout).
+"""One-shot move of ``4_analysed/`` from the flat layout to the grouped layout.
 
-Before: ``<db>/4_analysed/`` with 29 flat folders named after DAG nodes
-(``spatial_set_camera/``, ``spatial_build_response_fields/``, ...) plus
-``rf_explorer_settings.json``.
-After: ``<db>/4_analysis/`` (:data:`analysis.pipeline.output_dirs.ANALYSIS_ROOT`)
-holding the six groups of :mod:`analysis.pipeline.output_dirs`
+Before: 29 flat folders named after DAG nodes (``spatial_set_camera/``,
+``spatial_build_response_fields/``, ...) plus ``rf_explorer_settings.json``.
+After: the six groups of :mod:`analysis.pipeline.output_dirs`
 (``0_foundation`` ... ``9_viewer``) with ``NN_<short name>`` folders inside.
 
-This script is the only place that knows the old root name and the old flat
-names. Every target path comes from the ``output_dirs`` constants (validated
-by ``analysed_dir``); no pipeline code imports this module.
+This script is the only place that knows the old flat names. Every target path
+comes from the ``output_dirs`` constants (``analysed_dir``); no pipeline code
+imports this module.
 
-What it does, in this order
----------------------------
-- **Root rename.** ``<db>/4_analysed`` -> ``<db>/4_analysis``: one
-  ``os.rename`` of the whole tree. Every step below then runs inside
-  ``4_analysis/``. The full plan, including every step below, is built and
-  checked inside ``4_analysed/`` before the root is renamed.
-- **Top-level moves.** ``<flat name>`` -> ``analysed_dir(db, CONST)``,
+What it does
+------------
+- **Top-level moves.** ``4_analysed/<flat name>`` -> ``analysed_dir(db, CONST)``,
   e.g. ``spatial_set_camera`` -> ``1_manual_settings/10_set_camera``.
 - **slim_uv split, per session.** ``spatial_slim_uv/<sid>/slim_uv_config.yaml``
   -> ``1_manual_settings/20_configure_slim_uv/<sid>/``; every other entry of
@@ -38,45 +32,39 @@ What it does, in this order
 Safety
 ------
 - Dry run by default; ``--apply`` performs the moves.
-- The whole plan is built and checked before anything moves (the root rename
-  included): both roots present, an unrecognised entry directly under the
-  root, a collision (source and target both exist), a differing camera copy or
-  two explorer caches with the same name raise before the first move.
+- The whole plan is built and checked before anything moves: a missing root
+  or a root that is not a plain folder (symlink, junction), an unrecognised
+  entry directly under ``4_analysed/``, a collision (source and target both
+  exist), a differing camera copy or two explorer caches with the same name
+  raise before the first move.
 - Moves are ``mkdir(parents=True)`` + ``os.rename`` (same volume, keeps
   mtimes). A cross-device rename (``errno.EXDEV``) raises; nothing is ever
   copied. Each move's mtime is checked after the rename. The mtimes of the
   directories a move or removal takes an entry out of or puts an entry into are
   restored afterwards, so no folder looks newer to ``should_process_task``.
 - Rerunnable: target present + source absent is reported as "already done";
-  both absent is reported as "absent". For the root: ``4_analysis`` present
-  and ``4_analysed`` absent means the root rename is already done; both
-  present raises; neither present raises. A run stopped after the root rename
-  resumes inside ``4_analysis/``.
+  both absent is reported as "absent".
 
 Move log
 --------
-With ``--apply`` the script writes ``_migration_log_<UTC stamp>.json`` in the
-root and rewrites it after every record, so a run that stops mid-way still
-leaves a log of what was done. The log is created before the root rename, so
-it moves with the root and ends up in ``4_analysis/`` (it stays in
-``4_analysed/`` only when the root rename itself fails)::
+With ``--apply`` the script writes ``4_analysed/_migration_log_<UTC stamp>.json``
+and rewrites it after every record, so a run that stops mid-way still leaves a
+log of what was done::
 
-    {"script": ..., "database_path": ..., "analysis_root": ..., "started_utc":
-     ..., "status": "in_progress" | "completed" | "failed", "error": str | null,
+    {"script": ..., "analysed_root": ..., "started_utc": ..., "status":
+     "in_progress" | "completed" | "failed", "error": str | null,
      "records": [{"src", "dst", "kind", "mtime_before", "mtime_after"}, ...]}
 
-``src``/``dst`` are POSIX paths relative to ``database_path`` (the root rename
-reads ``4_analysed -> 4_analysis``); mtimes are ``st_mtime_ns``. ``kind`` is
-one of ``move_root``, ``move``, ``remove_link``, ``remove_copy_file``,
-``remove_empty_dir``, ``already_done``, ``absent``.
+``src``/``dst`` are POSIX paths relative to ``analysed_root``; mtimes are
+``st_mtime_ns``. ``kind`` is one of ``move``, ``remove_link``,
+``remove_copy_file``, ``remove_empty_dir``, ``already_done``, ``absent``.
 
 Usage (from the repo root)::
 
     python scripts/migrate_output_dirs.py --database-path <DB_ROOT>          # dry run
     python scripts/migrate_output_dirs.py --database-path <DB_ROOT> --apply  # move
 
-``<DB_ROOT>`` is the folder that contains ``4_analysed/`` (or, once the root
-is renamed, ``4_analysis/``).
+``<DB_ROOT>`` is the folder that contains ``4_analysed/``.
 """
 
 from __future__ import annotations
@@ -95,7 +83,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from analysis.pipeline.output_dirs import (  # noqa: E402
-    ANALYSIS_ROOT,
+    ANALYSED_ROOT,
     CROSS_CLUSTER_RF,
     CROSS_EXTRACT_GRID_METRICS,
     CROSS_MAP_FEATURE_GRID,
@@ -140,12 +128,8 @@ from analysis.receptive_field_mapping.surface.slim_uv_config_io import (  # noqa
     config_path_for_session,
 )
 
-# -- Old layout (this script only) --------------------------------------------
-# Old name of the analysis root folder; renamed to output_dirs.ANALYSIS_ROOT.
-LEGACY_ROOT = "4_analysed"
-if LEGACY_ROOT == ANALYSIS_ROOT:
-    raise ValueError("LEGACY_ROOT must differ from output_dirs.ANALYSIS_ROOT.")
-# Flat entry directly under the root -> output_dirs constant it moves to.
+# -- Old flat layout (this script only) ---------------------------------------
+# Flat entry directly under 4_analysed/ -> output_dirs constant it moves to.
 FLAT_TO_LAYOUT: dict[str, str] = {
     "touch_prepare_sessions": TOUCH_PREPARE_SESSIONS,
     "touch_compute_series": TOUCH_COMPUTE_SERIES,
@@ -272,15 +256,8 @@ def _plan_mapping(src: Path, dst: Path, final_src: Path | None = None) -> Action
     return Action("absent", src, dst)
 
 
-def _layout_path(database_path: Path, root: Path, rel: str) -> Path:
-    """*rel* (an ``output_dirs`` constant, validated by ``analysed_dir``) under *root*."""
-    return root / analysed_dir(database_path, rel).relative_to(
-        Path(database_path) / ANALYSIS_ROOT
-    )
-
-
 def _check_top_level(analysed_root: Path) -> None:
-    """Raise if any entry directly under the root is not recognised."""
+    """Raise if any entry directly under 4_analysed/ is not recognised."""
     unknown: list[str] = []
     wrong_type: list[str] = []
     for entry in sorted(analysed_root.iterdir()):
@@ -313,15 +290,15 @@ def _check_top_level(analysed_root: Path) -> None:
 
 def _plan_top_level(database_path: Path, analysed_root: Path) -> list[Action]:
     return [
-        _plan_mapping(analysed_root / flat, _layout_path(database_path, analysed_root, rel))
+        _plan_mapping(analysed_root / flat, analysed_dir(database_path, rel))
         for flat, rel in FLAT_TO_LAYOUT.items()
     ]
 
 
 def _plan_slim_uv(database_path: Path, analysed_root: Path) -> list[Action]:
     src_root = analysed_root / FLAT_SLIM_UV
-    configure_dir = _layout_path(database_path, analysed_root, SPATIAL_CONFIGURE_SLIM_UV)
-    precompute_dir = _layout_path(database_path, analysed_root, SPATIAL_PRECOMPUTE_SLIM_UV)
+    configure_dir = analysed_dir(database_path, SPATIAL_CONFIGURE_SLIM_UV)
+    precompute_dir = analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
     if not os.path.lexists(src_root):
         kind = (
             "already_done"
@@ -387,7 +364,7 @@ def _plan_camera_duplicate(
 
 
 def _plan_render_sessions(database_path: Path, analysed_root: Path) -> list[Action]:
-    final_dir = _layout_path(database_path, analysed_root, CROSS_RENDER_SESSIONS)
+    final_dir = analysed_dir(database_path, CROSS_RENDER_SESSIONS)
     current = _current_location(analysed_root / FLAT_RENDER_SESSIONS, final_dir)
     if current is None:
         return []
@@ -400,7 +377,7 @@ def _plan_render_sessions(database_path: Path, analysed_root: Path) -> list[Acti
     if os.path.lexists(duplicate):
         camera_dir = _current_location(
             analysed_root / FLAT_CAMERA,
-            _layout_path(database_path, analysed_root, SPATIAL_SET_CAMERA),
+            analysed_dir(database_path, SPATIAL_SET_CAMERA),
         )
         actions.extend(_plan_camera_duplicate(
             duplicate, final_dir / RENDER_SESSIONS_CAMERA_DUPLICATE, camera_dir,
@@ -409,8 +386,8 @@ def _plan_render_sessions(database_path: Path, analysed_root: Path) -> list[Acti
 
 
 def _plan_explorer_caches(database_path: Path, analysed_root: Path) -> list[Action]:
-    final_series_dir = _layout_path(database_path, analysed_root, TOUCH_COMPUTE_SERIES)
-    cache_dir = _layout_path(database_path, analysed_root, VIEWER_EXPLORE_PRECOMPUTE_CACHES)
+    final_series_dir = analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
+    cache_dir = analysed_dir(database_path, VIEWER_EXPLORE_PRECOMPUTE_CACHES)
     current = _current_location(analysed_root / FLAT_COMPUTE_SERIES, final_series_dir)
     sources = sorted(current.rglob(EXPLORER_CACHE_GLOB)) if current is not None else []
 
@@ -437,83 +414,41 @@ def _plan_explorer_caches(database_path: Path, analysed_root: Path) -> list[Acti
     return actions
 
 
-def _plan_root(database_path: Path) -> Action:
-    """Plan the root rename ``LEGACY_ROOT`` -> ``ANALYSIS_ROOT``."""
-    legacy_root = Path(database_path) / LEGACY_ROOT
-    final_root = Path(database_path) / ANALYSIS_ROOT
-    legacy_exists = os.path.lexists(legacy_root)
-    final_exists = os.path.lexists(final_root)
-    if legacy_exists and final_exists:
-        raise RuntimeError(
-            f"Both analysis roots exist (nothing was moved):\n"
-            f"  old: {legacy_root}\n"
-            f"  new: {final_root}\n"
-            f"Only one may exist. Merge or remove one by hand, then re-run."
-        )
-    if not legacy_exists and not final_exists:
-        raise FileNotFoundError(
-            f"Neither analysis root exists under {database_path}: expected "
-            f"{LEGACY_ROOT}/ or {ANALYSIS_ROOT}/."
-        )
-    present = legacy_root if legacy_exists else final_root
-    if not present.is_dir() or present.is_symlink() or _is_reparse_point(present):
-        raise RuntimeError(f"The analysis root must be a plain folder: {present}")
-    if legacy_exists:
-        return Action("move_root", legacy_root, final_root)
-    return Action("already_done", legacy_root, final_root)
-
-
-def _rebase(path: Path | None, old_root: Path, new_root: Path) -> Path | None:
-    return None if path is None else new_root / path.relative_to(old_root)
-
-
 def plan_migration(database_path: Path) -> list[Action]:
-    """Inspect the analysis root and return every step, raising on any problem.
-
-    The first step is the root rename (or its "already done" record). Every
-    later step is checked against the tree where it is now (inside
-    ``LEGACY_ROOT`` while the rename is pending) and addressed at the path it
-    will have when it runs (inside ``ANALYSIS_ROOT``).
-    """
-    root_action = _plan_root(database_path)
-    current_root = root_action.src if root_action.kind == "move_root" else root_action.dst
-    final_root = root_action.dst
-    _check_top_level(current_root)
-    inner = (
-        _plan_top_level(database_path, current_root)
-        + _plan_slim_uv(database_path, current_root)
-        + _plan_render_sessions(database_path, current_root)
-        + _plan_explorer_caches(database_path, current_root)
+    """Inspect ``4_analysed/`` and return every step, raising on any problem."""
+    analysed_root = Path(database_path) / ANALYSED_ROOT
+    if not os.path.lexists(analysed_root):
+        raise FileNotFoundError(f"Expected directory does not exist: {analysed_root}")
+    if (
+        not analysed_root.is_dir()
+        or analysed_root.is_symlink()
+        or _is_reparse_point(analysed_root)
+    ):
+        raise RuntimeError(f"The analysis root must be a plain folder: {analysed_root}")
+    _check_top_level(analysed_root)
+    return (
+        _plan_top_level(database_path, analysed_root)
+        + _plan_slim_uv(database_path, analysed_root)
+        + _plan_render_sessions(database_path, analysed_root)
+        + _plan_explorer_caches(database_path, analysed_root)
     )
-    if current_root != final_root:
-        inner = [
-            Action(a.kind, _rebase(a.src, current_root, final_root),
-                   _rebase(a.dst, current_root, final_root))
-            for a in inner
-        ]
-    return [root_action] + inner
 
 
 # -- Apply --------------------------------------------------------------------
 
 class MoveLog:
-    """JSON move log in the analysis root, rewritten in full after every record.
+    """JSON move log in 4_analysed/, rewritten in full after every record."""
 
-    Created in the root as it is when the run starts; :meth:`follow_root`
-    points it at its new location once the root rename has moved it.
-    """
-
-    def __init__(self, database_path: Path, current_root: Path, final_root: Path) -> None:
+    def __init__(self, analysed_root: Path) -> None:
         started = datetime.now(timezone.utc)
         stamp = started.strftime("%Y%m%dT%H%M%S_%fZ")
-        self.database_path = Path(database_path)
-        self.path = current_root / f"{MIGRATION_LOG_PREFIX}{stamp}{MIGRATION_LOG_SUFFIX}"
+        self.analysed_root = analysed_root
+        self.path = analysed_root / f"{MIGRATION_LOG_PREFIX}{stamp}{MIGRATION_LOG_SUFFIX}"
         if self.path.exists():
             raise FileExistsError(f"Migration log already exists: {self.path}")
         self.document: dict = {
             "script": "scripts/migrate_output_dirs.py",
-            "database_path": str(self.database_path),
-            "analysis_root": str(final_root),
+            "analysed_root": str(analysed_root),
             "started_utc": started.isoformat(),
             "status": "in_progress",
             "error": None,
@@ -521,17 +456,10 @@ class MoveLog:
         }
         self._write()
 
-    def follow_root(self, new_root: Path) -> None:
-        """The root holding the log was renamed to *new_root*."""
-        moved = new_root / self.path.name
-        if not moved.is_file():
-            raise FileNotFoundError(f"Migration log did not move with the root: {moved}")
-        self.path = moved
-
     def _rel(self, path: Path | None) -> str | None:
         if path is None:
             return None
-        return path.relative_to(self.database_path).as_posix()
+        return path.relative_to(self.analysed_root).as_posix()
 
     def add(self, action: Action, mtime_before: int | None, mtime_after: int | None) -> None:
         self.document["records"].append({
@@ -588,7 +516,7 @@ def _rename(src: Path, dst: Path) -> None:
 
 def _run_action(action: Action) -> tuple[int | None, int | None]:
     """Perform one step; return (mtime_before, mtime_after) in ns."""
-    if action.kind in ("move", "move_root"):
+    if action.kind == "move":
         src, dst = action.src, action.dst
         dst.parent.mkdir(parents=True, exist_ok=True)
         before = os.lstat(src).st_mtime_ns
@@ -622,31 +550,25 @@ def _run_action(action: Action) -> tuple[int | None, int | None]:
     raise ValueError(f"Unknown action kind {action.kind!r}")
 
 
-def _describe(action: Action, database_path: Path) -> str:
+def _describe(action: Action, analysed_root: Path) -> str:
     def rel(path: Path | None) -> str:
-        return "-" if path is None else path.relative_to(database_path).as_posix()
+        return "-" if path is None else path.relative_to(analysed_root).as_posix()
     return f"{action.kind:<17} {rel(action.src)} -> {rel(action.dst)}"
 
 
 def migrate(database_path: Path, *, apply: bool) -> list[Action]:
     """Plan (and with ``apply=True`` perform) the migration; return the plan."""
-    database_path = Path(database_path)
+    analysed_root = Path(database_path) / ANALYSED_ROOT
     actions = plan_migration(database_path)
     prefix = "" if apply else "[dry-run] "
     for action in actions:
-        print(prefix + _describe(action, database_path))
+        print(prefix + _describe(action, analysed_root))
 
     if apply:
-        root_action = actions[0]
-        current_root = (
-            root_action.src if root_action.kind == "move_root" else root_action.dst
-        )
-        log = MoveLog(database_path, current_root, root_action.dst)
+        log = MoveLog(analysed_root)
         try:
             for action in actions:
                 mtime_before, mtime_after = _run_action(action)
-                if action.kind == "move_root":
-                    log.follow_root(action.dst)
                 log.add(action, mtime_before, mtime_after)
         except BaseException as exc:
             log.finish("failed", f"{type(exc).__name__}: {exc}")
@@ -665,16 +587,15 @@ def migrate(database_path: Path, *, apply: bool) -> list[Action]:
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Rename 4_analysed/ to 4_analysis/ and move its flat node-named "
-            "folders to the grouped, numbered layout. Dry run unless --apply "
-            "is given."
+            "Move 4_analysed/ from the flat node-named folders to the grouped, "
+            "numbered layout. Dry run unless --apply is given."
         ),
     )
     parser.add_argument(
         "--database-path",
         type=Path,
         required=True,
-        help="Path to the folder that contains 4_analysed/ (or 4_analysis/).",
+        help="Path to the folder that contains 4_analysed/.",
     )
     parser.add_argument(
         "--apply",

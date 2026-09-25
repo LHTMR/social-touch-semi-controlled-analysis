@@ -15,7 +15,7 @@ tasks:
   # ============================================================
 
   # Pre-computes .npz caches for the RF Feature-Space Explorer.
-  # Output: 4_analysis/9_viewer/explore_precompute_caches/<session>_series_augmented_explorer_cache.npz
+  # Output: 4_analysed/9_viewer/explore_precompute_caches/<session>_series_augmented_explorer_cache.npz
   # Runs load_explorer_data() for all sessions in parallel (ThreadPoolExecutor)
   # so the GUI task below opens instantly on a cache hit. Internally idempotent:
   # sessions with a fresh cache are skipped automatically.

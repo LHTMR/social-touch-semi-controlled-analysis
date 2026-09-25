@@ -48,7 +48,7 @@ object (a boundary curve). No soft-field / multi-lobe / capability-negotiation m
 - **Downstream consumers stay single nodes** — each discovers whichever `<method>/` output dirs exist and
   loops over them internally, emitting per-method sub-outputs. Adding a method adds exactly ONE box.
 - **Per-method output namespacing** — inverts today's single-file model:
-  `4_analysis/2_spatial/50_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz`. One generic
+  `4_analysed/2_spatial/50_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz`. One generic
   contract-shaped writer called once per method; no shared file, no cross-method overwrite.
 
 ## Alternatives on the table
@@ -94,7 +94,7 @@ point:
    Invariant: no `if method == "..."` outside a method's own extraction module.
 3. **Fan-out, stop at extraction** — each method is its own DAG node + GUI box (internal node with an
    output edge to consumers), writing its own tree
-   `4_analysis/2_spatial/50_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz`. One generic
+   `4_analysed/2_spatial/50_extract_boundaries/<session_id>/<method>/<session_id>_boundary.npz`. One generic
    contract-shaped NPZ writer, called once per method (collapses the per-method blocks).
 4. **Uniform downstream** — consumers stay single nodes, depend on the boundary-extraction group/tag, and
    discover + loop over whichever `<method>/` dirs exist, emitting per-method sub-outputs. Identical code

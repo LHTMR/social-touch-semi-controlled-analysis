@@ -21,7 +21,7 @@ Usage
     python scripts/diagnose_vertex_reassignment.py \\
         --session 2022-06-15_ST14-02 \\
         --merged-root  "<db>/3_merged" \\
-        --prepared-csv "<db>/4_analysis/0_foundation/10_prepare_sessions/<session>_prepared.csv" \\
+        --prepared-csv "<db>/4_analysed/0_foundation/10_prepare_sessions/<session>_prepared.csv" \\
         [--blocks-stage-dir blocks_rf_centered] \\
         [--neuron-mode iff]
 
