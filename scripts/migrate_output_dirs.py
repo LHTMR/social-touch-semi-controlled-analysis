@@ -47,9 +47,13 @@ Safety
 
 Move log
 --------
-With ``--apply`` the script writes ``4_analysed/_migration_log_<UTC stamp>.json``
-and rewrites it after every record, so a run that stops mid-way still leaves a
-log of what was done::
+With ``--apply`` the script writes ``_migration_log_<UTC stamp>.json`` to a
+local folder outside the database (``<tempdir>/migrate_output_dirs/``) and
+rewrites it after every record, so a run that stops mid-way still leaves a log
+of what was done. At the end of the run (success or failure) the final log is
+written once, as a new file, to ``4_analysed/_migration_log_<UTC stamp>.json``;
+if that copy fails, the error names the local log. (Rewriting the log inside a
+OneDrive-synced ``4_analysed/`` fails: the sync client locks the fresh file.)::
 
     {"script": ..., "analysed_root": ..., "started_utc": ..., "status":
      "in_progress" | "completed" | "failed", "error": str | null,
@@ -76,6 +80,8 @@ import json
 import os
 import stat
 import sys
+import tempfile
+import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -180,6 +186,8 @@ EXPLORER_CACHE_GLOB = "*_explorer_cache.npz"
 
 MIGRATION_LOG_PREFIX = "_migration_log_"
 MIGRATION_LOG_SUFFIX = ".json"
+# Folder under tempfile.gettempdir() holding the incremental (local) move log.
+LOCAL_LOG_DIRNAME = "migrate_output_dirs"
 
 
 def _check_mapping_covers_layout() -> None:
@@ -437,15 +445,27 @@ def plan_migration(database_path: Path) -> list[Action]:
 # -- Apply --------------------------------------------------------------------
 
 class MoveLog:
-    """JSON move log in 4_analysed/, rewritten in full after every record."""
+    """JSON move log: rewritten locally after every record, copied once at the end.
+
+    The incremental log lives in ``<tempdir>/migrate_output_dirs/``, outside
+    the database: a sync client (OneDrive) grabs a freshly written file in
+    ``4_analysed/`` for upload, so replacing it after every record fails with
+    ``PermissionError``. :meth:`publish` writes the final log once, as a new
+    file, to ``4_analysed/``.
+    """
 
     def __init__(self, analysed_root: Path) -> None:
         started = datetime.now(timezone.utc)
         stamp = started.strftime("%Y%m%dT%H%M%S_%fZ")
+        name = f"{MIGRATION_LOG_PREFIX}{stamp}{MIGRATION_LOG_SUFFIX}"
         self.analysed_root = analysed_root
-        self.path = analysed_root / f"{MIGRATION_LOG_PREFIX}{stamp}{MIGRATION_LOG_SUFFIX}"
-        if self.path.exists():
-            raise FileExistsError(f"Migration log already exists: {self.path}")
+        local_dir = Path(tempfile.gettempdir()) / LOCAL_LOG_DIRNAME
+        local_dir.mkdir(parents=True, exist_ok=True)
+        self.local_path = local_dir / name
+        self.path = analysed_root / name
+        for path in (self.local_path, self.path):
+            if os.path.lexists(path):
+                raise FileExistsError(f"Migration log already exists: {path}")
         self.document: dict = {
             "script": "scripts/migrate_output_dirs.py",
             "analysed_root": str(analysed_root),
@@ -477,9 +497,20 @@ class MoveLog:
         self._write()
 
     def _write(self) -> None:
-        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp = self.local_path.with_name(self.local_path.name + ".tmp")
         tmp.write_text(json.dumps(self.document, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        os.replace(tmp, self.local_path)
+
+    def publish(self) -> None:
+        """Write the final log once, as a new file, into 4_analysed/."""
+        try:
+            with open(self.path, "x", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.document, indent=2))
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not write the final migration log to {self.path}. "
+                f"The full log is kept locally at {self.local_path}."
+            ) from exc
 
 
 class _KeepDirMtimes:
@@ -580,14 +611,28 @@ def migrate(database_path: Path, *, apply: bool) -> list[Action]:
 
     if apply:
         log = MoveLog(analysed_root)
+        print(f"\nLocal move log (rewritten after every step): {log.local_path}")
         try:
             for action in actions:
                 mtime_before, mtime_after = _run_action(action)
                 log.add(action, mtime_before, mtime_after)
         except BaseException as exc:
             log.finish("failed", f"{type(exc).__name__}: {exc}")
+            try:
+                log.publish()
+            except BaseException as copy_error:
+                # The migration error stays the primary error; the copy error
+                # is chained as its context and printed so the local log path
+                # is never hidden behind an explicit ``__cause__``.
+                traceback.print_exception(
+                    type(copy_error), copy_error, copy_error.__traceback__,
+                    file=sys.stderr,
+                )
+                raise exc
+            print(f"\nMove log (failed run): {log.path}", file=sys.stderr)
             raise
         log.finish("completed")
+        log.publish()
         print(f"\nMove log: {log.path}")
 
     counts: dict[str, int] = {}

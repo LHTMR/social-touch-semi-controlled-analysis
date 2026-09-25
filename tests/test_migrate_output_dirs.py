@@ -160,6 +160,19 @@ def _expected_files(db: Path) -> set[str]:
     return expected
 
 
+@pytest.fixture(autouse=True)
+def local_tempdir(tmp_path: Path, monkeypatch) -> Path:
+    """Point ``tempfile.gettempdir()`` (home of the local move log) at tmp_path."""
+    local = tmp_path / "local_tmp"
+    local.mkdir()
+    monkeypatch.setattr(mig.tempfile, "tempdir", str(local))
+    return local
+
+
+def _local_logs(local_tempdir: Path) -> list[Path]:
+    return _logs(local_tempdir / mig.LOCAL_LOG_DIRNAME)
+
+
 @pytest.fixture
 def flat_db(tmp_path: Path) -> Path:
     db = tmp_path / "db"
@@ -339,7 +352,7 @@ def test_cross_device_rename_raises(flat_db: Path, monkeypatch):
     assert log["records"] == []
 
 
-def test_interrupted_run_resumes(flat_db: Path, monkeypatch):
+def test_interrupted_run_resumes(flat_db: Path, local_tempdir: Path, monkeypatch):
     """A failure mid-run leaves a log of the moves done; a rerun finishes the job."""
     root = flat_db / "4_analysed"
     real_rename = os.rename
@@ -354,9 +367,13 @@ def test_interrupted_run_resumes(flat_db: Path, monkeypatch):
     monkeypatch.setattr(mig.os, "rename", flaky_rename)
     with pytest.raises(PermissionError):
         mig.migrate(flat_db, apply=True)
-    log = json.loads(_logs(root)[0].read_text(encoding="utf-8"))
+    [local_log] = _local_logs(local_tempdir)
+    [final_log] = _logs(root)
+    assert final_log.name == local_log.name
+    log = json.loads(local_log.read_text(encoding="utf-8"))
     assert log["status"] == "failed"
     assert [r["kind"] for r in log["records"]].count("move") == 3
+    assert json.loads(final_log.read_text(encoding="utf-8")) == log
 
     monkeypatch.setattr(mig.os, "rename", real_rename)
     actions = mig.migrate(flat_db, apply=True)
@@ -488,12 +505,18 @@ def test_duplicate_explorer_cache_name_raises(flat_db: Path):
 
 # -- log ----------------------------------------------------------------------
 
-def test_log_written(flat_db: Path):
+def test_log_written(flat_db: Path, local_tempdir: Path, capsys):
     root = flat_db / "4_analysed"
     actions = mig.migrate(flat_db, apply=True)
     logs = _logs(root)
     assert len(logs) == 1
+    [local_log] = _local_logs(local_tempdir)
+    assert local_log.name == logs[0].name
+    assert not list(local_log.parent.glob("*.tmp"))
+    out = capsys.readouterr().out
+    assert str(local_log) in out and str(logs[0]) in out
     log = json.loads(logs[0].read_text(encoding="utf-8"))
+    assert json.loads(local_log.read_text(encoding="utf-8")) == log
     assert log["status"] == "completed" and log["error"] is None
     assert log["analysed_root"] == str(root)
     records = log["records"]
@@ -514,3 +537,59 @@ def test_log_written(flat_db: Path):
         "4_cross/10_render_sessions/spatial_set_camera",
         "spatial_slim_uv",
     }
+
+
+def test_final_log_copy_failure_names_local_log(flat_db: Path, local_tempdir: Path, monkeypatch):
+    """A failed copy into 4_analysed/ raises, naming the intact local log."""
+    root = flat_db / "4_analysed"
+    real_open = open
+
+    def locked_open(file, mode="r", *args, **kwargs):
+        if Path(file).parent == root:
+            raise PermissionError(errno.EACCES, "Access is denied", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(mig, "open", locked_open, raising=False)
+    with pytest.raises(RuntimeError, match="kept locally at") as excinfo:
+        mig.migrate(flat_db, apply=True)
+    [local_log] = _local_logs(local_tempdir)
+    assert str(local_log) in str(excinfo.value)
+    assert isinstance(excinfo.value.__cause__, PermissionError)
+    assert _logs(root) == []
+    log = json.loads(local_log.read_text(encoding="utf-8"))
+    assert log["status"] == "completed"
+    assert _files(root) == _expected_files(flat_db)
+
+
+def test_failed_run_and_failed_copy_keeps_migration_error(
+    flat_db: Path, local_tempdir: Path, monkeypatch, capsys,
+):
+    """The migration error stays primary; the copy error is chained and printed."""
+    root = flat_db / "4_analysed"
+    real_open = open
+    real_rename = os.rename
+    calls = {"n": 0}
+
+    def flaky_rename(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise PermissionError(errno.EACCES, "locked by sync", str(src))
+        real_rename(src, dst)
+
+    def locked_open(file, mode="r", *args, **kwargs):
+        if Path(file).parent == root:
+            raise PermissionError(errno.EACCES, "Access is denied", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(mig.os, "rename", flaky_rename)
+    monkeypatch.setattr(mig, "open", locked_open, raising=False)
+    with pytest.raises(PermissionError, match="locked by sync") as excinfo:
+        mig.migrate(flat_db, apply=True)
+    [local_log] = _local_logs(local_tempdir)
+    copy_error = excinfo.value.__context__
+    assert isinstance(copy_error, RuntimeError)
+    assert str(local_log) in str(copy_error)
+    assert str(local_log) in capsys.readouterr().err
+    log = json.loads(local_log.read_text(encoding="utf-8"))
+    assert log["status"] == "failed"
+    assert [r["kind"] for r in log["records"]].count("move") == 1

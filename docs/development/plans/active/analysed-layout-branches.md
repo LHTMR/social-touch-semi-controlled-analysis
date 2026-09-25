@@ -748,6 +748,7 @@ synthetic tree, plus the exact command handed to the user.
   `analysed_root`. Removals (`remove_link`, `remove_copy_file`,
   `remove_empty_dir`) are logged with `mtime_after: null`.
 - Sentinels: kept (decision 3); they move with their folders.
+- OneDrive fix: the per-record log rewrite now goes to a local folder outside the database (`<tempdir>/migrate_output_dirs/`), because OneDrive locks the fresh log in `4_analysed/` and `os.replace` failed with `WinError 5`; at the end of every run (success or failure) the final log is written once, as a new file, to `4_analysed/`; if that copy fails the error names the local log, and after a failed migration the migration error stays primary with the copy error chained.
 - Test names differ slightly from the Testing Plan: the decision-3 test is
   `test_sentinels_kept`; the differing-copy case is its own
   `test_differing_camera_copy_raises` (plus `test_camera_copy_with_extra_file_raises`);
