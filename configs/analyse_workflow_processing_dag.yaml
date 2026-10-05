@@ -261,7 +261,7 @@ tasks:
         spatial_configure_stroke_axis, touch_compute_series]
 
   # Boundary extraction fans out to one node per registered BoundaryMethod
-  # (radial / gradient / inflection). Each method renders per-session 2D RF heatmap
+  # (radial / gradient / inflection / nested_levels). Each method renders per-session 2D RF heatmap
   # PNGs + writes its own contour NPZ into its own subfolder, so methods never
   # overwrite each other:
   #   Output: 4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/
@@ -344,6 +344,76 @@ tasks:
       use_tuned_params: false
     depends_on: [spatial_build_response_fields]
 
+  # Nested core / mid / foot levels of the main hill (one method, three levels).
+  # Ordering surface = exposure-weighted, shrunk smoothing of the published map
+  # (>= min_overlap_pct region) + pre-threshold vertex values (>= domain_frac of
+  # touches); profile = robust super-Gaussian fit on the area-equivalent radius;
+  # core = touch-bootstrap noise plateau (per-touch data of
+  # spatial_map_single_touch, single_touch_rf_maps_<metric>.npz, raises if absent)
+  # U fitted shoulder; foot drawn only on cells touched by >= draw_frac of touches,
+  # capped beyond mid, flagged censored when cut by missing data. Every knob below.
+  # Writes <session>/nested_levels/<session>_boundary.npz (levels + top-level =
+  # nested_primary_level) and aggregated/<session>_rf_nested_levels_<gesture>.png.
+  spatial_extract_boundary__nested_levels:
+    category: spatial_sensitivity
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      neuron_mode: iff
+      iff_metric: mean
+      min_overlap_pct: 25
+      median_filter_size:        # null = filter disabled; set a positive odd int to enable
+      heatmap_space: linear
+      cmap: inferno
+      flip_u: true
+      contour_color: red
+      circular_crop_margin: 0.0
+      use_tuned_params: false
+      # Must match spatial_build_response_fields.use_manual_stroke_axis: the
+      # per-touch gesture labels are relabelled the same way (checked; raises).
+      use_manual_stroke_axis: true
+      # -- ordering surface --
+      nested_sigma_min_mm: 4.0            # smallest ordering-smoothing sigma (mm)
+      nested_sigma_max_mm: 10.0           # largest ordering-smoothing sigma (mm)
+      nested_snr_const: 45.0              # sigma = clip(snr_const / SNR) (noise-adaptive)
+      nested_sigma_rerun_ratio: 1.05      # second pass when sigma > ratio x sigma_min
+      nested_shrink_frac: 0.10            # background pseudo-weight = frac x n_touches
+      nested_shrink_prior_quantile: 0.10  # background = exposure-weighted quantile of values
+      # -- peaks --
+      nested_main_sigma_mm: 10.0          # selection smoothing + search radius of the main peak (mm)
+      nested_prom_frac: 0.2               # min prominence of another hill (x main height)
+      nested_support_frac: 0.10           # multi-peak: min peak exposure (x n_touches)
+      nested_multi_peak: false            # true = draw every supported hill (all peaks)
+      # -- domain / values --
+      nested_values_source: union         # union (map in >=25% region + vertex data) | vertex
+      nested_domain_frac: 0.02            # vertex values used when hit by >= frac of touches
+      nested_domain_min_count: 3          # ... and by >= this many touches
+      nested_domain_min_vertices: 50      # fewer domain vertices -> no boundary
+      nested_draw_frac: 0.10              # contours only on cells touched by >= frac of touches
+      # -- profile fit --
+      nested_p_min: 2.0                   # super-Gaussian exponent bounds
+      nested_p_max: 30.0
+      nested_fit_f_scale_frac: 0.1        # soft_l1 scale (x 5-95% value range)
+      nested_fit_min_cells: 20            # fewer fit cells -> no boundary
+      nested_fit_max_nfev: 3000           # solver evaluations per start
+      nested_sat_frac: 0.5                # saturation: open boundary share < frac x running max
+      nested_sat_n_probe: 60              # radii probed for saturation
+      nested_sat_min_radius_cells: 3.0    # saturation only beyond this many cells
+      nested_p_flat: 2.05                 # plateau_shape 'flat' when p > p_flat else 'cone'
+      # -- core (touch bootstrap) --
+      nested_core_rule: union             # noise | fit | union (noise plateau U fitted shoulder)
+      nested_z_core: 2.0                  # plateau: o_peak - o <= z x bootstrap SD
+      nested_bootstrap_replicates: 30
+      nested_bootstrap_seed: 0            # rng = default_rng([seed, n_touches])
+      # -- foot / censoring --
+      nested_min_foot_mm: 2.0             # foot censored when r_foot > r_sat - min_foot_mm
+      nested_foot_tol: 1.5                # foot cap = tol x (r_foot - r_mid) beyond mid (mm)
+      nested_clip_tol: 0.05               # foot censored when exposure clip removes > tol
+      # -- output --
+      nested_primary_level: foot          # level mirrored by the top-level contour fields
+    depends_on: [spatial_build_response_fields]
+
   # Fan-in BARRIER: performs NO extraction. Its only role is to be the join point
   # every downstream consumer depends on, so they run once all enabled method nodes
   # above have completed. Adding a method = add its node name to depends_on here.
@@ -357,7 +427,8 @@ tasks:
       # for the barrier's integrity check).
       iff_metric: mean
     depends_on: [spatial_extract_boundary__radial, 
-        spatial_extract_boundary__gradient, spatial_extract_boundary__inflection]
+        spatial_extract_boundary__gradient, spatial_extract_boundary__inflection,
+        spatial_extract_boundary__nested_levels]
 
   # Per-(session, gesture) RF-contour parameter tuning GUI: opens an interactive
   # PyQt5/PyVista viewer that lets the researcher tune the five radial

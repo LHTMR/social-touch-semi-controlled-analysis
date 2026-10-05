@@ -119,6 +119,16 @@ spatial_extract_boundary__inflection:
     response fields after NaN-aware Gaussian pre-smoothing. Writes per-session
     heatmap PNGs and a contour NPZ into its own inflection subfolder.
 
+spatial_extract_boundary__nested_levels:
+  label: "Boundary: Nested Levels"
+  description: >-
+    Draws three nested RF boundaries (core, mid, foot) of the main hill from a
+    noise-adaptive ordering surface and a robust super-Gaussian radial profile.
+    The core uses a touch bootstrap of the single-touch RF maps; the foot is drawn
+    only on well-touched skin and flagged censored where missing data cut it.
+    Writes its contour NPZ and three-level figures into its own nested_levels
+    subfolder.
+
 spatial_extract_boundaries:
   label: Boundary Extraction Barrier
   description: >-

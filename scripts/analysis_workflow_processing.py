@@ -622,6 +622,7 @@ def spatial_extract_boundary_flow(
     circular_crop_margin: float = 0.0,
     use_tuned_params: bool = False,
     contact_depth_field: Optional[dict] = None,
+    use_manual_stroke_axis: Optional[bool] = None,
 ) -> None:
     """Run ONE registry boundary method (``method``) across all sessions.
 
@@ -676,6 +677,7 @@ def spatial_extract_boundary_flow(
             contour_color=contour_color,
             circular_crop_margin=circular_crop_margin,
             contour_params_dir=contour_params_dir,
+            use_manual_stroke_axis=use_manual_stroke_axis,
         )
 
 
@@ -1983,6 +1985,22 @@ def _make_boundary_method_params(dag_handler: DagConfigHandler, node_name: str, 
         }
         if opts.get("median_filter_size") is not None:
             params["median_filter_size"] = int(opts["median_filter_size"])
+        # A vertex-context method (capability, not identity) re-derives the
+        # per-touch gesture labels, so it must say whether the manual stroke axis
+        # relabelled them upstream. Required: no default.
+        if method.requires_vertex_context:
+            if "use_manual_stroke_axis" not in opts:
+                raise ValueError(
+                    f"Config is missing required option "
+                    f"'tasks.{node_name}.options.use_manual_stroke_axis' (must match "
+                    "spatial_build_response_fields)."
+                )
+            if not isinstance(opts["use_manual_stroke_axis"], bool):
+                raise ValueError(
+                    f"tasks.{node_name}.options.use_manual_stroke_axis must be true/false, "
+                    f"got {opts['use_manual_stroke_axis']!r}"
+                )
+            params["use_manual_stroke_axis"] = opts["use_manual_stroke_axis"]
         # Method schema params, read generically by declared key (value as-is;
         # None is a legitimate value, e.g. radial_prominence = no gate).
         method_params: Dict[str, Any] = {}
