@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from analysis.receptive_field_mapping.boundary.contract import (
     BoundaryContour,
+    LevelContour,
     validate_contour,
 )
 from analysis.receptive_field_mapping.boundary.method_base import (
@@ -35,6 +36,7 @@ from analysis.receptive_field_mapping.boundary.registry import (
 
 __all__ = [
     "BoundaryContour",
+    "LevelContour",
     "validate_contour",
     "BoundaryMethod",
     "ParamSpec",

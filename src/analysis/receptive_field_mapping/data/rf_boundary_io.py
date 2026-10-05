@@ -34,6 +34,7 @@ from analysis.pipeline.shared_constants import (
 )
 from analysis.receptive_field_mapping.boundary.contract import (
     BoundaryContour,
+    LevelContour,
     validate_contour,
 )
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
@@ -382,7 +383,85 @@ def _serialize_contour(
     for name in diag_names:
         out[f'diagnostic_{name}_{gtype}'] = np.asarray(contour.diagnostic_fields[name])
 
+    if contour.levels:
+        out.update(_serialize_levels(contour, gtype))
+
     return out
+
+
+# ---------------------------------------------------------------------------
+# Nested levels (multi-level methods)
+# ---------------------------------------------------------------------------
+#
+# A contour that carries ``levels`` is recorded by the presence of
+# ``level_names_{gtype}`` (ordered inner -> outer) and ``primary_level_{gtype}``;
+# single-level contours write no level key (like a gesture without a contour is
+# recorded by omission). Per level L:
+#   level_{L}_contour_uv / _centroid_uv / _peak_uv / _<scalar>_{gtype}  geometry
+#   level_{L}_mask_{gtype}                (R, C) bool
+#   level_{L}_value_{gtype}               iso-value
+#   level_{L}_censored_{gtype}            bool
+#   level_{L}_censored_vertices_{gtype}   (N,) bool
+#   level_{L}_plateau_shape_{gtype}       'flat' | 'cone'
+#   level_{L}_islands_uv_{gtype}          (sum M_i, 2) concatenated island polygons
+#   level_{L}_islands_offsets_{gtype}     (n_islands + 1,) int64 row offsets
+#   level_{L}_islands_censored_vertices_{gtype}  (sum M_i,) bool
+
+def _serialize_levels(contour: BoundaryContour, gtype: str) -> dict:
+    out: dict = {
+        f'level_names_{gtype}': np.array(list(contour.levels.keys()), dtype=object),
+        f'primary_level_{gtype}': np.array(contour.primary_level, dtype=object),
+    }
+    for name, lv in contour.levels.items():
+        pre = f'level_{name}_'
+        out[f'{pre}contour_uv_{gtype}'] = lv.contour_uv.astype(np.float64)
+        out[f'{pre}centroid_uv_{gtype}'] = np.array(lv.centroid_uv, dtype=np.float64)
+        out[f'{pre}peak_uv_{gtype}'] = np.array(lv.peak_uv, dtype=np.float64)
+        for field_name in _CONTOUR_SCALAR_FIELDS:
+            out[f'{pre}{field_name}_{gtype}'] = np.float64(getattr(lv, field_name))
+        out[f'{pre}mask_{gtype}'] = lv.mask.astype(bool)
+        out[f'{pre}value_{gtype}'] = np.float64(lv.level_value)
+        out[f'{pre}censored_{gtype}'] = np.bool_(lv.censored)
+        out[f'{pre}censored_vertices_{gtype}'] = lv.censored_vertices.astype(bool)
+        out[f'{pre}plateau_shape_{gtype}'] = np.array(lv.plateau_shape, dtype=object)
+        sizes = [isl.shape[0] for isl in lv.islands_uv]
+        out[f'{pre}islands_offsets_{gtype}'] = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        out[f'{pre}islands_uv_{gtype}'] = (
+            np.vstack(lv.islands_uv).astype(np.float64) if sizes else np.zeros((0, 2))
+        )
+        out[f'{pre}islands_censored_vertices_{gtype}'] = (
+            np.concatenate(lv.islands_censored_vertices).astype(bool) if sizes
+            else np.zeros(0, dtype=bool)
+        )
+    return out
+
+
+def _deserialize_levels(data, gtype: str) -> tuple[dict, str | None]:
+    """Inverse of :func:`_serialize_levels`; ``({}, None)`` when no level key exists."""
+    if f'level_names_{gtype}' not in data:
+        return {}, None
+    levels: dict = {}
+    for name in (str(n) for n in data[f'level_names_{gtype}']):
+        pre = f'level_{name}_'
+        offsets = np.asarray(data[f'{pre}islands_offsets_{gtype}'], dtype=np.int64)
+        isl_uv = np.asarray(data[f'{pre}islands_uv_{gtype}'], dtype=np.float64)
+        isl_cv = np.asarray(data[f'{pre}islands_censored_vertices_{gtype}'], dtype=bool)
+        if offsets[0] != 0 or offsets[-1] != isl_uv.shape[0] or isl_cv.shape[0] != isl_uv.shape[0]:
+            raise ValueError(f"level {name!r} ({gtype}): malformed island offsets")
+        levels[name] = LevelContour(
+            contour_uv=np.asarray(data[f'{pre}contour_uv_{gtype}'], dtype=np.float64),
+            centroid_uv=tuple(np.asarray(data[f'{pre}centroid_uv_{gtype}'], dtype=np.float64).tolist()),
+            peak_uv=tuple(np.asarray(data[f'{pre}peak_uv_{gtype}'], dtype=np.float64).tolist()),
+            **{f: float(data[f'{pre}{f}_{gtype}']) for f in _CONTOUR_SCALAR_FIELDS},
+            mask=np.asarray(data[f'{pre}mask_{gtype}'], dtype=bool),
+            level_value=float(data[f'{pre}value_{gtype}']),
+            censored=bool(data[f'{pre}censored_{gtype}']),
+            censored_vertices=np.asarray(data[f'{pre}censored_vertices_{gtype}'], dtype=bool),
+            plateau_shape=str(data[f'{pre}plateau_shape_{gtype}']),
+            islands_uv=tuple(isl_uv[a:b] for a, b in zip(offsets[:-1], offsets[1:])),
+            islands_censored_vertices=tuple(isl_cv[a:b] for a, b in zip(offsets[:-1], offsets[1:])),
+        )
+    return levels, str(data[f'primary_level_{gtype}'])
 
 
 def _deserialize_contour(data, gtype: str, method_name: str) -> BoundaryContour:
@@ -394,6 +473,7 @@ def _deserialize_contour(data, gtype: str, method_name: str) -> BoundaryContour:
     result is passed through :func:`validate_contour`.
     """
     diag_names = [str(n) for n in data[f'diagnostic_names_{gtype}']]
+    levels, primary_level = _deserialize_levels(data, gtype)
     contour = BoundaryContour(
         contour_uv=np.asarray(data[f'contour_uv_{gtype}'], dtype=np.float64),
         area_uv=float(data[f'area_uv_{gtype}']),
@@ -415,6 +495,8 @@ def _deserialize_contour(data, gtype: str, method_name: str) -> BoundaryContour:
             name: np.asarray(data[f'diagnostic_{name}_{gtype}'])
             for name in diag_names
         },
+        levels=levels,
+        primary_level=primary_level,
     )
     return validate_contour(contour)
 

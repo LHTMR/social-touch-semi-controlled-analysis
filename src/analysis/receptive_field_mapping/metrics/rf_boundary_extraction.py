@@ -61,6 +61,7 @@ def extract_session_boundaries(
     params: BoundaryParams,
     *,
     method_params: dict | None = None,
+    vertex_contexts: dict | None = None,
 ) -> BoundaryResults:
     """Detect RF boundaries for every gesture grid of one session.
 
@@ -68,8 +69,29 @@ def extract_session_boundaries(
     registry (fail-fast on an unknown name), forwards the schema-declared subset
     of ``method_params`` (plus any per-gesture tuned overrides), and stores the
     resulting contours under ``results.boundaries[method_name][gtype]``.
+
+    ``vertex_contexts`` (``{gtype: GestureVertexContext}``) is required exactly
+    when the method declares ``requires_vertex_context`` (capability, not
+    identity): each gesture's context is passed as the ``vertex_context`` keyword.
+    Supplying contexts to a grid-only method, or omitting them (or one gesture's)
+    for a vertex-aware method, raises ``ValueError``.
     """
     method = get_method(params.boundary_method)
+    if method.requires_vertex_context:
+        if vertex_contexts is None:
+            raise ValueError(
+                f"boundary method {method.name!r} requires per-gesture vertex contexts "
+                "but none were supplied"
+            )
+        missing = sorted(set(prepared.per_gesture_grids) - set(vertex_contexts))
+        if missing:
+            raise ValueError(
+                f"boundary method {method.name!r}: no vertex context for gesture(s) {missing}"
+            )
+    elif vertex_contexts is not None:
+        raise ValueError(
+            f"boundary method {method.name!r} takes no vertex context, but contexts were supplied"
+        )
     schema_keys = {spec.key for spec in method.params_schema}
     base_params = {
         key: value
@@ -86,6 +108,8 @@ def extract_session_boundaries(
             gesture_params.update(
                 _tuned_overrides(prepared.per_gesture_params[gtype], schema_keys)
             )
+        if method.requires_vertex_context:
+            gesture_params["vertex_context"] = vertex_contexts[gtype]
         contour = method.compute(grid_u, grid_v, grid_z, **gesture_params)
         if contour is not None:
             validate_contour(contour)  # fail-fast at the fan-in boundary
