@@ -30,6 +30,7 @@ if str(_SRC) not in sys.path:
 
 from analysis.receptive_field_mapping.boundary.contract import (  # noqa: E402
     BoundaryContour,
+    LevelContour,
 )
 from analysis.receptive_field_mapping.data.rf_boundary_io import (  # noqa: E402
     boundary_contour_npz_path,
@@ -176,3 +177,88 @@ def test_partial_folder_missing_metadata_fails_fast(tmp_path: Path) -> None:
     boundary_run_metadata_path(tmp_path, "radial").unlink()
     with pytest.raises(FileNotFoundError):
         load_boundary_contours(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Nested levels round-trip
+# ---------------------------------------------------------------------------
+
+
+def _disc_mask(r: int, n: int = 15) -> np.ndarray:
+    i, j = np.mgrid[0:n, 0:n] - n // 2
+    return i**2 + j**2 <= r**2
+
+
+def _level(radius: float, mask: np.ndarray, *, censored: bool, islands: int = 0) -> LevelContour:
+    c = _circle_contour(radius=radius)
+    flags = np.zeros(c.shape[0], dtype=bool)
+    flags[:5] = censored
+    isl = tuple(_circle_contour(n=10 + k, radius=0.3) + np.array([3.0, 3.0 + k]) for k in range(islands))
+    isl_flags = tuple(np.arange(x.shape[0]) % 2 == 0 for x in isl)
+    return LevelContour(
+        contour_uv=c, area_uv=np.pi * radius**2, perimeter_uv=2 * np.pi * radius,
+        circularity=1.0, centroid_uv=(0.0, 0.0), peak_uv=(0.1, 0.2),
+        pca_major_uv=2 * radius, pca_minor_uv=2 * radius, pca_orientation_deg=0.0,
+        mean_iff_on_contour=3.0 / radius, iff_at_centroid=7.0, mask=mask,
+        level_value=10.0 / radius, censored=censored, censored_vertices=flags,
+        plateau_shape="cone", islands_uv=isl, islands_censored_vertices=isl_flags,
+    )
+
+
+def _make_leveled_contour() -> BoundaryContour:
+    levels = {
+        "core": _level(0.5, _disc_mask(1), censored=False),
+        "mid": _level(1.0, _disc_mask(3), censored=False, islands=1),
+        "foot": _level(2.0, _disc_mask(5), censored=True, islands=2),
+    }
+    top = levels["mid"]
+    return BoundaryContour(
+        contour_uv=top.contour_uv, area_uv=top.area_uv, perimeter_uv=top.perimeter_uv,
+        circularity=top.circularity, centroid_uv=top.centroid_uv, peak_uv=top.peak_uv,
+        pca_major_uv=top.pca_major_uv, pca_minor_uv=top.pca_minor_uv,
+        pca_orientation_deg=top.pca_orientation_deg,
+        mean_iff_on_contour=top.mean_iff_on_contour, iff_at_centroid=top.iff_at_centroid,
+        method_name="nested_levels",
+        diagnostic_fields={"nested_fit_p": np.asarray(4.0)},
+        levels=levels, primary_level="mid",
+    )
+
+
+def test_levels_roundtrip(tmp_path: Path) -> None:
+    original = _make_leveled_contour()
+    _save(tmp_path, "nested_levels", {"all": original, "tap": _make_contour("nested_levels")})
+    loaded = load_boundary_contours(tmp_path)["nested_levels"]
+
+    # a single-level contour of the same method stays single-level
+    assert len(loaded["tap"].levels) == 0 and loaded["tap"].primary_level is None
+
+    got = loaded["all"]
+    assert got.primary_level == "mid"
+    assert list(got.levels) == ["core", "mid", "foot"]
+    for name, lv in original.levels.items():
+        g = got.levels[name]
+        np.testing.assert_array_equal(g.contour_uv, lv.contour_uv)
+        np.testing.assert_array_equal(g.mask, lv.mask)
+        np.testing.assert_array_equal(g.censored_vertices, lv.censored_vertices)
+        assert g.censored is lv.censored
+        assert g.level_value == lv.level_value
+        assert g.plateau_shape == lv.plateau_shape
+        assert g.area_uv == lv.area_uv and g.iff_at_centroid == lv.iff_at_centroid
+        assert tuple(g.peak_uv) == tuple(lv.peak_uv)
+        assert len(g.islands_uv) == len(lv.islands_uv)
+        for a, b in zip(g.islands_uv, lv.islands_uv):
+            np.testing.assert_array_equal(a, b)
+        for a, b in zip(g.islands_censored_vertices, lv.islands_censored_vertices):
+            np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(got.contour_uv, original.levels["mid"].contour_uv)
+    assert float(got.diagnostic_fields["nested_fit_p"]) == 4.0
+
+
+def test_levels_keys_on_disk(tmp_path: Path) -> None:
+    _save(tmp_path, "nested_levels", {"all": _make_leveled_contour()})
+    with np.load(boundary_contour_npz_path(tmp_path, "nested_levels", _SESSION), allow_pickle=True) as d:
+        assert [str(x) for x in d["level_names_all"]] == ["core", "mid", "foot"]
+        assert str(d["primary_level_all"]) == "mid"
+        assert d["level_foot_mask_all"].dtype == bool
+        assert list(d["level_foot_islands_offsets_all"]) == [0, 10, 21]
+        assert d["level_core_islands_uv_all"].shape == (0, 2)

@@ -36,6 +36,8 @@ from analysis.receptive_field_mapping.boundary import (
     validate_contour,
 )
 from analysis.receptive_field_mapping.boundary import registry as _registry
+from analysis.receptive_field_mapping.boundary.contract import LevelContour
+from nested_levels_fixtures import synthetic_session
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +312,16 @@ def test_conformance_params_schema_is_paramspecs(method_under_test):
 
 
 def test_conformance_compute_satisfies_contract(method_under_test):
-    grid_u, grid_v, grid_z = _synthetic_grid()
-    result = method_under_test.compute(grid_u, grid_v, grid_z)
+    if method_under_test.requires_vertex_context:
+        # Vertex-aware methods get a self-consistent synthetic session (grid +
+        # GestureVertexContext built from per-touch data).
+        grid_u, grid_v, grid_z, ctx, _ = synthetic_session(
+            [dict(w=10.0, p=4.0, A=40.0, center=(60.0, 60.0))]
+        )
+        result = method_under_test.compute(grid_u, grid_v, grid_z, vertex_context=ctx)
+    else:
+        grid_u, grid_v, grid_z = _synthetic_grid()
+        result = method_under_test.compute(grid_u, grid_v, grid_z)
     # The contract is: compute returns a contract-satisfying contour OR None.
     if result is None:
         return
@@ -326,3 +336,135 @@ def test_dummy_positive_path_produces_valid_contour():
     assert result is not None
     validate_contour(result)
     assert result.has_diagnostic("dummy_field")
+
+
+# ---------------------------------------------------------------------------
+# Nested levels (multi-level contract)
+# ---------------------------------------------------------------------------
+
+
+def _level(mask: np.ndarray, radius: float, **overrides) -> LevelContour:
+    contour = _make_square_contour() * radius
+    fields = dict(
+        contour_uv=contour,
+        area_uv=np.pi * radius**2,
+        perimeter_uv=2.0 * np.pi * radius,
+        circularity=1.0,
+        centroid_uv=(0.0, 0.0),
+        peak_uv=(0.0, 0.0),
+        pca_major_uv=2.0 * radius,
+        pca_minor_uv=2.0 * radius,
+        pca_orientation_deg=0.0,
+        mean_iff_on_contour=1.0,
+        iff_at_centroid=2.0,
+        mask=mask,
+        level_value=float(radius),
+        censored=False,
+        censored_vertices=np.zeros(contour.shape[0], dtype=bool),
+        plateau_shape="flat",
+    )
+    fields.update(overrides)
+    return LevelContour(**fields)
+
+
+def _disc(r: int, n: int = 21) -> np.ndarray:
+    i, j = np.mgrid[0:n, 0:n] - n // 2
+    return i**2 + j**2 <= r**2
+
+
+def _leveled_contour(levels: dict | None = None, primary: str | None = "foot", **overrides):
+    if levels is None:
+        levels = {"core": _level(_disc(2), 1.0), "mid": _level(_disc(4), 2.0),
+                  "foot": _level(_disc(6), 3.0)}
+    top = levels[primary] if primary in levels else levels["foot"]
+    fields = {name: getattr(top, name) for name in (
+        "contour_uv", "area_uv", "perimeter_uv", "circularity", "centroid_uv", "peak_uv",
+        "pca_major_uv", "pca_minor_uv", "pca_orientation_deg", "mean_iff_on_contour",
+        "iff_at_centroid")}
+    fields.update(method_name="nested", levels=levels, primary_level=primary)
+    fields.update(overrides)
+    return BoundaryContour(**fields)
+
+
+def test_levels_default_empty_and_valid():
+    c = _make_valid_contour()
+    assert len(c.levels) == 0 and c.primary_level is None
+    validate_contour(_leveled_contour())
+
+
+def test_levels_are_immutable_and_ordered():
+    c = _leveled_contour()
+    assert list(c.levels) == ["core", "mid", "foot"]
+    with pytest.raises(TypeError):
+        c.levels["x"] = None  # type: ignore[index]
+
+
+def test_levels_nesting_violation_raises():
+    levels = {"core": _level(_disc(5), 1.0), "mid": _level(_disc(4), 2.0),
+              "foot": _level(_disc(6), 3.0)}
+    with pytest.raises(ValueError, match="nesting violated"):
+        validate_contour(_leveled_contour(levels))
+
+
+def test_primary_must_mirror_top_level():
+    with pytest.raises(ValueError, match="primary level"):
+        validate_contour(_leveled_contour(area_uv=123.0))
+    with pytest.raises(ValueError, match="primary level"):
+        validate_contour(_leveled_contour(contour_uv=_make_square_contour() * 9.0))
+    with pytest.raises(ValueError, match="not one of the levels"):
+        validate_contour(_leveled_contour(primary="toe"))
+
+
+def test_primary_without_levels_raises():
+    with pytest.raises(ValueError, match="no levels"):
+        validate_contour(_make_valid_contour(primary_level="foot"))
+
+
+@pytest.mark.parametrize(
+    "overrides, exc",
+    [
+        (dict(censored_vertices=np.zeros(5, dtype=bool)), ValueError),
+        (dict(censored_vertices=np.zeros(32, dtype=int)), TypeError),
+        (dict(plateau_shape="mesa"), ValueError),
+        (dict(censored=1), TypeError),
+        (dict(level_value=float("nan")), ValueError),
+        (dict(mask=np.zeros((21, 21), dtype=bool)), ValueError),
+        (dict(mask=np.ones((21, 21))), TypeError),
+        (dict(islands_uv=(_make_square_contour(),), islands_censored_vertices=()), ValueError),
+        (dict(islands_uv=(_make_square_contour(),),
+              islands_censored_vertices=(np.zeros(3, dtype=bool),)), ValueError),
+    ],
+)
+def test_malformed_level_raises(overrides, exc):
+    overrides = dict(overrides)
+    core_mask = overrides.pop("mask", _disc(2))
+    levels = {"core": _level(core_mask, 1.0, **overrides), "mid": _level(_disc(4), 2.0),
+              "foot": _level(_disc(6), 3.0)}
+    with pytest.raises(exc):
+        validate_contour(_leveled_contour(levels))
+
+
+def test_level_mask_shapes_must_agree():
+    levels = {"core": _level(_disc(2, 15), 1.0), "mid": _level(_disc(4), 2.0),
+              "foot": _level(_disc(6), 3.0)}
+    with pytest.raises(ValueError, match="shape"):
+        validate_contour(_leveled_contour(levels))
+
+
+def test_vertex_context_methods_produce_levels():
+    for method in all_methods():
+        if not method.requires_vertex_context:
+            continue
+        grid_u, grid_v, grid_z, ctx, _ = synthetic_session(
+            [dict(w=10.0, p=4.0, A=40.0, center=(60.0, 60.0))]
+        )
+        result = method.compute(grid_u, grid_v, grid_z, vertex_context=ctx)
+        assert result is not None and result.levels
+        validate_contour(result)
+
+
+def test_grid_only_methods_declare_no_vertex_context():
+    assert not DummyBoundaryMethod().requires_vertex_context
+    for name in ("radial", "gradient", "inflection"):
+        assert not get_method(name).requires_vertex_context
+    assert get_method("nested_levels").requires_vertex_context
