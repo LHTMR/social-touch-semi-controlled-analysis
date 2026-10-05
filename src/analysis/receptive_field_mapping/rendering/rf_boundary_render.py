@@ -36,6 +36,9 @@ from analysis.receptive_field_mapping.rendering.rf_population_map_renderer impor
     render_population_rf_map,
     render_population_rf_standalone_interpolated,
 )
+from analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer import (
+    render_level_contours_figure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +85,23 @@ def render_session_figures(
         )
         produced.append(png_path)
         print(f"[Population Response Fields] {session_id}: saved {png_path.name}")
+
+        # Multi-level methods (capability: the contour carries levels) also get
+        # the per-gesture level figure (core / mid / foot, censored runs dashed).
+        boundary = results.gesture_boundaries[gtype]
+        if boundary is not None and boundary.levels:
+            levels_path = aggregated_dir / f'{session_id}_rf_{results.boundary_method}_{gtype}.png'
+            render_level_contours_figure(
+                grid_u, grid_v, grid_z, boundary,
+                uv_to_mm=compute_uv_to_mm_scale(
+                    prepared.forearm_uv, prepared.slim_V, prepared.slim_faces,
+                ),
+                title=title,
+                output_path=levels_path,
+                cmap=params.cmap,
+            )
+            produced.append(levels_path)
+            print(f"[Population Response Fields] {session_id}: saved {levels_path.name}")
 
     return produced
 
