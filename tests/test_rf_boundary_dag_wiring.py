@@ -270,11 +270,13 @@ def test_stroke_axis_option_only_on_vertex_context_nodes(method):
         assert "use_manual_stroke_axis" not in options
 
 
-def test_nested_levels_yaml_values_equal_schema_defaults():
-    """The YAML node carries every nested_levels parameter at its declared default,
-    so the code defaults and the configured run cannot drift apart silently."""
-    method = boundary_registry.get_method("nested_levels")
-    options = _TASKS[_node_name("nested_levels")]["options"]
+@pytest.mark.parametrize("method_name", ["nested_levels", "area_curve"])
+def test_level_method_yaml_values_equal_schema_defaults(method_name):
+    """The YAML node carries every parameter of the multi-level methods at its
+    declared default, so the code defaults and the configured run cannot drift
+    apart silently."""
+    method = boundary_registry.get_method(method_name)
+    options = _TASKS[_node_name(method_name)]["options"]
     for spec in method.params_schema:
         assert spec.key in options, spec.key
         value = options[spec.key]

@@ -262,3 +262,43 @@ def test_levels_keys_on_disk(tmp_path: Path) -> None:
         assert d["level_foot_mask_all"].dtype == bool
         assert list(d["level_foot_islands_offsets_all"]) == [0, 10, 21]
         assert d["level_core_islands_uv_all"].shape == (0, 2)
+
+
+def test_area_curve_contour_roundtrip(tmp_path: Path) -> None:
+    """A real area_curve contour (levels, censored flags, islands, diagnostics)
+    survives the boundary NPZ unchanged."""
+    from analysis.receptive_field_mapping.boundary.methods.area_curve import AreaCurveMethod
+
+    u = np.linspace(-4.5, 4.5, 91)
+    gu, gv = np.meshgrid(u, u, indexing="ij")
+    r1 = np.hypot(gu + 2.0, gv)
+    r2 = np.hypot(gu - 2.5, gv)
+    z = (np.interp(r1, [0, 0.4, 1.4, 99], [30, 30, 8, 8])
+         + np.interp(r2, [0, 0.4, 1.2, 99], [22, 22, 0, 0])
+         + np.random.default_rng(0).normal(0, 0.5, gu.shape))
+    z[gu > 4.0] = np.nan  # an unobserved strip: censored vertices on the contours
+    original = AreaCurveMethod().compute(
+        gu, gv, z, uv_to_mm=5.0, area_curve_multi_peak=True,  # 0.5 mm cells
+    )
+    assert original is not None and len(original.levels["foot"].islands_uv) + len(
+        original.levels["core"].islands_uv) >= 1
+    _save(tmp_path, "area_curve", {"all": original})
+    got = load_boundary_contours(tmp_path)["area_curve"]["all"]
+    assert got.method_name == "area_curve" and got.primary_level == "foot"
+    assert list(got.levels) == ["core", "mid", "foot"]
+    for name, lv in original.levels.items():
+        g = got.levels[name]
+        np.testing.assert_array_equal(g.contour_uv, lv.contour_uv)
+        np.testing.assert_array_equal(g.mask, lv.mask)
+        np.testing.assert_array_equal(g.censored_vertices, lv.censored_vertices)
+        assert g.censored is lv.censored and g.level_value == lv.level_value
+        assert g.plateau_shape == lv.plateau_shape
+        assert len(g.islands_uv) == len(lv.islands_uv)
+        for a, b in zip(g.islands_uv, lv.islands_uv):
+            np.testing.assert_array_equal(a, b)
+        for a, b in zip(g.islands_censored_vertices, lv.islands_censored_vertices):
+            np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(got.contour_uv, original.levels["foot"].contour_uv)
+    assert set(got.diagnostic_fields) == set(original.diagnostic_fields)
+    for k, v in original.diagnostic_fields.items():
+        np.testing.assert_array_equal(got.diagnostic_fields[k], v)

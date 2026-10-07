@@ -170,6 +170,27 @@ def test_extraction_rejects_contexts_for_grid_methods():
                                    vertex_contexts=contexts)
 
 
+def test_extraction_passes_uv_to_mm_to_scale_methods(monkeypatch):
+    """area_curve (requires_uv_to_mm) receives the prepared mesh's UV -> mm scale."""
+    from analysis.receptive_field_mapping.boundary.registry import get_method
+
+    _, prepared, ctx, _ = _synthetic_stage()
+    method = get_method("area_curve")
+    seen = []
+    original = type(method).compute
+
+    def spy(self, grid_u, grid_v, grid_z, **params):
+        seen.append(params["uv_to_mm"])
+        return original(self, grid_u, grid_v, grid_z, **params)
+
+    monkeypatch.setattr(type(method), "compute", spy)
+    res = extract_session_boundaries(prepared, _params("area_curve"), method_params={})
+    assert seen == pytest.approx([ctx.uv_to_mm] * 3)  # one call per gesture, mesh scale
+    contours = res.boundaries["area_curve"]
+    assert set(contours) == {"all", "tap", "stroke"}
+    assert contours["all"] is not None and list(contours["all"].levels) == ["core", "mid", "foot"]
+
+
 # --------------------------------------------------------------------------- pipeline guard
 def _run(tmp_path, method, use_manual_stroke_axis):
     from analysis.receptive_field_mapping.pipelines.rf_population_response_field_pipeline import (
