@@ -261,7 +261,8 @@ tasks:
         spatial_configure_stroke_axis, touch_compute_series]
 
   # Boundary extraction fans out to one node per registered BoundaryMethod
-  # (radial / gradient / inflection / nested_levels). Each method renders per-session 2D RF heatmap
+  # (area_curve [default] / radial / gradient / inflection / nested_levels). Each method
+  # renders per-session 2D RF heatmap
   # PNGs + writes its own contour NPZ into its own subfolder, so methods never
   # overwrite each other:
   #   Output: 4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/
@@ -270,7 +271,7 @@ tasks:
   #
   # Shared options (neuron/threshold/visualization) are identical across method
   # nodes; the method-specific block below each is that method's declared
-  # params_schema (radial_* / gradient_* / inflection_sigma).
+  # params_schema (radial_* / gradient_* / inflection_sigma / nested_* / area_curve_*).
 
   # Radial foot-of-mountain (Hessian-λmax) detector. Depends on the RF-contour tuner
   # because its tuned per-(session, gesture) JSONs (use_tuned_params) override the
@@ -414,6 +415,55 @@ tasks:
       nested_primary_level: foot          # level mirrored by the top-level contour fields
     depends_on: [spatial_build_response_fields]
 
+  # DEFAULT boundary method. Nested core / mid / foot levels of the main hill read
+  # off the superlevel area curve t(r_eq) of the published map (r_eq = sqrt(area/pi),
+  # exact areas from a merge tree). The map is smoothed once (area_curve_sigma_mm);
+  # the curve is analysed only up to saturation (where the component starts being
+  # squeezed against unobserved skin); pl3 = 3-segment piecewise-linear fit: core =
+  # shoulder, foot = toe (censored = t(r_sat) when the flank is still falling at the
+  # data edge), mid = steepest descent. Needs no per-touch data (only the map and
+  # the mesh's UV -> mm scale). Writes <session>/area_curve/<session>_boundary.npz
+  # (levels + top-level = area_curve_primary_level) and
+  # aggregated/<session>_rf_area_curve_<gesture>.png.
+  spatial_extract_boundary__area_curve:
+    category: spatial_sensitivity
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      neuron_mode: iff
+      iff_metric: mean
+      min_overlap_pct: 25
+      median_filter_size:        # null = filter disabled; set a positive odd int to enable
+      heatmap_space: linear
+      cmap: inferno
+      flip_u: true
+      contour_color: red
+      circular_crop_margin: 0.0
+      use_tuned_params: false
+      # -- surface --
+      area_curve_sigma_mm: 2.0             # map smoothing sigma (mm, per axis, NaN-aware)
+      # -- levels --
+      area_curve_level_method: pl3         # pl3 | sg | deriv | logistic (how levels are read off t(r))
+      area_curve_n_r: 150                  # points of the uniform radius grid of t(r)
+      area_curve_flat_ratio: 0.35          # pl3: foot / plateau flat when |slope| <= ratio x |flank slope|
+      area_curve_min_foot_mm: 2.0          # profile needed beyond the foot (mm), else foot censored
+      area_curve_sigma_r_mm: 1.0           # smoothing of t(r) before derivatives (mm)
+      area_curve_min_seg_mm: 1.0           # min piecewise-linear segment length (mm)
+      # -- censoring --
+      area_curve_sat_frac: 0.5             # saturation: open boundary share < frac x running max
+      area_curve_n_sat_probe: 60           # radii probed along the curve for saturation
+      area_curve_cens_frac: 0.5            # level censored when >= frac of its boundary is unobserved
+      # -- peaks --
+      area_curve_multi_peak: false         # true = every significant peak (all peaks); false = main hill
+      area_curve_prom_frac: 0.2            # multi_peak: min prominence (x value range)
+      area_curve_prom_noise_k: 3.0         # multi_peak: min prominence (x robust noise SD)
+      area_curve_min_peak_area_mm2: 20.0   # multi_peak: min basin area of a secondary peak (mm^2)
+      # -- output --
+      area_curve_fill_holes: true          # fill holes inside each level mask
+      area_curve_primary_level: foot       # level mirrored by the top-level contour fields
+    depends_on: [spatial_build_response_fields]
+
   # Fan-in BARRIER: performs NO extraction. Its only role is to be the join point
   # every downstream consumer depends on, so they run once all enabled method nodes
   # above have completed. Adding a method = add its node name to depends_on here.
@@ -428,7 +478,8 @@ tasks:
       iff_metric: mean
     depends_on: [spatial_extract_boundary__radial, 
         spatial_extract_boundary__gradient, spatial_extract_boundary__inflection,
-        spatial_extract_boundary__nested_levels]
+        spatial_extract_boundary__nested_levels,
+        spatial_extract_boundary__area_curve]
 
   # Per-(session, gesture) RF-contour parameter tuning GUI: opens an interactive
   # PyQt5/PyVista viewer that lets the researcher tune the five radial

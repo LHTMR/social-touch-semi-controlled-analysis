@@ -23,12 +23,17 @@ its contours generically under ``BoundaryResults.boundaries[method_name]``.
 
 import logging
 
+import numpy as np
+
 from analysis.receptive_field_mapping.boundary.contract import validate_contour
 from analysis.receptive_field_mapping.boundary.registry import get_method
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryParams,
     BoundaryResults,
     PreparedBoundaryData,
+)
+from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
+    compute_uv_to_mm_scale,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,6 +80,10 @@ def extract_session_boundaries(
     identity): each gesture's context is passed as the ``vertex_context`` keyword.
     Supplying contexts to a grid-only method, or omitting them (or one gesture's)
     for a vertex-aware method, raises ``ValueError``.
+
+    A method declaring ``requires_uv_to_mm`` (capability) receives the session's
+    mm-per-UV-unit scale as the ``uv_to_mm`` keyword, computed once from the
+    prepared forearm mesh.
     """
     method = get_method(params.boundary_method)
     if method.requires_vertex_context:
@@ -92,6 +101,18 @@ def extract_session_boundaries(
         raise ValueError(
             f"boundary method {method.name!r} takes no vertex context, but contexts were supplied"
         )
+    uv_to_mm = None
+    if method.requires_uv_to_mm:
+        # Same scale as the vertex contexts and the figures (median 3-D / UV edge
+        # ratio of the prepared, aligned forearm mesh).
+        uv_to_mm = float(compute_uv_to_mm_scale(
+            prepared.forearm_uv, prepared.slim_V, prepared.slim_faces,
+        ))
+        if not (np.isfinite(uv_to_mm) and uv_to_mm > 0):
+            raise ValueError(
+                f"{prepared.session_id}: uv_to_mm must be a positive finite scale, "
+                f"got {uv_to_mm}"
+            )
     schema_keys = {spec.key for spec in method.params_schema}
     base_params = {
         key: value
@@ -110,6 +131,8 @@ def extract_session_boundaries(
             )
         if method.requires_vertex_context:
             gesture_params["vertex_context"] = vertex_contexts[gtype]
+        if method.requires_uv_to_mm:
+            gesture_params["uv_to_mm"] = uv_to_mm
         contour = method.compute(grid_u, grid_v, grid_z, **gesture_params)
         if contour is not None:
             validate_contour(contour)  # fail-fast at the fan-in boundary

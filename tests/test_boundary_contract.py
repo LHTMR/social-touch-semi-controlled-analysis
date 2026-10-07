@@ -321,7 +321,8 @@ def test_conformance_compute_satisfies_contract(method_under_test):
         result = method_under_test.compute(grid_u, grid_v, grid_z, vertex_context=ctx)
     else:
         grid_u, grid_v, grid_z = _synthetic_grid()
-        result = method_under_test.compute(grid_u, grid_v, grid_z)
+        extra = {"uv_to_mm": 30.0} if method_under_test.requires_uv_to_mm else {}
+        result = method_under_test.compute(grid_u, grid_v, grid_z, **extra)
     # The contract is: compute returns a contract-satisfying contour OR None.
     if result is None:
         return
@@ -465,6 +466,24 @@ def test_vertex_context_methods_produce_levels():
 
 def test_grid_only_methods_declare_no_vertex_context():
     assert not DummyBoundaryMethod().requires_vertex_context
-    for name in ("radial", "gradient", "inflection"):
+    for name in ("area_curve", "radial", "gradient", "inflection"):
         assert not get_method(name).requires_vertex_context
     assert get_method("nested_levels").requires_vertex_context
+
+
+def test_only_area_curve_requires_uv_to_mm():
+    assert not DummyBoundaryMethod().requires_uv_to_mm
+    for method in all_methods():
+        assert method.requires_uv_to_mm is (method.name == "area_curve")
+
+
+def test_scale_methods_produce_levels():
+    grid_u, grid_v, grid_z = _synthetic_grid()
+    for method in all_methods():
+        if not method.requires_uv_to_mm:
+            continue
+        with pytest.raises(ValueError, match="uv_to_mm"):
+            method.compute(grid_u, grid_v, grid_z)
+        result = method.compute(grid_u, grid_v, grid_z, uv_to_mm=30.0)  # 60 mm wide grid
+        assert result is not None and list(result.levels) == ["core", "mid", "foot"]
+        validate_contour(result)

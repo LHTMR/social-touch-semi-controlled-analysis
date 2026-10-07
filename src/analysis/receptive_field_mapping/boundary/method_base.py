@@ -136,6 +136,18 @@ class BoundaryMethod(ABC):
         """
         return False
 
+    @property
+    def requires_uv_to_mm(self) -> bool:
+        """Capability: does :meth:`compute` need the grid's physical scale?
+
+        ``False`` (default) for methods that work in grid / UV units. A method
+        returning ``True`` receives the session's mm-per-UV-unit scale (a positive
+        float, the forearm mesh's median 3-D / UV edge ratio) as the ``uv_to_mm``
+        keyword of :meth:`compute` (the extraction layer computes it from the
+        prepared mesh).
+        """
+        return False
+
     @abstractmethod
     def compute(
         self,
