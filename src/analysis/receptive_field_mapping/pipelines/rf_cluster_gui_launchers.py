@@ -15,7 +15,6 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
     SPATIAL_CONFIGURE_SLIM_UV,
     SPATIAL_CONFIGURE_STROKE_AXIS,
-    SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
     SPATIAL_PRECOMPUTE_SLIM_UV,
     SPATIAL_SET_CAMERA,
@@ -30,6 +29,11 @@ from analysis.pipeline.shared_constants import (
     resolve_single_touch_npz,
     single_touch_npz_filename,
 )
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+    boundary_session_extract_dir,
+)
+from analysis.receptive_field_mapping.data.rf_boundary_types import DEFAULT_BOUNDARY_METHOD
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.touch_analytics.pipeline_shared import session_id_from_path
 
@@ -473,6 +477,20 @@ def launch_gallery_viewer(
     app.exec_()
 
 
+def surface_viewer_npz_path(database_path: Path, iff_metric: str, session_id: str) -> Path:
+    """Grid NPZ the RF Surface Viewer reads: the DEFAULT boundary method's copy.
+
+    Since the per-method fan-out, ``population_response_fields.npz`` is written
+    inside each ``<method>/`` folder (the grids are method-independent). The viewer
+    reads the copy of :data:`DEFAULT_BOUNDARY_METHOD` (``area_curve``).
+    """
+    return boundary_response_fields_npz_path(
+        boundary_session_extract_dir(Path(database_path), iff_metric, session_id),
+        DEFAULT_BOUNDARY_METHOD,
+        session_id,
+    )
+
+
 def launch_rf_surface_viewer(
     input_items: List[Tuple[Path, Path]],
     neuron_mode: str = "iff",
@@ -481,7 +499,8 @@ def launch_rf_surface_viewer(
     """Launch the RF Surface Viewer for all sessions in input_items.
 
     Resolves the per-session ``_population_response_fields.npz`` produced by
-    ``run_population_response_field_extraction`` and opens the ``RFSurfaceViewer`` window.
+    ``run_population_response_field_extraction`` (the default boundary method's
+    copy, see :func:`surface_viewer_npz_path`) and opens the ``RFSurfaceViewer`` window.
     Raises ``ValueError`` if the NPZ is absent for any session (fail-fast).
     Blocks until the user closes the window.
 
@@ -504,11 +523,7 @@ def launch_rf_surface_viewer(
     sessions: List[Tuple[str, Path]] = []
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
-        npz_path = (
-            analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
-            / f"iff_{iff_metric}" / session_id
-            / f"{session_id}_population_response_fields.npz"
-        )
+        npz_path = surface_viewer_npz_path(database_path, iff_metric, session_id)
         if not npz_path.exists():
             raise ValueError(
                 f"launch_rf_surface_viewer: vertex NPZ not found for session "
