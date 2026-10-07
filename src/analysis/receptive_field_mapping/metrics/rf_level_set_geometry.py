@@ -1,7 +1,8 @@
 """Level-set geometry of a gridded hill: merge tree, join levels, pseudo-radius.
 
-Pure grid helpers used by the ``nested_levels`` boundary method
-(:mod:`analysis.receptive_field_mapping.metrics.rf_nested_levels_boundary`). All
+Pure grid helpers used by the ``nested_levels`` and ``area_curve`` boundary methods
+(:mod:`~analysis.receptive_field_mapping.metrics.rf_nested_levels_boundary`,
+:mod:`~analysis.receptive_field_mapping.metrics.rf_area_curve_boundary`). All
 arrays are ``(R, C)`` grids with axis 0 = U and axis 1 = V; cells are allowed to be
 non-square (``cell_mm = (du_mm, dv_mm)``). Connectivity is 8-neighbour throughout.
 
@@ -33,6 +34,7 @@ from scipy import ndimage
 __all__ = [
     "EIGHT_CONNECTIVITY",
     "merge_tree",
+    "merge_tree_area",
     "join_levels",
     "pseudo_radius",
     "boundary_fractions",
@@ -59,6 +61,22 @@ def merge_tree(f: np.ndarray, region: np.ndarray) -> list[dict]:
     Returns a list of ``dict(idx, value, saddle, prominence, survivor)`` sorted by
     prominence (descending); ``idx`` is the flat (C-order) cell index.
     """
+    return merge_tree_area(f, region)["peaks"]
+
+
+def merge_tree_area(f: np.ndarray, region: np.ndarray, track: int | None = None) -> dict:
+    """:func:`merge_tree` plus the superlevel area of one tracked cell's component.
+
+    Same union-find sweep as :func:`merge_tree`. When ``track`` (a flat C-order
+    cell index inside ``region``) is given, ``area_track[k]`` is the cell count of
+    the component holding ``track`` after the ``k``-th cell (in descending ``f``
+    order) has been added, ``0`` before ``track`` itself is added. This is the
+    exact superlevel area curve ``A(t)`` of the hill containing ``track``.
+
+    Returns ``dict(values, order, area_track, peaks)``: ``values`` = ``f`` of the
+    region cells in descending order, ``order`` = their flat indices, ``peaks`` =
+    the :func:`merge_tree` list. ``area_track`` is all zeros when ``track`` is None.
+    """
     H, W = f.shape
     flat = f.ravel()
     reg = region.ravel()
@@ -67,6 +85,8 @@ def merge_tree(f: np.ndarray, region: np.ndarray) -> list[dict]:
         raise ValueError("merge_tree: empty region")
     if not np.all(np.isfinite(flat[order])):
         raise ValueError("merge_tree: non-finite values inside region")
+    if track is not None and not reg[track]:
+        raise ValueError(f"merge_tree: tracked cell {track} is outside the region")
     order = order[np.argsort(-flat[order], kind="stable")]
     parent = np.full(H * W, -1, dtype=np.int64)
     size = np.zeros(H * W, dtype=np.int64)
@@ -82,7 +102,8 @@ def merge_tree(f: np.ndarray, region: np.ndarray) -> list[dict]:
             parent[a], a = r, parent[a]
         return r
 
-    for p in order:
+    area_track = np.zeros(order.size, dtype=np.int64)
+    for k, p in enumerate(order):
         parent[p] = p
         size[p] = 1
         peak[p] = p
@@ -113,6 +134,8 @@ def merge_tree(f: np.ndarray, region: np.ndarray) -> list[dict]:
                     parent[young] = old
                     size[old] += size[young]
                     cmin[old] = min(cmin[old], cmin[young], flat[p])
+        if track is not None and parent[track] >= 0:
+            area_track[k] = size[find(track)]
     roots = {find(int(p)) for p in order}
     peaks = []
     for pk, sad in deaths.items():
@@ -123,7 +146,7 @@ def merge_tree(f: np.ndarray, region: np.ndarray) -> list[dict]:
         peaks.append(dict(idx=pk, value=float(flat[pk]), saddle=float(cmin[r]),
                           prominence=float(flat[pk] - cmin[r]), survivor=True))
     peaks.sort(key=lambda d: -d["prominence"])
-    return peaks
+    return dict(values=flat[order], order=order, area_track=area_track, peaks=peaks)
 
 
 def join_levels(o: np.ndarray, region: np.ndarray, peak: tuple[int, int]) -> np.ndarray:

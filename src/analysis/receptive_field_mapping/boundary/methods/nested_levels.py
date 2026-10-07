@@ -27,7 +27,6 @@ like the other methods; every other error propagates.
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any, Sequence
 
 import numpy as np
@@ -42,18 +41,12 @@ from analysis.receptive_field_mapping.boundary.method_base import (
 )
 from analysis.receptive_field_mapping.boundary.methods._common import resolve_params
 from analysis.receptive_field_mapping.boundary.vertex_context import GestureVertexContext
-from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
-    compute_contour_pca,
-    compute_polygon_area,
-    compute_polygon_centroid,
-    compute_polygon_perimeter,
-    contour_pixels_to_uv,
-    sample_grid_along_contour,
-    sample_grid_at_uv_point,
+from analysis.receptive_field_mapping.boundary.methods._levels import (
+    level_contours_from_masks,
+    leveled_boundary_contour,
 )
-from analysis.receptive_field_mapping.metrics.rf_level_set_geometry import (
-    contour_censored_flags,
-    mask_island_contours,
+from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
+    contour_pixels_to_uv,
 )
 from analysis.receptive_field_mapping.metrics.rf_nested_levels_boundary import (
     LEVEL_ORDER,
@@ -137,29 +130,6 @@ def nested_params_from_schema(resolved: dict) -> NestedLevelsParams:
     return NestedLevelsParams(**kwargs)
 
 
-def _polygon_fields(contour_rc, grid_u, grid_v, grid_z, peak_uv):
-    """The 11 geometric fields of one polygon (same helpers as the inflection method)."""
-    contour_uv = contour_pixels_to_uv(contour_rc, grid_u, grid_v)
-    area_uv = compute_polygon_area(contour_uv)
-    perimeter_uv = compute_polygon_perimeter(contour_uv)
-    circularity = 4.0 * math.pi * area_uv / perimeter_uv ** 2 if perimeter_uv > 0 else float("nan")
-    centroid_uv = compute_polygon_centroid(contour_uv)
-    major, minor, orient = compute_contour_pca(contour_uv)
-    return dict(
-        contour_uv=contour_uv,
-        area_uv=float(area_uv),
-        perimeter_uv=float(perimeter_uv),
-        circularity=float(circularity),
-        centroid_uv=(float(centroid_uv[0]), float(centroid_uv[1])),
-        peak_uv=peak_uv,
-        pca_major_uv=float(major),
-        pca_minor_uv=float(minor),
-        pca_orientation_deg=float(orient),
-        mean_iff_on_contour=float(sample_grid_along_contour(grid_z, contour_rc)),
-        iff_at_centroid=float(sample_grid_at_uv_point(grid_z, grid_u, grid_v, centroid_uv)),
-    )
-
-
 def build_level_contours(
     res: NestedLevelsResult,
     grid_u: np.ndarray,
@@ -167,31 +137,18 @@ def build_level_contours(
     grid_z: np.ndarray,
 ) -> dict[str, LevelContour]:
     """Masks of a :class:`NestedLevelsResult` -> ordered ``{level: LevelContour}``."""
-    pk = np.array([[res.main_peak[0], res.main_peak[1]]], dtype=float)
-    pk_uv = contour_pixels_to_uv(pk, grid_u, grid_v)[0]
-    peak_uv = (float(pk_uv[0]), float(pk_uv[1]))
-    levels: dict[str, LevelContour] = {}
-    for name in LEVEL_ORDER:
-        mask = res.masks[name]
-        islands = mask_island_contours(mask)
-        main_idx = [i for i, (comp, _) in enumerate(islands) if comp[res.main_peak]]
-        if len(main_idx) != 1:
-            raise ValueError(f"level {name!r}: the main peak is not in exactly one island")
-        main_comp, main_rc = islands[main_idx[0]]
-        others = [rc for i, (_, rc) in enumerate(islands) if i != main_idx[0]]
-        levels[name] = LevelContour(
-            **_polygon_fields(main_rc, grid_u, grid_v, grid_z, peak_uv),
-            mask=mask.copy(),
-            level_value=float(res.fit.level_values[name]),
-            censored=bool(res.level_censored[name]),
-            censored_vertices=contour_censored_flags(main_rc, mask, res.observed),
-            plateau_shape=res.plateau_shape,
-            islands_uv=tuple(contour_pixels_to_uv(rc, grid_u, grid_v) for rc in others),
-            islands_censored_vertices=tuple(
-                contour_censored_flags(rc, mask, res.observed) for rc in others
-            ),
-        )
-    return levels
+    return level_contours_from_masks(
+        level_order=LEVEL_ORDER,
+        masks=res.masks,
+        level_values=res.fit.level_values,
+        level_censored=res.level_censored,
+        main_peak=res.main_peak,
+        observed=res.observed,
+        plateau_shape=res.plateau_shape,
+        grid_u=grid_u,
+        grid_v=grid_v,
+        grid_z=grid_z,
+    )
 
 
 def _diagnostics(res: NestedLevelsResult, grid_u, grid_v) -> dict[str, np.ndarray]:
@@ -254,21 +211,6 @@ class NestedLevelsMethod(BoundaryMethod):
             logger.warning("nested_levels: no boundary — %s", exc)
             return None
         levels = build_level_contours(res, grid_u, grid_v, grid_z)
-        top = levels[primary]
-        return BoundaryContour(
-            contour_uv=top.contour_uv,
-            area_uv=top.area_uv,
-            perimeter_uv=top.perimeter_uv,
-            circularity=top.circularity,
-            centroid_uv=top.centroid_uv,
-            peak_uv=top.peak_uv,
-            pca_major_uv=top.pca_major_uv,
-            pca_minor_uv=top.pca_minor_uv,
-            pca_orientation_deg=top.pca_orientation_deg,
-            mean_iff_on_contour=top.mean_iff_on_contour,
-            iff_at_centroid=top.iff_at_centroid,
-            method_name=self.name,
-            diagnostic_fields=_diagnostics(res, grid_u, grid_v),
-            levels=levels,
-            primary_level=primary,
+        return leveled_boundary_contour(
+            levels, primary, self.name, _diagnostics(res, grid_u, grid_v),
         )
