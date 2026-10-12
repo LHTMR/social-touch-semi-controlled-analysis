@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from ruamel.yaml import YAML
 
@@ -341,6 +341,109 @@ class LocationSettings:
 
 
 @dataclass(frozen=True)
+class DescriptiveMapConfig:
+    """Settings of the descriptive layer: map construction, cells, intervals."""
+
+    #: A vertex enters the support of a map when at least this many of the
+    #: subset's touches have a value there.
+    support_min_touches: int
+    support_min_touches_sensitivity: tuple[int, ...]
+    #: SD of the Gaussian smoothing on the support (3-D distance), and the variants.
+    smoothing_sigma_mm: float
+    smoothing_sigma_sensitivity_mm: tuple[float, ...]
+    smoothing_truncate: float
+    #: Cleaned vertices further than this from their raw scan vertex are left out.
+    max_clean_to_raw_mm: float
+    #: The RF region is the part of the map above this fraction of its contrast that holds the peak.
+    floor_fraction: float
+    #: A cell (contactor x touch subset) is described only with this many touches from this many trials.
+    cell_min_touches: int
+    cell_min_trials: int
+    #: Subset families that are built, described under the sensitivity variants, and given an interval.
+    cell_families: tuple[str, ...]
+    sensitivity_families: tuple[str, ...]
+    interval_families: tuple[str, ...]
+    #: Blocks needed for a block bootstrap, and for a leave-one-block-out range.
+    bootstrap_min_blocks: int
+    leave_one_out_min_blocks: int
+    n_bootstrap: int
+    interval_level: float
+    seed: int
+
+    _KEYS = (
+        "support_min_touches", "support_min_touches_sensitivity", "smoothing_sigma_mm",
+        "smoothing_sigma_sensitivity_mm", "smoothing_truncate", "max_clean_to_raw_mm", "floor_fraction",
+        "cell_min_touches", "cell_min_trials", "cell_families", "sensitivity_families", "interval_families",
+        "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_level", "seed",
+    )
+    FAMILIES = ("gesture", "direction", "speed", "direction_speed")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "DescriptiveMapConfig":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+
+        def positive_int(key: str) -> int:
+            value = _require_int(mapping[key], f"{where}.{key}")
+            if value < 1:
+                raise ValueError(f"{where}.{key} must be >= 1, got {value}.")
+            return value
+
+        def families(key: str) -> tuple[str, ...]:
+            value = mapping[key]
+            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+                raise ValueError(f"{where}.{key} must be a list of family names.")
+            names = tuple(_require_str(v, f"{where}.{key}[{i}]") for i, v in enumerate(value))
+            unknown = [n for n in names if n not in cls.FAMILIES]
+            if unknown or len(set(names)) != len(names):
+                raise ValueError(f"{where}.{key}: unknown or repeated family in {names}; known {cls.FAMILIES}.")
+            return names
+
+        def int_list(key: str) -> tuple[int, ...]:
+            numbers = _require_number_list(mapping[key], f"{where}.{key}")
+            if any(v != round(v) or v < 1 for v in numbers):
+                raise ValueError(f"{where}.{key} must hold integers >= 1, got {numbers}.")
+            return tuple(int(v) for v in numbers)
+
+        config = cls(
+            support_min_touches=positive_int("support_min_touches"),
+            support_min_touches_sensitivity=int_list("support_min_touches_sensitivity"),
+            smoothing_sigma_mm=_require_positive(mapping["smoothing_sigma_mm"], f"{where}.smoothing_sigma_mm"),
+            smoothing_sigma_sensitivity_mm=_require_number_list(
+                mapping["smoothing_sigma_sensitivity_mm"], f"{where}.smoothing_sigma_sensitivity_mm"),
+            smoothing_truncate=_require_positive(mapping["smoothing_truncate"], f"{where}.smoothing_truncate"),
+            max_clean_to_raw_mm=_require_non_negative(mapping["max_clean_to_raw_mm"], f"{where}.max_clean_to_raw_mm"),
+            floor_fraction=_require_fraction(mapping["floor_fraction"], f"{where}.floor_fraction"),
+            cell_min_touches=positive_int("cell_min_touches"),
+            cell_min_trials=positive_int("cell_min_trials"),
+            cell_families=families("cell_families"),
+            sensitivity_families=families("sensitivity_families"),
+            interval_families=families("interval_families"),
+            bootstrap_min_blocks=positive_int("bootstrap_min_blocks"),
+            leave_one_out_min_blocks=positive_int("leave_one_out_min_blocks"),
+            n_bootstrap=positive_int("n_bootstrap"),
+            interval_level=_require_fraction(mapping["interval_level"], f"{where}.interval_level"),
+            seed=_require_int(mapping["seed"], f"{where}.seed"),
+        )
+        if config.support_min_touches in config.support_min_touches_sensitivity:
+            raise ValueError(f"{where}: support_min_touches is repeated in its sensitivity list.")
+        if config.smoothing_sigma_mm in config.smoothing_sigma_sensitivity_mm or any(
+                v <= 0 for v in config.smoothing_sigma_sensitivity_mm):
+            raise ValueError(f"{where}: smoothing_sigma_sensitivity_mm must be > 0 and not repeat smoothing_sigma_mm.")
+        for key in ("sensitivity_families", "interval_families"):
+            extra = [n for n in getattr(config, key) if n not in config.cell_families]
+            if extra:
+                raise ValueError(f"{where}.{key} names families that are not in cell_families: {extra}.")
+        if not config.leave_one_out_min_blocks >= 3 or config.bootstrap_min_blocks < config.leave_one_out_min_blocks:
+            raise ValueError(
+                f"{where}: need 3 <= leave_one_out_min_blocks <= bootstrap_min_blocks, got "
+                f"{config.leave_one_out_min_blocks}, {config.bootstrap_min_blocks}.")
+        if config.n_bootstrap < 20:
+            raise ValueError(f"{where}.n_bootstrap must be >= 20, got {config.n_bootstrap}.")
+        return config
+
+
+@dataclass(frozen=True)
 class RFDriverConfig:
     """Everything the package needs to find and validate its inputs."""
 
@@ -362,6 +465,7 @@ class RFDriverConfig:
     curvature: CurvatureSettings
     descriptors: DescriptorConfig
     location: LocationSettings
+    descriptive_maps: DescriptiveMapConfig
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -371,7 +475,8 @@ class RFDriverConfig:
         "expected_rf_estimator", "expected_depth_weight_alpha",
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
-        "plausible_ranges", "curvature", "descriptors", "location", "session_touch_counts",
+        "plausible_ranges", "curvature", "descriptors", "location", "descriptive_maps",
+        "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -447,6 +552,8 @@ class RFDriverConfig:
             curvature=CurvatureSettings.from_mapping(mapping["curvature"], f"{where}.curvature"),
             descriptors=DescriptorConfig.from_mapping(mapping["descriptors"], f"{where}.descriptors"),
             location=LocationSettings.from_mapping(mapping["location"], f"{where}.location"),
+            descriptive_maps=DescriptiveMapConfig.from_mapping(
+                mapping["descriptive_maps"], f"{where}.descriptive_maps"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)

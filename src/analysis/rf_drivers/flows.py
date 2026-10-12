@@ -4,13 +4,16 @@
   one row per session and RF-region fraction, and the per-radius fits.
 * :func:`run_map_descriptors`: one tidy table of the map descriptors of the
   stored ``all``, ``tap`` and ``stroke`` maps of every session.
+* :func:`run_descriptive_maps`: the descriptive layer, the smoothed neural and
+  contact-exposure maps of every cell (contactor x touch subset) and their
+  descriptors (:mod:`analysis.rf_drivers.describe`).
 
-Both read the pipeline's outputs and write only under
+All read the pipeline's outputs and write only under
 ``config.output_analysed_dir`` (``<data_root>/4_analysed - rf_drivers``), which
 the config refuses to place inside an input folder. An existing output file is
 never replaced unless ``overwrite`` is true.
 
-The maps described are the stored ones: no smoothing, no exposure matching. The
+The first two describe the stored maps: no smoothing, no exposure matching. The
 support of a map is either every vertex that holds a value (``stored``) or the
 vertices the pipeline keeps when it thresholds the map (``min_overlap``); the
 descriptor table carries both, labelled.
@@ -18,19 +21,27 @@ descriptor table carries both, labelled.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import subprocess
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from analysis.rf_drivers.config import RFDriverConfig
 from analysis.rf_drivers.curvature import boundary_distance_mm
+from analysis.rf_drivers.describe import SETTLED_STATISTIC, describe_session, mesh_geometry
 from analysis.rf_drivers.descriptors import describe_map
 from analysis.rf_drivers.io.mesh import SessionMesh, load_session_mesh
 from analysis.rf_drivers.io.response_fields import SUPPORT_RULES, StoredResponseFields, load_response_fields
 from analysis.rf_drivers.io.scan_cloud import ScanCloud, load_scan_cloud
+from analysis.rf_drivers.io.touch_maps import SingleTouchMaps, load_single_touch_maps
+from analysis.rf_drivers.io.touch_table import load_touch_table
 from analysis.rf_drivers.location_predictors import location_predictor_rows, require_same_mesh
 
 logger = logging.getLogger(__name__)
@@ -40,6 +51,12 @@ LOCATION_TABLE = "rf_location_predictors.csv"
 CURVATURE_BY_RADIUS_TABLE = "rf_curvature_by_radius.csv"
 DESCRIPTOR_DIRNAME = "20_map_descriptors"
 DESCRIPTOR_TABLE = "rf_map_descriptors.csv"
+
+DESCRIPTIVE_DIRNAME = "30_descriptive_maps"
+DESCRIPTIVE_CELLS_TABLE = "descriptive_cells.csv"
+DESCRIPTIVE_TABLE = "descriptive_map_descriptors.csv"
+DESCRIPTIVE_MAPS_DIRNAME = "maps"
+MANIFEST_FILENAME = "run_manifest.json"
 
 #: Gesture subsets whose stored maps are described.
 DESCRIPTOR_GESTURES: tuple[str, ...] = ("all", "tap", "stroke")
@@ -176,3 +193,131 @@ def run_map_descriptors(config: RFDriverConfig, *, overwrite: bool) -> Path:
         logger.info("[RF drivers] %s: map descriptors written (%d rows so far).", session_id, len(rows))
     pd.DataFrame(rows).to_csv(path, index=False)
     return path
+
+
+# ---------------------------------------------------------------------------
+# Descriptive layer
+# ---------------------------------------------------------------------------
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 22), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def code_commit() -> dict:
+    """Commit of this checkout and whether the working tree differs from it."""
+    folder = Path(__file__).resolve().parent
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True, check=True)
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=folder,
+                            capture_output=True, text=True, check=True)
+    return {"commit": commit.stdout.strip(), "working_tree_modified": bool(status.stdout.strip())}
+
+
+def write_manifest(folder: Path, config: RFDriverConfig, inputs: dict[str, list[Path]], extra: dict) -> Path:
+    """``run_manifest.json``: the code, the config and the inputs a folder's tables were made from.
+
+    Inputs are identified by size and modification time, and by sha256 when
+    smaller than 64 MB (the 1 kHz series and the frame-level files are not hashed).
+    """
+    described = {}
+    for session_id, paths in inputs.items():
+        entries = []
+        for path in paths:
+            stat = path.stat()
+            entry = {"path": str(path), "size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            if stat.st_size < (1 << 26):
+                entry["sha256"] = file_sha256(path)
+            entries.append(entry)
+        described[session_id] = entries
+    manifest = {"code": code_commit(), "config_sha256": hashlib.sha256(repr(config).encode("utf-8")).hexdigest(),
+                "config": repr(config), "inputs": described, **extra}
+    path = folder / MANIFEST_FILENAME
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=1)
+    return path
+
+
+def load_touch_inputs(config: RFDriverConfig, session_id: str) -> tuple[SingleTouchMaps, SessionMesh, pd.DataFrame]:
+    """Per-touch maps, cleaned mesh and touch table of one session."""
+    ranges = config.plausible_ranges
+    maps = load_single_touch_maps(
+        config.single_touch_maps_npz(session_id), config.single_touch_summary_json(session_id),
+        session_id=session_id, iff_metric=config.iff_metric, expected_rf_estimator=config.expected_rf_estimator,
+        expected_depth_weight_alpha=config.expected_depth_weight_alpha,
+        expected_neuron_mode=config.expected_neuron_mode,
+        expected_n_touches=config.expected_n_touches(session_id), value_range=ranges.iff_hz)
+    mesh = load_session_mesh(
+        config.slim_uv_npz(session_id), config.raw_vertices_npy(session_id), session_id=session_id,
+        expected_n_raw_vertices=maps.n_vertices,
+        clean_to_raw_max_distance_mm=config.clean_to_raw_max_distance_mm,
+        mesh_extent_range_mm=ranges.mesh_extent_mm, mesh_edge_median_range_mm=ranges.mesh_edge_median_mm)
+    touch_table = load_touch_table(
+        config.series_csv(session_id), session_id=session_id,
+        expected_n_touches=config.expected_n_touches(session_id),
+        contact_depth_range_mm=ranges.contact_depth_mm, contact_area_range_mm2=ranges.contact_area_mm2,
+        hand_speed_range_mm_s=ranges.hand_speed_mm_s, iff_range_hz=ranges.iff_hz,
+        touch_duration_range_s=ranges.touch_duration_s)
+    return maps, mesh, touch_table
+
+
+def descriptive_inputs(config: RFDriverConfig, session_id: str) -> list[Path]:
+    return [config.single_touch_maps_npz(session_id), config.single_touch_summary_json(session_id),
+            config.slim_uv_npz(session_id), config.raw_vertices_npy(session_id), config.series_csv(session_id)]
+
+
+def descriptive_settings(config: RFDriverConfig):
+    """Descriptor settings of the descriptive layer: the configured ones with its own floor."""
+    return config.descriptors.settings(floor_fraction=config.descriptive_maps.floor_fraction)
+
+
+def _descriptive_session(arguments: tuple[RFDriverConfig, str, bool]) -> tuple[str, list[dict], list[dict], dict]:
+    config, session_id, with_intervals = arguments
+    maps, mesh, touch_table = load_touch_inputs(config, session_id)
+    cells, rows, arrays = describe_session(
+        session_id, maps, touch_table, mesh_geometry(mesh), config.descriptive_maps, descriptive_settings(config),
+        statistics={SETTLED_STATISTIC: maps.values}, with_intervals=with_intervals)
+    return session_id, cells, rows, arrays
+
+
+def run_descriptive_maps(
+    config: RFDriverConfig, *, overwrite: bool, with_intervals: bool, n_workers: int,
+) -> tuple[Path, Path, Path]:
+    """Write the cell table, the descriptor table and the primary maps of every session.
+
+    Returns ``(descriptive_cells.csv, descriptive_map_descriptors.csv, maps
+    folder)``. Sessions are processed in ``n_workers`` processes.
+    """
+    if n_workers < 1:
+        raise ValueError(f"n_workers must be >= 1, got {n_workers}.")
+    cells_path, table_path, _ = _output_paths(
+        config, DESCRIPTIVE_DIRNAME, (DESCRIPTIVE_CELLS_TABLE, DESCRIPTIVE_TABLE, MANIFEST_FILENAME), overwrite)
+    maps_dir = cells_path.parent / DESCRIPTIVE_MAPS_DIRNAME
+    map_paths = {sid: maps_dir / f"{sid}_descriptive_maps.npz" for sid in config.session_ids}
+    existing = [str(path) for path in map_paths.values() if path.exists()]
+    if existing and not overwrite:
+        raise FileExistsError(f"Output file(s) already exist and overwrite is False: {existing}")
+    maps_dir.mkdir(exist_ok=True)
+    jobs = [(config, session_id, with_intervals) for session_id in config.session_ids]
+    cells, rows = [], []
+    if n_workers == 1:
+        results = map(_descriptive_session, jobs)
+    else:
+        executor = ProcessPoolExecutor(max_workers=n_workers)
+        results = executor.map(_descriptive_session, jobs)
+    for session_id, session_cells, session_rows, arrays in results:
+        cells.extend(session_cells)
+        rows.extend(session_rows)
+        np.savez_compressed(map_paths[session_id], **arrays)
+        logger.info("[RF drivers] %s: %d cells, %d descriptor rows.", session_id, len(session_cells),
+                    len(session_rows))
+    if n_workers > 1:
+        executor.shutdown()
+    pd.DataFrame(cells).to_csv(cells_path, index=False)
+    pd.DataFrame(rows).to_csv(table_path, index=False)
+    write_manifest(cells_path.parent, config,
+                   {sid: descriptive_inputs(config, sid) for sid in config.session_ids},
+                   {"stage": DESCRIPTIVE_DIRNAME, "with_intervals": with_intervals})
+    return cells_path, table_path, maps_dir

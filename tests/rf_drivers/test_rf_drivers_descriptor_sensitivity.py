@@ -47,7 +47,7 @@ def test_smoothing_known_answers():
     (dict(observed=np.ones(4, dtype=np.int64)), "one length"),
     (dict(values=np.array([1.0, np.nan, 1.0, 1.0])), "non-finite"),
     (dict(weights=np.array([1.0, 0.0, 1.0, 1.0])), "> 0 on the observed"),
-    (dict(positions_mm=np.zeros((4, 3))), "positions_mm"),
+    (dict(positions_mm=np.zeros((4, 4))), "positions_mm"),
     (dict(sigma_mm=0.0), "sigma_mm"),
     (dict(truncate=-1.0), "sigma_mm and truncate"),
 ])

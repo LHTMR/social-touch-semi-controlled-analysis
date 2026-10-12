@@ -16,7 +16,7 @@ difference from the noise-free reference processed in the same way (the bias)
 and the SD across replicates, with the share of replicates in which the
 descriptor was censored or undefined.
 
-Both can be run on the map as it is or after :func:`smooth_on_support`, the
+Both can be run on the map as it is or after :func:`~analysis.rf_drivers.maps.smooth_on_support`, the
 exposure-weighted Gaussian smoothing of ``07_analysis_design.md`` 2.2, and the
 second on the whole stored support or on the pipeline's minimum-overlap
 support. Smoothing and support are choices under review; they are here only so
@@ -30,11 +30,10 @@ from typing import Optional, Sequence
 import numpy as np
 import pandas as pd
 from numpy import ndarray
-from scipy.sparse import coo_matrix
-from scipy.spatial import cKDTree
 
 from analysis.rf_drivers.curvature import Surface, boundary_distance_mm
 from analysis.rf_drivers.descriptors import DescriptorSettings, MapDescription, describe_map
+from analysis.rf_drivers.maps import smooth_on_support
 from analysis.rf_drivers.simulate import (
     GroundTruthRF, SessionSpec, SyntheticSession, TrialSpec, simulate_session,
 )
@@ -44,57 +43,6 @@ SENSITIVITY_SESSION_ID = "2030-01-03_ST93-01"
 STROKE_AXIS: tuple[float, float] = (0.0, 1.0)
 NO_SMOOTHING = "none"
 STORED_SUPPORT = "stored"
-
-
-def smooth_on_support(
-    values: ndarray,
-    observed: ndarray,
-    weights: ndarray,
-    positions_mm: ndarray,
-    *,
-    sigma_mm: float,
-    truncate: float,
-) -> ndarray:
-    """Weighted Gaussian average over the observed vertices within ``truncate * sigma_mm``.
-
-    ``M_v = sum_u k(|x_u - x_v|) w_u m_u / sum_u k(|x_u - x_v|) w_u`` over observed
-    ``u``, with ``k`` a Gaussian of SD ``sigma_mm`` in the chart. Unobserved
-    vertices contribute nothing and receive NaN.
-    """
-    values = np.asarray(values, dtype=np.float64)
-    observed = np.asarray(observed)
-    weights = np.asarray(weights, dtype=np.float64)
-    positions = np.asarray(positions_mm, dtype=np.float64)
-    n = len(values)
-    if values.ndim != 1 or observed.dtype != np.bool_ or observed.shape != (n,) or weights.shape != (n,):
-        raise ValueError("values, observed (bool) and weights must be 1-D arrays of one length.")
-    if positions.shape != (n, 2) or not np.all(np.isfinite(positions)):
-        raise ValueError(f"positions_mm must be finite ({n}, 2), got shape {positions.shape}.")
-    if not observed.any():
-        raise ValueError("The map has no observed vertex (empty support).")
-    if not np.all(np.isfinite(values[observed])):
-        raise ValueError("Observed vertices hold non-finite values.")
-    if not np.all(np.isfinite(weights[observed])) or np.any(weights[observed] <= 0):
-        raise ValueError("weights must be finite and > 0 on the observed vertices.")
-    if not (np.isfinite(sigma_mm) and sigma_mm > 0 and np.isfinite(truncate) and truncate > 0):
-        raise ValueError(f"sigma_mm and truncate must be finite and > 0, got {sigma_mm}, {truncate}.")
-
-    ids = np.flatnonzero(observed)
-    points = positions[ids]
-    pairs = cKDTree(points).query_pairs(truncate * sigma_mm, output_type="ndarray")
-    distance = np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)
-    kernel = np.exp(-0.5 * (distance / sigma_mm) ** 2)
-    m = len(ids)
-    diagonal = np.arange(m)
-    matrix = coo_matrix(
-        (np.concatenate([kernel, kernel, np.ones(m)]),
-         (np.concatenate([pairs[:, 0], pairs[:, 1], diagonal]), np.concatenate([pairs[:, 1], pairs[:, 0], diagonal]))),
-        shape=(m, m),
-    ).tocsr()
-    w = weights[ids]
-    smoothed = np.full(n, np.nan)
-    smoothed[ids] = (matrix @ (w * values[ids])) / (matrix @ w)
-    return smoothed
 
 
 # ---------------------------------------------------------------------------

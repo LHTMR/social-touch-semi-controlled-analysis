@@ -673,6 +673,7 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         "curvature": section(template.curvature),
         "descriptors": section(template.descriptors),
         "location": section(template.location),
+        "descriptive_maps": section(template.descriptive_maps),
         "session_touch_counts": counts,
     }
     config_path = root / CONFIG_FILENAME

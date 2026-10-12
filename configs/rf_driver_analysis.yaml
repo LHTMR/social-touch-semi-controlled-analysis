@@ -87,6 +87,36 @@ location:
   scan_rigid_max_residual_mm: 0.18
   min_faces_facing_camera: 0.95
 
+# Descriptive layer (11_analysis_design_v2.md section 6): maps of touch subsets
+# beside their contact-exposure maps. No descriptor is read from a stored map.
+descriptive_maps:
+  # Support of a map: vertices where at least this many of the subset's touches have a value.
+  support_min_touches: 5
+  support_min_touches_sensitivity: [3, 10]
+  # Gaussian smoothing on the support (3-D distance), normalised by exposure x skin area.
+  smoothing_sigma_mm: 2.0
+  smoothing_sigma_sensitivity_mm: [1.0, 3.0]
+  smoothing_truncate: 3.0
+  # A cleaned vertex further than this from its raw scan vertex (hole filling) is left out.
+  max_clean_to_raw_mm: 1.5
+  # RF region = connected part above this fraction of the contrast that holds the peak.
+  floor_fraction: 0.5
+  # A cell (contactor x touch subset) needs this many touches from this many trials.
+  cell_min_touches: 20
+  cell_min_trials: 2
+  # gesture: all / tap / stroke; direction: stroke_proximal / stroke_distal;
+  # speed: strokes of one instructed speed; direction_speed: both.
+  cell_families: [gesture, direction, speed, direction_speed]
+  sensitivity_families: [gesture]
+  interval_families: [gesture]
+  # Whole blocks are resampled: a percentile interval from this many blocks,
+  # a leave-one-block-out range from fewer, nothing below the second number.
+  bootstrap_min_blocks: 7
+  leave_one_out_min_blocks: 3
+  n_bootstrap: 200
+  interval_level: 0.95
+  seed: 20261012
+
 # Sessions and the number of touches each must hold.
 session_touch_counts:
   2022-06-14_ST13-01: 576
