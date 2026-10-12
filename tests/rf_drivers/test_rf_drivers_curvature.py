@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation
 
 from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 from analysis.rf_drivers.curvature import (
-    Surface, axial_angle_deg, boundary_distance_mm, estimate_curvature, long_axis_from_contour,
+    CurvatureFitError, FitFailure, Surface, axial_angle_deg, boundary_distance_mm, estimate_curvature, long_axis_from_contour,
     long_axis_from_vertices, mean_axial_direction, region_curvature_summary, rf_region_curvature_columns,
     rigid_motion, skin_curvature_columns,
 )
@@ -504,3 +504,32 @@ def test_rigid_motion_recovers_the_camera_position():
         rigid_motion(cam_frame, cam_frame * [1.0, 1.0, -1.0], max_residual_mm=0.2)
     with pytest.raises(ValueError, match="matched"):
         rigid_motion(cam_frame, pipeline_frame[:-1], max_residual_mm=0.2)
+    # A flat cloud fits its mirror image as well as itself; the proper rotation is still returned.
+    flat = cam_frame * [1.0, 1.0, 0.0] + [0.0, 0.0, 600.0]
+    R_flat, t_flat, residual_flat = rigid_motion(flat, flat @ rot.T + shift, max_residual_mm=0.2)
+    assert np.allclose(R_flat, rot, atol=1e-9) and np.allclose(t_flat, shift, atol=1e-6) and residual_flat < 1e-9
+    assert np.linalg.det(R_flat) == pytest.approx(1.0)
+
+
+def test_fit_failures_carry_a_reason_code():
+    """What depends on the surface around the query raises CurvatureFitError with its reason;
+    what depends on the arguments stays a plain ValueError."""
+    p = make_patch("plane", rng(31), half_width=30.0, pitch=1.3)
+    surface = Surface(p.points, p.faces)
+    common = dict(method="jet", degree=2, neighbourhood="euclidean", max_snap_mm=3.0, min_points=20)
+    with pytest.raises(CurvatureFitError) as too_few:
+        estimate_curvature(surface, p.query_xyz, 2.0, p.normal_xyz, **common)
+    assert too_few.value.reason is FitFailure.TOO_FEW_POINTS and isinstance(too_few.value, ValueError)
+    with pytest.raises(CurvatureFitError) as ambiguous:
+        estimate_curvature(surface, p.query_xyz, 8.0, np.array([1.0, 0.0, 0.0]), **common)
+    assert ambiguous.value.reason is FitFailure.AMBIGUOUS_ORIENTATION
+    line = Surface(np.column_stack([np.linspace(-10, 10, 60), np.zeros(60), np.zeros(60)]))
+    with pytest.raises(CurvatureFitError) as collinear:
+        estimate_curvature(line, np.zeros(3), 8.0, np.array([0.0, 0.0, 1.0]), **common)
+    assert collinear.value.reason is FitFailure.COLLINEAR_NEIGHBOURHOOD
+    with pytest.raises(ValueError, match="radius_mm") as argument:
+        estimate_curvature(surface, p.query_xyz, -1.0, p.normal_xyz, **common)
+    assert not isinstance(argument.value, CurvatureFitError)
+    assert {f.value for f in FitFailure} == {
+        "too_few_points_in_ball", "collinear_neighbourhood", "ambiguous_outward_orientation",
+        "ill_conditioned_fit", "empty_outer_annulus"}

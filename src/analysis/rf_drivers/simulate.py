@@ -29,6 +29,9 @@ Model
 * **Per-touch maps**: the settled estimator, per touch and vertex,
   ``sum_frames(w * IFF) / n_pen`` with ``w = (p / max_u p) ** alpha``, and the
   maximum IFF over the same frames; written with their frame counts and weights.
+* **Scan clouds**: the raw scan as a PLY in the session's frame and the same
+  points in the frame of a depth camera placed ``CAMERA_DISTANCE_MM`` outside
+  the skin (camera at the origin, looking along +z), as the merged folders hold.
 
 Nothing here reads or writes the experimental data: :func:`write_synthetic_dataset`
 refuses any root that already holds a file.
@@ -71,6 +74,7 @@ from analysis.rf_drivers.io.neuron_table import (
     unit_name_and_participant,
 )
 from analysis.rf_drivers.io.response_fields import RESPONSE_FIELD_GESTURES
+from analysis.rf_drivers.io.scan_cloud import PLY_FORMAT, ply_hash
 from analysis.rf_drivers.io.touch_table import (
     GESTURES,
     INSTRUCTED_CONTACTORS,
@@ -93,6 +97,11 @@ CONFIG_FILENAME = "rf_driver_analysis.yaml"
 
 # Non-contact samples written before and after the contact of every touch (ms).
 _PADDING_FRAMES = 20
+
+#: Distance of the synthetic depth camera from the patch centre, on the outer side (mm).
+CAMERA_DISTANCE_MM = 450.0
+# The camera is not on the patch normal: it sits off-axis by these chart offsets (mm).
+_CAMERA_OFFSET_AB = (15.0, -25.0)
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +244,8 @@ class SyntheticSession:
     true_k1: float                      # principal curvatures at the patch centre, 1/mm
     true_k2: float
     interior_xyz: ndarray               # a point on the inner side of the skin
+    camera_position_xyz: ndarray        # depth camera, on the outer side
+    camera_rotation: ndarray            # (3, 3): session frame = camera frame @ rotation.T + camera position
     true_rate_hz: ndarray               # (N,) g at every cleaned vertex
     touches: pd.DataFrame               # one row per touch: key, trial index, labels, geometry, frame counts
     series: pd.DataFrame                # the 1 kHz table (SERIES_COLUMNS)
@@ -274,6 +285,26 @@ def _spike_train(rate_hz: ndarray, iff_mode: str, rng: np.random.Generator) -> t
     for previous, current, following in zip(times[:-1], times[1:], list(times[2:]) + [len(rate_hz)]):
         iff[current:following] = SAMPLING_RATE_HZ / (current - previous)
     return spikes.astype(np.float64), iff
+
+
+def _camera_pose() -> tuple[ndarray, ndarray]:
+    """(position, rotation) of the synthetic camera in the session frame.
+
+    The patches have their outward normal along +z at the origin. The camera
+    looks at the origin: its +z axis points from the camera to the patch, so
+    every scan point has a positive depth.
+    """
+    position = np.array([_CAMERA_OFFSET_AB[0], _CAMERA_OFFSET_AB[1], CAMERA_DISTANCE_MM])
+    z_axis = -position / np.linalg.norm(position)
+    x_axis = np.cross([0.0, 1.0, 0.0], z_axis)
+    x_axis = x_axis / np.linalg.norm(x_axis)
+    y_axis = np.cross(z_axis, x_axis)
+    return position, np.stack([x_axis, y_axis, z_axis], axis=1)
+
+
+def camera_frame_points(points: ndarray, camera_position_xyz: ndarray, camera_rotation: ndarray) -> ndarray:
+    """Session-frame points expressed in the camera frame (inverse of ``p = c @ R.T + t``)."""
+    return (np.asarray(points, dtype=np.float64) - camera_position_xyz) @ camera_rotation
 
 
 def simulate_session(spec: SessionSpec) -> SyntheticSession:
@@ -420,9 +451,11 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
     touches = pd.DataFrame(touch_rows)
     response_fields = _build_response_fields(spec.session_id, vertices, faces, chart, raw_of_clean,
                                              rf_data["mean"], touches)
+    camera_position, camera_rotation = _camera_pose()
     return SyntheticSession(
         spec=spec, vertices=vertices, faces=faces, chart_ab=chart, raw_vertices=raw_vertices,
         clean_to_raw=raw_of_clean, true_k1=patch.k1, true_k2=patch.k2, interior_xyz=patch.interior_xyz,
+        camera_position_xyz=camera_position, camera_rotation=camera_rotation,
         true_rate_hz=spec.rf.rate(chart), touches=touches, series=pd.concat(series_parts, ignore_index=True),
         touch_id_map=touch_id_map, rf_data=rf_data, rf_n_penetrating_frames=rf_n_pen,
         rf_weight_sum=rf_weight_sum, rf_n_eff=rf_n_eff, response_fields=response_fields,
@@ -478,6 +511,28 @@ def _sha256(*parts: bytes) -> str:
     return digest.hexdigest()
 
 
+def write_ply_points(ply_path: Path, points: ndarray, *, with_normals: bool) -> None:
+    """Write a point cloud as Open3D does: doubles ``x y z`` (then ``nx ny nz``), then ``uchar`` colours."""
+    points = np.asarray(points, dtype=np.float64)
+    fields = [("x", "<f8"), ("y", "<f8"), ("z", "<f8")]
+    if with_normals:
+        fields += [("nx", "<f8"), ("ny", "<f8"), ("nz", "<f8")]
+    fields += [("red", "u1"), ("green", "u1"), ("blue", "u1")]
+    table = np.zeros(len(points), dtype=np.dtype(fields))
+    table["x"], table["y"], table["z"] = points[:, 0], points[:, 1], points[:, 2]
+    if with_normals:
+        table["nz"] = -1.0                      # towards the camera; no reader of this package uses it
+    for channel in ("red", "green", "blue"):
+        table[channel] = 180
+    type_names = {"<f8": "double", "u1": "uchar"}
+    header = ["ply", f"format {PLY_FORMAT}", "comment Created by Open3D", f"element vertex {len(points)}"]
+    header += [f"property {type_names[kind]} {name}" for name, kind in fields]
+    header.append("end_header")
+    with open(ply_path, "wb") as handle:
+        handle.write(("\n".join(header) + "\n").encode("ascii"))
+        handle.write(table.tobytes())
+
+
 def _write_session(session: SyntheticSession, data_root: Path) -> None:
     spec, sid = session.spec, session.spec.session_id
     analysed = data_root / ANALYSED_ROOT
@@ -485,6 +540,13 @@ def _write_session(session: SyntheticSession, data_root: Path) -> None:
     merged = data_root / MERGED_ROOT / sid
     merged.mkdir(parents=True)
     np.save(merged / f"{sid}_forearm_vertices.npy", session.raw_vertices)
+    scan_ply = merged / f"{sid}_forearm.ply"
+    write_ply_points(scan_ply, session.raw_vertices, with_normals=False)
+    (merged / "forearm_deduped").mkdir()
+    write_ply_points(
+        merged / "forearm_deduped" / f"{sid}_forearm.ply",
+        camera_frame_points(session.raw_vertices, session.camera_position_xyz, session.camera_rotation),
+        with_normals=True)
 
     slim = analysed / SPATIAL_PRECOMPUTE_SLIM_UV / sid
     slim.mkdir(parents=True)
@@ -493,7 +555,7 @@ def _write_session(session: SyntheticSession, data_root: Path) -> None:
         slim / f"{sid}_slim_uv.npz",
         V=session.vertices, F=session.faces.astype(np.int32), uv=session.chart_ab,
         center_vid=np.int32(centre_vid), boundary_vid=np.int32(0), ply_mtime=np.float64(0.0),
-        ply_hash=_sha256(session.raw_vertices.tobytes()), rf_npz_mtime=np.float64(0.0),
+        ply_hash=ply_hash(scan_ply), rf_npz_mtime=np.float64(0.0),
         centroid_3d=session.vertices[centre_vid], mesh_method="bpa",
         config_hash=_sha256(repr(spec).encode("utf-8")),
     )
