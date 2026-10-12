@@ -33,7 +33,11 @@ from analysis.receptive_field_mapping.data.rf_boundary_io import (
     boundary_response_fields_npz_path,
     boundary_session_extract_dir,
 )
-from analysis.receptive_field_mapping.data.rf_boundary_types import DEFAULT_BOUNDARY_METHOD
+from analysis.receptive_field_mapping.boundary.registry import params_schema_of
+from analysis.receptive_field_mapping.data.rf_boundary_types import (
+    DEFAULT_BOUNDARY_METHOD,
+    BoundaryParams,
+)
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.touch_analytics.pipeline_shared import session_id_from_path
 
@@ -644,6 +648,56 @@ def launch_slim_uv_config_viewer(
     app.exec_()
 
 
+#: Radial seed keys the ``spatial_tune_rf_contours`` node passes in
+#: ``dag_defaults``. The tuner GUI seeds an un-tuned (session, gesture) from the
+#: ``radial`` method's declared schema defaults
+#: (:func:`~analysis.receptive_field_mapping.data.rf_contour_params_io.defaults_from_boundary_params`),
+#: not from these values.
+CONTOUR_TUNING_RADIAL_SEED_KEYS = (
+    "radial_gauss_sigma",
+    "radial_hess_sigma",
+    "radial_envelope_smooth_sigma",
+)
+
+
+def contour_tuning_boundary_params(dag_defaults: dict) -> BoundaryParams:
+    """Build the stage-level :class:`BoundaryParams` that seed the contour tuner.
+
+    ``BoundaryParams`` no longer carries the radial-detector scalars (they moved
+    onto the ``radial`` method's ``params_schema``) and the tuner seeds them from
+    that schema. The DAG node still lists radial seeds, so each must equal the
+    schema default the GUI actually uses: a differing value would be silently
+    ignored, so it raises instead. ``neuron_mode`` is never read by the tuner; it
+    is a required ``BoundaryParams`` field, not a data fallback.
+    """
+    required = (
+        "iff_metric", "min_overlap_pct", "median_filter_size",
+        *CONTOUR_TUNING_RADIAL_SEED_KEYS,
+    )
+    missing = [k for k in required if k not in dag_defaults]
+    if missing:
+        raise KeyError(f"contour tuning: dag_defaults is missing key(s) {missing}")
+    schema_defaults = {spec.key: spec.default for spec in params_schema_of("radial")}
+    differing = {
+        k: (dag_defaults[k], schema_defaults[k])
+        for k in CONTOUR_TUNING_RADIAL_SEED_KEYS
+        if float(dag_defaults[k]) != float(schema_defaults[k])
+    }
+    if differing:
+        raise ValueError(
+            "contour tuning: the tuner seeds the radial scalars from the 'radial' "
+            "method's schema defaults, but spatial_tune_rf_contours sets other "
+            f"values {{key: (dag, schema)}} = {differing}. Make them equal, or "
+            "change the radial method's ParamSpec defaults."
+        )
+    return BoundaryParams(
+        neuron_mode="iff",
+        min_overlap_pct=dag_defaults["min_overlap_pct"],
+        median_filter_size=dag_defaults["median_filter_size"],
+        iff_metric=dag_defaults["iff_metric"],
+    )
+
+
 def launch_rf_contour_tuning_viewer(
     missing_items: List[Tuple[Path, Path]],
     dag_defaults: dict,
@@ -669,8 +723,9 @@ def launch_rf_contour_tuning_viewer(
         DAG-level defaults.  Required keys: ``iff_metric`` (str) and the five
         global contour parameters (``min_overlap_pct``, ``median_filter_size``,
         ``radial_gauss_sigma``, ``radial_hess_sigma``,
-        ``radial_envelope_smooth_sigma``), used to seed a session/gesture that
-        has no saved JSON.
+        ``radial_envelope_smooth_sigma``). The radial three must equal the
+        ``radial`` schema defaults the GUI seeds from (see
+        :func:`contour_tuning_boundary_params`; raises otherwise).
 
     Raises
     ------
@@ -678,7 +733,6 @@ def launch_rf_contour_tuning_viewer(
         If ``missing_items`` is empty or a session's response-fields NPZ is
         absent (fail-fast — the tuner cannot preview a session without it).
     """
-    from analysis.receptive_field_mapping.data.rf_boundary_types import BoundaryParams
     from analysis.receptive_field_mapping.data.rf_contour_params_io import (
         contour_params_root,
     )
@@ -692,19 +746,7 @@ def launch_rf_contour_tuning_viewer(
         raise ValueError("launch_rf_contour_tuning_viewer: no sessions to display.")
 
     iff_metric = dag_defaults["iff_metric"]
-
-    # Global boundary params used only to seed the five sliders for an un-tuned
-    # (session, gesture).  neuron_mode is irrelevant to contour tuning (never read
-    # by the GUI) — it is a required BoundaryParams field, not a data fallback.
-    boundary_params = BoundaryParams(
-        neuron_mode="iff",
-        min_overlap_pct=dag_defaults["min_overlap_pct"],
-        median_filter_size=dag_defaults["median_filter_size"],
-        radial_gauss_sigma=dag_defaults["radial_gauss_sigma"],
-        radial_hess_sigma=dag_defaults["radial_hess_sigma"],
-        radial_envelope_smooth_sigma=dag_defaults["radial_envelope_smooth_sigma"],
-        iff_metric=iff_metric,
-    )
+    boundary_params = contour_tuning_boundary_params(dag_defaults)
 
     sessions: list[dict] = []
     for csv_path, database_path in missing_items:
