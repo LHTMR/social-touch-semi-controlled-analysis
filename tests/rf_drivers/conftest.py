@@ -19,6 +19,9 @@ from analysis.rf_drivers.interpreter_guard import require_own_checkout
 
 REAL_DATA_ENV_VAR = "RF_DRIVERS_CONFIG"
 
+# Nothing here draws, but a test imports the pipeline's heatmap code, which imports pyplot.
+os.environ.setdefault("MPLBACKEND", "Agg")
+
 require_own_checkout()
 
 
@@ -46,3 +49,16 @@ def real_data_config():
         raise FileNotFoundError(f"data_root of {config_path} does not exist: {config.data_root}")
     return config
 
+
+# ----------------------------------------------------------------- synthetic data set
+@pytest.fixture(scope="session")
+def synthetic_dataset(tmp_path_factory):
+    """(config, specs) of a three-session synthetic data set written to a temporary folder."""
+    from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
+    from analysis.rf_drivers.simulate import write_synthetic_dataset
+    from rf_drivers_fixtures import synthetic_specs
+
+    specs = synthetic_specs()
+    root = tmp_path_factory.mktemp("rf_drivers_synthetic")
+    config_path = write_synthetic_dataset(root, specs, load_config(DEFAULT_CONFIG_PATH))
+    return load_config(config_path), specs

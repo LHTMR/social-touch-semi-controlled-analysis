@@ -90,6 +90,105 @@ def test_mean_over_touches_fail_fast():
             mean_over_touches(maps, bad)
 
 
+def test_mean_over_touches_equals_the_pipeline_heatmap(synthetic_dataset):
+    """``mean_over_touches`` re-implements ``compute_rf_heatmap`` (not importable from the
+    package without the boundary code); the two must give the same map, vertex for vertex."""
+    from analysis.receptive_field_mapping.data.rf_population_heatmap import compute_rf_heatmap
+
+    config, specs = synthetic_dataset
+    maps, _, _ = load_session(config, specs[1].session_id)
+    per_touch_vertices = [maps.vertex_ids[maps.touch_slice(i)] for i in range(maps.n_touches)]
+    per_touch_values = [maps.values[maps.touch_slice(i)] for i in range(maps.n_touches)]
+    for touch_indices in (np.arange(maps.n_touches), np.arange(0, maps.n_touches, 3)):
+        ours = mean_over_touches(maps, touch_indices)
+        theirs = compute_rf_heatmap(list(touch_indices), per_touch_vertices, per_touch_values, maps.n_vertices)
+        assert np.array_equal(np.isnan(theirs), ~ours.defined)
+        assert np.allclose(theirs[ours.defined], ours.values[ours.defined], rtol=0, atol=1e-12)
+
+
+# ----------------------------------------------------------------- the gate on synthetic sessions
+def test_gate_passes_on_every_synthetic_session(synthetic_dataset):
+    config, specs = synthetic_dataset
+    for spec in specs:
+        result = run_parity_gate(config, spec.session_id)
+        assert result.passed
+        assert result.max_abs_difference_hz <= 1e-12
+        assert result.n_defined_only_stored == 0 and result.n_defined_only_rebuilt == 0
+        assert result.n_defined_both == result.n_defined_stored == result.n_defined_rebuilt > 100
+        assert result.n_touches == 19 and result.max_clean_to_raw_distance_mm == 0.0
+        require_all_map_parity(result)
+    with pytest.raises(ValueError, match="session_touch_counts"):
+        run_parity_gate(config, "2030-01-03_ST93-01")
+
+
+def test_rebuilt_map_reaches_the_clean_mesh_through_the_raw_ids(synthetic_dataset):
+    """The raw scan lists the vertices in another order than the mesh: reading a raw id as a
+    mesh id must not pass the gate."""
+    config, specs = synthetic_dataset
+    maps, mesh, stored = load_session(config, specs[0].session_id)
+    raw_map = mean_over_touches(maps, np.arange(maps.n_touches))
+    on_mesh = to_clean_mesh(raw_map, mesh)
+    assert np.array_equal(on_mesh.defined, stored.has_estimate("all"))
+    assert not np.array_equal(raw_map.defined, stored.has_estimate("all"))
+    with pytest.raises(ValueError, match="raw scan has"):
+        to_clean_mesh(dataclasses.replace(raw_map, values=raw_map.values[:-1]), mesh)
+
+
+def test_gate_reports_a_value_discrepancy(synthetic_dataset):
+    config, specs = synthetic_dataset
+    maps, mesh, stored = load_session(config, specs[0].session_id)
+    vertex = int(np.flatnonzero(stored.has_estimate("all"))[5])
+    heatmap = stored.heatmap_pre_threshold["all"].copy()
+    heatmap[vertex] += 1e-6
+    off = dataclasses.replace(stored, heatmap_pre_threshold={**stored.heatmap_pre_threshold, "all": heatmap})
+    result = compare_all_map(maps, mesh, off, **TOLERANCES)
+    assert not result.passed
+    assert result.max_abs_difference_hz == pytest.approx(1e-6, rel=1e-3)
+    assert result.vertex_of_max_difference == vertex and result.definition_mismatch_fraction == 0.0
+    with pytest.raises(ValueError, match=f"at cleaned-mesh vertex {vertex} "):
+        require_all_map_parity(result)
+
+
+def test_gate_reports_a_definition_discrepancy(synthetic_dataset):
+    config, specs = synthetic_dataset
+    maps, mesh, stored = load_session(config, specs[0].session_id)
+    defined = np.flatnonzero(stored.has_estimate("all"))
+    n_removed = int(np.ceil(0.01 * mesh.n_vertices))                     # 1 % of the mesh, tolerance 0.5 %
+    heatmap = stored.heatmap_pre_threshold["all"].copy()
+    heatmap[defined[:n_removed]] = np.nan
+    off = dataclasses.replace(stored, heatmap_pre_threshold={**stored.heatmap_pre_threshold, "all": heatmap})
+    result = compare_all_map(maps, mesh, off, **TOLERANCES)
+    assert not result.passed and result.max_abs_difference_hz == 0.0
+    assert result.n_defined_only_rebuilt == n_removed and result.n_defined_only_stored == 0
+    assert result.definition_mismatch_fraction == pytest.approx(n_removed / mesh.n_vertices)
+    with pytest.raises(ValueError, match=f"in the rebuilt map only at {n_removed}"):
+        require_all_map_parity(result)
+    # a mismatch inside the tolerance passes, and is still reported
+    heatmap = stored.heatmap_pre_threshold["all"].copy()
+    heatmap[defined[0]] = np.nan
+    near = dataclasses.replace(stored, heatmap_pre_threshold={**stored.heatmap_pre_threshold, "all": heatmap})
+    result = compare_all_map(maps, mesh, near, **TOLERANCES)
+    assert result.passed and result.n_defined_only_rebuilt == 1
+
+
+def test_gate_refuses_inputs_that_do_not_belong_together(synthetic_dataset):
+    config, specs = synthetic_dataset
+    maps, mesh, stored = load_session(config, specs[0].session_id)
+    other_maps, _, _ = load_session(config, specs[1].session_id)
+    with pytest.raises(ValueError, match="different sessions"):
+        compare_all_map(other_maps, mesh, stored, **TOLERANCES)
+    with pytest.raises(ValueError, match="built from the 'mean' per-touch file"):
+        compare_all_map(dataclasses.replace(maps, iff_metric="max"), mesh, stored, **TOLERANCES)
+    moved = dataclasses.replace(mesh, surface=Surface(mesh.vertices + [0.0, 0.0, 1.0], mesh.faces))
+    with pytest.raises(ValueError, match="not on the mesh"):
+        compare_all_map(maps, moved, stored, **TOLERANCES)
+    with pytest.raises(ValueError, match="the per-touch file holds"):
+        compare_all_map(maps, mesh, dataclasses.replace(stored, n_touches={**stored.n_touches, "all": 18}),
+                        **TOLERANCES)
+    with pytest.raises(ValueError, match="footprints index"):
+        compare_all_map(dataclasses.replace(maps, n_vertices=maps.n_vertices + 1), mesh, stored, **TOLERANCES)
+
+
 # ----------------------------------------------------------------- real data (opt-in)
 @pytest.mark.rf_drivers_real_data
 @pytest.mark.parametrize("session_id", SHIPPED.session_ids)
