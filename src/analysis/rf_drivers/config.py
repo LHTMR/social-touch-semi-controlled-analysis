@@ -82,6 +82,20 @@ def _require_positive(value: object, where: str) -> float:
     return number
 
 
+def _require_non_negative(value: object, where: str) -> float:
+    number = _require_number(value, where)
+    if not number >= 0:
+        raise ValueError(f"{where} must be >= 0, got {number}.")
+    return number
+
+
+def _require_fraction(value: object, where: str) -> float:
+    number = _require_number(value, where)
+    if not 0 < number < 1:
+        raise ValueError(f"{where} must lie strictly between 0 and 1, got {number}.")
+    return number
+
+
 def _require_range(value: object, where: str) -> tuple[float, float]:
     if isinstance(value, (str, Mapping)) or not hasattr(value, "__len__") or len(value) != 2:
         raise ValueError(f"{where} must be a [low, high] pair, got {value!r}.")
@@ -184,8 +198,143 @@ class CurvatureSettings:
 
 
 @dataclass(frozen=True)
+class DescriptorConfig:
+    """Thresholds of the map descriptors (``descriptors.DescriptorSettings``) and
+    the pipeline's minimum-overlap support rule used as a labelled variant."""
+
+    level_fractions: tuple[float, ...]
+    floor_fraction: float
+    background_quantile: float
+    censor_edge_share: float
+    scan_edge_contact_mm: float
+    scan_edge_band_mm: float
+    scan_truncated_area_fraction: float
+    max_floor_area_fraction: float
+    orientation_min_elongation: float
+    hotspot_persistence_fraction: float
+    hotspot_min_basin_area_mm2: float
+    #: A vertex is in the ``min_overlap`` support when at least this percentage
+    #: of the subset's touches contacted it (the pipeline's ``min_overlap_pct``).
+    support_min_overlap_pct: float
+
+    _KEYS = (
+        "level_fractions", "floor_fraction", "background_quantile", "censor_edge_share",
+        "scan_edge_contact_mm", "scan_edge_band_mm", "scan_truncated_area_fraction",
+        "max_floor_area_fraction", "orientation_min_elongation",
+        "hotspot_persistence_fraction", "hotspot_min_basin_area_mm2", "support_min_overlap_pct",
+    )
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "DescriptorConfig":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        config = cls(
+            level_fractions=_require_number_list(mapping["level_fractions"], f"{where}.level_fractions"),
+            floor_fraction=_require_non_negative(mapping["floor_fraction"], f"{where}.floor_fraction"),
+            background_quantile=_require_non_negative(
+                mapping["background_quantile"], f"{where}.background_quantile"),
+            censor_edge_share=_require_positive(mapping["censor_edge_share"], f"{where}.censor_edge_share"),
+            scan_edge_contact_mm=_require_non_negative(
+                mapping["scan_edge_contact_mm"], f"{where}.scan_edge_contact_mm"),
+            scan_edge_band_mm=_require_positive(mapping["scan_edge_band_mm"], f"{where}.scan_edge_band_mm"),
+            scan_truncated_area_fraction=_require_positive(
+                mapping["scan_truncated_area_fraction"], f"{where}.scan_truncated_area_fraction"),
+            max_floor_area_fraction=_require_positive(
+                mapping["max_floor_area_fraction"], f"{where}.max_floor_area_fraction"),
+            orientation_min_elongation=_require_positive(
+                mapping["orientation_min_elongation"], f"{where}.orientation_min_elongation"),
+            hotspot_persistence_fraction=_require_positive(
+                mapping["hotspot_persistence_fraction"], f"{where}.hotspot_persistence_fraction"),
+            hotspot_min_basin_area_mm2=_require_non_negative(
+                mapping["hotspot_min_basin_area_mm2"], f"{where}.hotspot_min_basin_area_mm2"),
+            support_min_overlap_pct=_require_positive(
+                mapping["support_min_overlap_pct"], f"{where}.support_min_overlap_pct"),
+        )
+        if config.support_min_overlap_pct > 100:
+            raise ValueError(
+                f"{where}.support_min_overlap_pct is a percentage, got {config.support_min_overlap_pct}.")
+        try:
+            config.settings()                  # the range checks of DescriptorSettings
+        except ValueError as error:
+            raise ValueError(f"{where}: {error}") from error
+        return config
+
+    def settings(self, *, floor_fraction: float | None = None):
+        """The :class:`~analysis.rf_drivers.descriptors.DescriptorSettings` of this config.
+
+        The background is the area-weighted ``background_quantile`` of the map over
+        its support. ``floor_fraction`` replaces the configured one when given
+        (the RF region of the location predictors is taken at several fractions).
+        """
+        from analysis.rf_drivers.descriptors import DescriptorSettings
+
+        return DescriptorSettings(
+            level_fractions=self.level_fractions,
+            floor_fraction=self.floor_fraction if floor_fraction is None else floor_fraction,
+            background_rule="area_weighted_quantile",
+            background_value_hz=None,
+            background_quantile=self.background_quantile,
+            censor_edge_share=self.censor_edge_share,
+            scan_edge_contact_mm=self.scan_edge_contact_mm,
+            scan_edge_band_mm=self.scan_edge_band_mm,
+            scan_truncated_area_fraction=self.scan_truncated_area_fraction,
+            max_floor_area_fraction=self.max_floor_area_fraction,
+            orientation_min_elongation=self.orientation_min_elongation,
+            hotspot_persistence_fraction=self.hotspot_persistence_fraction,
+            hotspot_min_basin_area_mm2=self.hotspot_min_basin_area_mm2,
+        )
+
+
+@dataclass(frozen=True)
+class LocationSettings:
+    """Settings of the location / curvature predictor table."""
+
+    #: The RF region is the set of supported vertices at or above this fraction
+    #: of the map's contrast (background to peak); never a pipeline boundary.
+    region_fraction: float
+    region_sensitivity_fractions: tuple[float, ...]
+    #: Largest residual tolerated between the pipeline-frame scan and the
+    #: camera-frame scan after the best rigid motion (coordinates are rounded
+    #: to 0.1 mm after each of up to two transforms: 2 x sqrt(3) x 0.05 = 0.173).
+    scan_rigid_max_residual_mm: float
+    #: Share of the cleaned mesh's faces that must face the recovered camera position.
+    min_faces_facing_camera: float
+
+    _KEYS = (
+        "region_fraction", "region_sensitivity_fractions", "scan_rigid_max_residual_mm",
+        "min_faces_facing_camera",
+    )
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "LocationSettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        settings = cls(
+            region_fraction=_require_fraction(mapping["region_fraction"], f"{where}.region_fraction"),
+            region_sensitivity_fractions=tuple(
+                _require_fraction(v, f"{where}.region_sensitivity_fractions[{i}]")
+                for i, v in enumerate(_require_number_list(
+                    mapping["region_sensitivity_fractions"], f"{where}.region_sensitivity_fractions"))),
+            scan_rigid_max_residual_mm=_require_positive(
+                mapping["scan_rigid_max_residual_mm"], f"{where}.scan_rigid_max_residual_mm"),
+            min_faces_facing_camera=_require_fraction(
+                mapping["min_faces_facing_camera"], f"{where}.min_faces_facing_camera"),
+        )
+        if settings.region_fraction in settings.region_sensitivity_fractions:
+            raise ValueError(
+                f"{where}: region_fraction {settings.region_fraction} is also listed in "
+                f"region_sensitivity_fractions {settings.region_sensitivity_fractions}.")
+        return settings
+
+    @property
+    def all_region_fractions(self) -> tuple[float, ...]:
+        """Primary fraction first, then the sensitivity fractions."""
+        return (self.region_fraction,) + self.region_sensitivity_fractions
+
+
+@dataclass(frozen=True)
 class RFDriverConfig:
-    """Everything the foundation layer needs to find and validate its inputs."""
+    """Everything the package needs to find and validate its inputs."""
 
     data_root: Path
     input_analysed_dir: Path
@@ -203,6 +352,8 @@ class RFDriverConfig:
     parity_max_definition_mismatch_fraction: float
     plausible_ranges: PlausibleRanges
     curvature: CurvatureSettings
+    descriptors: DescriptorConfig
+    location: LocationSettings
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -212,7 +363,7 @@ class RFDriverConfig:
         "expected_rf_estimator", "expected_depth_weight_alpha",
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
-        "plausible_ranges", "curvature", "session_touch_counts",
+        "plausible_ranges", "curvature", "descriptors", "location", "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -286,6 +437,8 @@ class RFDriverConfig:
             plausible_ranges=PlausibleRanges.from_mapping(
                 mapping["plausible_ranges"], f"{where}.plausible_ranges"),
             curvature=CurvatureSettings.from_mapping(mapping["curvature"], f"{where}.curvature"),
+            descriptors=DescriptorConfig.from_mapping(mapping["descriptors"], f"{where}.descriptors"),
+            location=LocationSettings.from_mapping(mapping["location"], f"{where}.location"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)
@@ -346,6 +499,22 @@ class RFDriverConfig:
     def raw_vertices_npy(self, session_id: str) -> Path:
         self.expected_n_touches(session_id)
         return self.merged_dir / session_id / f"{session_id}_forearm_vertices.npy"
+
+    def scan_ply(self, session_id: str) -> Path:
+        """The scan cloud in the pipeline frame (the PLY the mesh was built from)."""
+        self.expected_n_touches(session_id)
+        return self.merged_dir / session_id / f"{session_id}_forearm.ply"
+
+    def scan_camera_frame_ply(self, session_id: str) -> Path:
+        """The same scan cloud before any transform (``forearm_deduped``, camera frame)."""
+        self.expected_n_touches(session_id)
+        return self.merged_dir / session_id / "forearm_deduped" / f"{session_id}_forearm.ply"
+
+    # -- output paths (the only place this package writes) --------------------
+
+    def output_dir(self, name: str) -> Path:
+        """Sub-folder *name* of the output folder. Not created here."""
+        return self.output_analysed_dir / _require_str(name, "output folder name")
 
 
 def load_config(config_path: Path) -> RFDriverConfig:

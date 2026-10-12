@@ -587,7 +587,11 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         counts[spec.session_id] = len(session.touches)
     _write_neuron_metadata(specs, root, data_root)
 
-    ranges, curvature = template.plausible_ranges, template.curvature
+    ranges = template.plausible_ranges
+
+    def section(settings) -> dict:
+        return {name: (list(value) if isinstance(value, tuple) else value)
+                for name, value in ((n, getattr(settings, n)) for n in settings.__dataclass_fields__)}
     config = {
         "data_root": data_root.resolve().as_posix(),
         "input_analysed_dir": ANALYSED_ROOT,
@@ -604,10 +608,9 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         "parity_max_abs_difference_hz": template.parity_max_abs_difference_hz,
         "parity_max_definition_mismatch_fraction": template.parity_max_definition_mismatch_fraction,
         "plausible_ranges": {name: list(getattr(ranges, name)) for name in ranges.__dataclass_fields__},
-        "curvature": {
-            name: (list(value) if isinstance(value, tuple) else value)
-            for name, value in ((n, getattr(curvature, n)) for n in curvature.__dataclass_fields__)
-        },
+        "curvature": section(template.curvature),
+        "descriptors": section(template.descriptors),
+        "location": section(template.location),
         "session_touch_counts": counts,
     }
     config_path = root / CONFIG_FILENAME

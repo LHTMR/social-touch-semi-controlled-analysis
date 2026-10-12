@@ -50,6 +50,12 @@ def test_shipped_config_loads_and_matches_pipeline_constants():
     assert config.curvature.primary_radius_mm == 8.0
     assert config.curvature.sensitivity_radii_mm == (6.0, 12.0)
     assert config.curvature.degree == 2 and config.curvature.neighbourhood == "euclidean"
+    assert config.location.all_region_fractions == (0.5, 0.25, 0.75)
+    settings = config.descriptors.settings()
+    assert settings.level_fractions == (0.25, 0.5, 0.75) and settings.floor_fraction == 0.25
+    assert settings.background_rule == "area_weighted_quantile" and settings.background_quantile == 0.10
+    assert settings.background_value_hz is None
+    assert config.descriptors.settings(floor_fraction=0.5).floor_fraction == 0.5
 
 
 def test_paths_resolve_under_the_configured_roots():
@@ -66,6 +72,11 @@ def test_paths_resolve_under_the_configured_roots():
         analysed / "0_foundation" / "20_compute_series" / f"{sid}_series_augmented.csv")
     assert config.raw_vertices_npy(sid) == (
         config.data_root / "3_merged" / sid / f"{sid}_forearm_vertices.npy")
+    assert config.scan_ply(sid) == config.data_root / "3_merged" / sid / f"{sid}_forearm.ply"
+    assert config.scan_camera_frame_ply(sid) == (
+        config.data_root / "3_merged" / sid / "forearm_deduped" / f"{sid}_forearm.ply")
+    assert config.output_dir("10_map_descriptors") == (
+        config.data_root / "4_analysed - rf_drivers" / "10_map_descriptors")
     assert config.neuron_summary_xlsx.is_absolute()
     assert config.output_analysed_dir == config.data_root / "4_analysed - rf_drivers"
     with pytest.raises(ValueError, match="session_touch_counts"):
@@ -92,6 +103,15 @@ def test_missing_and_unknown_keys_raise():
     del nested["curvature"]["min_points"]
     with pytest.raises(ValueError, match="cfg.curvature is missing"):
         RFDriverConfig.from_mapping(nested, "cfg")
+    for section in ("descriptors", "location"):
+        absent = copy.deepcopy(raw)
+        del absent[section]
+        with pytest.raises(ValueError, match="missing key"):
+            RFDriverConfig.from_mapping(absent, "cfg")
+        extra = copy.deepcopy(raw)
+        extra[section]["smoothing_sigma_mm"] = 2.0
+        with pytest.raises(ValueError, match=f"cfg.{section} has unknown"):
+            RFDriverConfig.from_mapping(extra, "cfg")
     ranges = copy.deepcopy(raw)
     ranges["plausible_ranges"]["extra_mm"] = [0.0, 1.0]
     with pytest.raises(ValueError, match="unknown key"):
@@ -129,6 +149,21 @@ def test_invalid_values_raise(key, value, match):
     ("curvature", "scale_ratio_radii_mm", [6.0, 12.0], "must"),
     ("curvature", "degree", 2.0, "integer"),
     ("curvature", "primary_radius_mm", -8.0, "> 0"),
+    ("descriptors", "level_fractions", [0.25, 1.5], "level_fractions"),
+    ("descriptors", "level_fractions", [0.5, 0.5], "duplicates"),
+    ("descriptors", "floor_fraction", 1.0, "floor_fraction"),
+    ("descriptors", "floor_fraction", -0.1, ">= 0"),
+    ("descriptors", "background_quantile", 1.0, "background_quantile"),
+    ("descriptors", "censor_edge_share", 0.0, "> 0"),
+    ("descriptors", "scan_edge_contact_mm", -1.0, ">= 0"),
+    ("descriptors", "max_floor_area_fraction", 1.5, "max_floor_area_fraction"),
+    ("descriptors", "orientation_min_elongation", 0.5, "orientation_min_elongation"),
+    ("descriptors", "support_min_overlap_pct", 250.0, "percentage"),
+    ("location", "region_fraction", 1.0, "between 0 and 1"),
+    ("location", "region_sensitivity_fractions", [0.5, 0.75], "also"),
+    ("location", "region_sensitivity_fractions", [], "non-empty"),
+    ("location", "scan_rigid_max_residual_mm", 0.0, "> 0"),
+    ("location", "min_faces_facing_camera", 1.0, "between 0 and 1"),
 ])
 def test_invalid_section_values_raise(section, key, value, match):
     raw = _raw()

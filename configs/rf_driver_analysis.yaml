@@ -57,6 +57,32 @@ curvature:
   min_hint_cosine: 0.05
   edge_band_mm: 5.0
 
+# Map descriptors (07_analysis_design.md 2.2 - 2.4). The values are the design's;
+# several are under review, which is why none of them is written in code.
+descriptors:
+  level_fractions: [0.25, 0.5, 0.75]   # area_<f>: fraction of the contrast (peak - background)
+  floor_fraction: 0.25                 # f0 of the intensity-weighted descriptors
+  background_quantile: 0.10            # area-weighted quantile of the map over its support
+  censor_edge_share: 0.10              # edge share from which a descriptor is censored
+  scan_edge_contact_mm: 0.0            # 0: only vertices of the mesh boundary loop are at the scan edge
+  scan_edge_band_mm: 5.0
+  scan_truncated_area_fraction: 0.20   # above-floor area share within the band that flags scan truncation
+  max_floor_area_fraction: 0.5         # above-floor area / support area beyond which no background is left
+  orientation_min_elongation: 1.1
+  hotspot_persistence_fraction: 0.2
+  hotspot_min_basin_area_mm2: 20.0
+  # Support variant 'min_overlap': the pipeline's rule, a vertex contacted by at
+  # least this percentage of the subset's touches.
+  support_min_overlap_pct: 25.0
+
+# Location / curvature predictor table.
+location:
+  # RF region = supported vertices at or above this fraction of the map's contrast.
+  region_fraction: 0.5
+  region_sensitivity_fractions: [0.25, 0.75]
+  scan_rigid_max_residual_mm: 0.18
+  min_faces_facing_camera: 0.95
+
 # Sessions and the number of touches each must hold.
 session_touch_counts:
   2022-06-14_ST13-01: 576
