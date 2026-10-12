@@ -37,6 +37,7 @@ from analysis.receptive_field_mapping.rendering.rf_population_map_renderer impor
     render_population_rf_standalone_interpolated,
 )
 from analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer import (
+    boundary_overlay_kwargs,
     render_level_contours_figure,
 )
 
@@ -361,12 +362,14 @@ def _render_one_session_composites(
                 render_population_rf_circular_crop(output_path=out_path, **crop_kwargs)
                 produced.append(out_path)
                 print(f"[Population Response Fields] {session_id}: saved {out_path.name}")
-                # Duplicate crop with the red closed RF boundary overlaid.
+                # Duplicate crop with the RF boundary overlaid: every level of a
+                # multi-level method (fixed level colours), else the closed
+                # contour in contour_color.
                 boundary_path = out_path.with_name(f'{out_path.stem}_rfboundary{out_path.suffix}')
                 render_population_rf_circular_crop(
                     output_path=boundary_path,
-                    boundary_contour_uv=all_boundary.contour_uv,
                     boundary_color=params.contour_color,
+                    **boundary_overlay_kwargs(all_boundary),
                     **crop_kwargs,
                 )
                 produced.append(boundary_path)

@@ -21,6 +21,9 @@ from analysis.receptive_field_mapping.rendering.rf_boundary_comparison_renderer 
     render_boundary_metric_panels,
     render_session_gesture_heatmap,
 )
+from analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer import (
+    boundary_overlay_kwargs,
+)
 from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
     compute_highest_contour_center,
     compute_uv_to_mm_scale,
@@ -313,12 +316,17 @@ def _run_for_method(
                         "[Session RF Boundary Comparison] %s: saved circular crop → %s",
                         session_id, out_path.name,
                     )
-                    # Duplicate crop with the red closed RF boundary overlaid.
+                    # Duplicate crop with the RF boundary overlaid: a multi-level
+                    # method (contour.levels non-empty) draws every level in its
+                    # fixed colour; a single-level one its closed contour in
+                    # contour_color.
                     boundary_path = out_path.with_name(f'{out_path.stem}_rfboundary{out_path.suffix}')
                     render_population_rf_circular_crop(
                         output_path=boundary_path,
-                        boundary_contour_uv=gdata.get('contour_uv'),
                         boundary_color=contour_color,
+                        **boundary_overlay_kwargs(
+                            records_by_session[session_id][method_name][gtype].contour,
+                        ),
                         **crop_kwargs,
                     )
                     logger.info(
@@ -332,6 +340,29 @@ def _run_for_method(
         )
 
     _write_sentinel(sentinel_path, n_sessions=len(session_configs))
+
+
+def level_summary_columns(contour, uv_to_mm: float) -> dict:
+    """Per-level summary-CSV columns of a multi-level boundary (``{}`` otherwise).
+
+    The row's top-level metrics are those of ``contour.primary_level``; these
+    columns add, per level ``L`` (main island): ``level_L_area_uv_mm2`` (UV area x
+    scale^2, like ``area_uv_mm2``), ``level_L_r_eq_mm`` (= sqrt(area / pi)),
+    ``level_L_value`` (iso-value, response units) and ``level_L_censored``, plus
+    ``primary_level``.
+    """
+    if not contour.levels:
+        return {}
+    if not (np.isfinite(uv_to_mm) and uv_to_mm > 0):
+        raise ValueError(f"level_summary_columns: uv_to_mm must be > 0, got {uv_to_mm}")
+    cols: dict = {'primary_level': str(contour.primary_level)}
+    for name, lv in contour.levels.items():
+        area_mm2 = float(lv.area_uv) * uv_to_mm ** 2
+        cols[f'level_{name}_area_uv_mm2'] = area_mm2
+        cols[f'level_{name}_r_eq_mm'] = float(np.sqrt(area_mm2 / np.pi))
+        cols[f'level_{name}_value'] = float(lv.level_value)
+        cols[f'level_{name}_censored'] = bool(lv.censored)
+    return cols
 
 
 def _global_metric_limits(
@@ -642,6 +673,11 @@ def _build_summary_dataframe(
         rows, contours_by_gtype, centroids_by_gtype = _load_boundary_metrics_from_npz(
             npz, session_id
         )
+        method_records = session_records[method_name]
+        for row in rows:
+            row.update(level_summary_columns(
+                method_records[row['gesture_type']].contour, row['uv_to_mm_scale'],
+            ))
         all_rows.extend(rows)
 
         for gtype, contour in contours_by_gtype.items():
