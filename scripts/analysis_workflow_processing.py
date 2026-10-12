@@ -1524,10 +1524,14 @@ def spatial_tuning_rf_metrics_flow(
     dot_alpha: float = 0.7,
     iff_metric: str = "mean",
     neuron_summary_xlsx: Optional[str] = None,
-    boundary_method: str = "gradient",
+    boundary_method: Optional[str] = None,
     contact_depth_field: Optional[dict] = None,
 ) -> None:
     """RF spatial tuning curves: RF boundary metrics vs binned stimulus parameters.
+
+    ``boundary_method`` is required (``tasks.spatial_tuning_rf_metrics.options``;
+    this stage computes its own per-bin boundary with ``gradient`` or
+    ``inflection``) — ``None`` raises in :func:`run_spatial_tuning`.
 
     For each session × gesture subset × tuning feature, bins touches by the
     stimulus feature, computes a population RF heatmap per bin, extracts the
@@ -2308,7 +2312,7 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "dot_alpha": float(dag_handler.get_task_options("spatial_tuning_rf_metrics").get("dot_alpha", 0.7)),
                 "iff_metric": str(dag_handler.get_task_options("spatial_tuning_rf_metrics").get("iff_metric", "mean")),
                 "neuron_summary_xlsx": dag_handler.get_parameter("neuron_summary_xlsx") or None,
-                "boundary_method": dag_handler.get_task_options("spatial_tuning_rf_metrics").get("boundary_method", "gradient"),
+                "boundary_method": str(_required_option("spatial_tuning_rf_metrics", "boundary_method")),
                 "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },

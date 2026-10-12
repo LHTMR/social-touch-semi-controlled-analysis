@@ -732,7 +732,7 @@ tasks:
       fit_models: "all"                     # named fit models (overrides fit_degrees); "all" or list, e.g. ["poly1", "power", "log"]; available: poly1-9, power, log, naka_rushton, sigmoid, exp_sat
       vertex_threshold: 0.05  # fraction of touches that must contact a vertex
       inflection_sigma: 4.0   # Gaussian sigma for Laplacian boundary detection
-      boundary_method: gradient
+      boundary_method: gradient             # required, no default: gradient | inflection (this stage re-extracts one boundary per bin itself)
       clip_percentile: 1.0
       dot_alpha: 0.7
       iff_metric: mean

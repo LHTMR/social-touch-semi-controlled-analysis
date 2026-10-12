@@ -720,7 +720,13 @@ def run_spatial_tuning(
     force_processing: bool = bool(options.get("force_processing", False))
     dot_alpha: float = float(options.get("dot_alpha", 0.7))
     iff_metric: str = str(options.get("iff_metric", "mean"))
-    boundary_method: str = str(options.get("boundary_method", "gradient"))
+    if options.get("boundary_method") is None:
+        raise ValueError(
+            "run_spatial_tuning: 'boundary_method' is required (set "
+            "tasks.spatial_tuning_rf_metrics.options.boundary_method to 'gradient' "
+            "or 'inflection'); there is no default."
+        )
+    boundary_method: str = str(options["boundary_method"])
     compute_per_touch_std: bool = bool(options.get("compute_per_touch_std", True))
     max_workers: int = int(options.get("max_workers", min(4, max(1, (os.cpu_count() or 2) - 1))))
 
