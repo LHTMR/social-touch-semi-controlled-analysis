@@ -55,7 +55,7 @@ def encoding_spec(**overrides):
         surface_kind="plane", surface_radius_mm=10.0, saddle_second_radius_mm=40.0,
         surface_half_width_mm=52.0, surface_strip_half_width_mm=None, surface_pitch_mm=2.5,
         scan_noise_sd_mm=0.0,
-        rf=GroundTruthRF(background_hz=0.5, peak_hz=60.0, centre_ab=(0.0, 0.0),
+        rf=GroundTruthRF(background_hz=0.5, peak_hz=250.0, centre_ab=(0.0, 0.0),
                          sd_major_mm=GENERATOR_SD_ALONG_MM, sd_minor_mm=GENERATOR_SD_ACROSS_MM, angle_deg=90.0),
         trials=encoding_trials(), touch_position_sd_mm=4.0, response_lag_ms=GENERATOR_LAG_MS,
         depth_weight_alpha=1.0, iff_mode="spikes", depth_dropout_fraction=0.0, seed=21,
@@ -90,7 +90,7 @@ def frames_from_spec(spec, folder, settings):
 
 
 def planted_vector(layout, data, **values):
-    """Generating parameters: field at the centre of the strokes, 8 x 5 mm, 60 Hz peak, 1 Hz baseline.
+    """Generating parameters: field at the centre of the strokes, 8 x 5 mm, 250 Hz peak, 1 Hz baseline.
 
     Keyword arguments replace entries by name (optimiser units). The penalised
     terms default to zero, where the penalty has its minimum.
@@ -102,7 +102,7 @@ def planted_vector(layout, data, **values):
     x[ix["mu_v"]] = 0.5 * (box[2] + box[3]) - 1.0
     x[ix["ln_su0"]], x[ix["ln_sv0"]] = np.log(8.0), np.log(5.0)
     x[ix["ln_b"]] = np.log(1.0)
-    x[layout.span("g", layout.n_cells)] = np.log(60.0)
+    x[layout.span("g", layout.n_cells)] = np.log(250.0)
     if layout.smear is SmearMode.FREE:
         x[ix["ln_T"]] = np.log(0.002)
     for name, value in values.items():
