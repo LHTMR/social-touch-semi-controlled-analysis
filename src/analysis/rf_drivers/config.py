@@ -28,6 +28,7 @@ from analysis.pipeline.shared_constants import (
     NEURON_MODES,
     single_touch_npz_filename,
 )
+from analysis.rf_drivers.io.response_fields import SUPPORT_RULES
 
 #: Canonical location of the config file (``src/analysis/rf_drivers/`` -> root).
 DEFAULT_CONFIG_PATH: Path = (
@@ -293,6 +294,9 @@ class LocationSettings:
     #: of the map's contrast (background to peak); never a pipeline boundary.
     region_fraction: float
     region_sensitivity_fractions: tuple[float, ...]
+    #: Support of the map the region is read from: ``stored`` (every vertex with
+    #: a value) or ``min_overlap`` (the pipeline's minimum-overlap rule).
+    region_support: str
     #: Largest residual tolerated between the pipeline-frame scan and the
     #: camera-frame scan after the best rigid motion (coordinates are rounded
     #: to 0.1 mm after each of up to two transforms: 2 x sqrt(3) x 0.05 = 0.173).
@@ -301,8 +305,8 @@ class LocationSettings:
     min_faces_facing_camera: float
 
     _KEYS = (
-        "region_fraction", "region_sensitivity_fractions", "scan_rigid_max_residual_mm",
-        "min_faces_facing_camera",
+        "region_fraction", "region_sensitivity_fractions", "region_support",
+        "scan_rigid_max_residual_mm", "min_faces_facing_camera",
     )
 
     @classmethod
@@ -315,11 +319,15 @@ class LocationSettings:
                 _require_fraction(v, f"{where}.region_sensitivity_fractions[{i}]")
                 for i, v in enumerate(_require_number_list(
                     mapping["region_sensitivity_fractions"], f"{where}.region_sensitivity_fractions"))),
+            region_support=_require_str(mapping["region_support"], f"{where}.region_support"),
             scan_rigid_max_residual_mm=_require_positive(
                 mapping["scan_rigid_max_residual_mm"], f"{where}.scan_rigid_max_residual_mm"),
             min_faces_facing_camera=_require_fraction(
                 mapping["min_faces_facing_camera"], f"{where}.min_faces_facing_camera"),
         )
+        if settings.region_support not in SUPPORT_RULES:
+            raise ValueError(
+                f"{where}.region_support must be one of {SUPPORT_RULES}, got {settings.region_support!r}.")
         if settings.region_fraction in settings.region_sensitivity_fractions:
             raise ValueError(
                 f"{where}: region_fraction {settings.region_fraction} is also listed in "

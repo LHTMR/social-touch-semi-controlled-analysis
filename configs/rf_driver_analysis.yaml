@@ -80,6 +80,10 @@ location:
   # RF region = supported vertices at or above this fraction of the map's contrast.
   region_fraction: 0.5
   region_sensitivity_fractions: [0.25, 0.75]
+  # Support of the stored 'all' map the region is read from: 'min_overlap' (the
+  # vertices the pipeline keeps, descriptors.support_min_overlap_pct) or 'stored'
+  # (every vertex with a value; its peak can sit on a vertex touched once).
+  region_support: min_overlap
   scan_rigid_max_residual_mm: 0.18
   min_faces_facing_camera: 0.95
 

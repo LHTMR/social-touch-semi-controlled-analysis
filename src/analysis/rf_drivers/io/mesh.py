@@ -47,6 +47,16 @@ _DEGENERATE_FACE_AREA_MM2 = 1e-9
 
 
 @dataclass(frozen=True)
+class Chart:
+    """The flattening of a mesh as 2-D positions in millimetres."""
+
+    positions_mm: ndarray          # (N, 2): uv times ``mm_per_uv_unit``
+    mm_per_uv_unit: float          # median over edges of 3-D length / uv length
+    edge_ratio_p05: float          # 5th and 95th percentile of (3-D length / chart length) over edges:
+    edge_ratio_p95: float          # 1 for an isometric chart; the spread is the distortion of the flattening
+
+
+@dataclass(frozen=True)
 class SessionMesh:
     """Cleaned session mesh, its flattening, and its link to the raw scan."""
 
@@ -84,6 +94,19 @@ class SessionMesh:
     def boundary_vertex_mask(self) -> ndarray:
         """True on the vertices of the mesh boundary loop (where the scan ends)."""
         return self.surface.boundary_vertex_mask
+
+    def chart(self) -> Chart:
+        """The flattening scaled to millimetres by one factor for the whole mesh."""
+        edges = self.surface.edges
+        uv_length = np.linalg.norm(self.uv[edges[:, 0]] - self.uv[edges[:, 1]], axis=1)
+        if not np.all(uv_length > 0):
+            raise ValueError(
+                f"{self.session_id}: {int(np.sum(uv_length <= 0))} mesh edge(s) have zero length in the flattening.")
+        ratio = self.surface.edge_length / uv_length
+        scale = float(np.median(ratio))
+        low, high = np.percentile(ratio / scale, [5.0, 95.0])
+        return Chart(positions_mm=self.uv * scale, mm_per_uv_unit=scale,
+                     edge_ratio_p05=float(low), edge_ratio_p95=float(high))
 
     def geodesic_distance_to_boundary_mm(self) -> ndarray:
         """Edge-graph distance (mm) from every cleaned vertex to the scan edge."""

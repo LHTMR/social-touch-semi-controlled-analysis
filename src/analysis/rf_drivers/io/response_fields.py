@@ -29,6 +29,10 @@ RESPONSE_FIELD_GESTURES: tuple[str, ...] = (
     "all", "stroke", "tap", "stroke_proximal", "stroke_distal",
 )
 
+#: Support rules of a stored map: every vertex with a value, or those the
+#: pipeline keeps when it thresholds the map (``min_overlap_pct``).
+SUPPORT_RULES: tuple[str, ...] = ("stored", "min_overlap")
+
 _BASE_KEYS: frozenset[str] = frozenset({
     "forearm_uv", "forearm_faces", "forearm_V", "session_id", "gesture_types",
 })
@@ -58,6 +62,30 @@ class StoredResponseFields:
         """(N,) bool: the stored map of *gesture* holds a value at the vertex."""
         self._require_gesture(gesture)
         return ~np.isnan(self.heatmap_pre_threshold[gesture])
+
+    def min_overlap_threshold(self, gesture: str, min_overlap_pct: float) -> int:
+        """Touches a vertex needs under the pipeline's rule: ``max(1, round(pct / 100 * n_touches))``
+        (``rf_population_heatmap.compute_threshold_from_ratio``)."""
+        self._require_gesture(gesture)
+        if not 0 < min_overlap_pct <= 100:
+            raise ValueError(f"min_overlap_pct must be in (0, 100], got {min_overlap_pct}.")
+        return max(1, round(min_overlap_pct / 100 * self.n_touches[gesture]))
+
+    def support(self, gesture: str, rule: str, *, min_overlap_pct: float) -> ndarray:
+        """(N,) bool support of the stored map of *gesture* under *rule*.
+
+        ``'stored'``: every vertex that holds a value (at least one touch has an
+        estimate there). ``'min_overlap'``: those of them contacted by at least
+        :meth:`min_overlap_threshold` touches, the vertices the pipeline keeps
+        when it thresholds the map. ``min_overlap_pct`` is read by the second
+        rule only, and is required so that no value is implied.
+        """
+        if rule not in SUPPORT_RULES:
+            raise ValueError(f"support rule must be one of {SUPPORT_RULES}, got {rule!r}.")
+        estimated = self.has_estimate(gesture)
+        if rule == "stored":
+            return estimated
+        return estimated & (self.unique_count[gesture] >= self.min_overlap_threshold(gesture, min_overlap_pct))
 
 
 def load_response_fields(
