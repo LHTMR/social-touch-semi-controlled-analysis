@@ -1,0 +1,358 @@
+"""Configuration of the RF driver analysis foundation layer.
+
+One YAML file (``configs/rf_driver_analysis.yaml``) read with ruamel.yaml into
+frozen dataclasses. Every key is required and every unknown key raises: a value
+that is absent from the file is never replaced by a default in code.
+
+The data root lives in that file and nowhere in ``src``. Paths that the file
+gives as relative are relative to ``data_root`` (the convention of
+``neuron_summary_xlsx`` in the DAG config).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from ruamel.yaml import YAML
+
+from analysis.pipeline.output_dirs import (
+    SPATIAL_BUILD_RESPONSE_FIELDS,
+    SPATIAL_MAP_SINGLE_TOUCH,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
+    TOUCH_COMPUTE_SERIES,
+)
+from analysis.pipeline.shared_constants import (
+    IFF_METRICS,
+    NEURON_MODES,
+    single_touch_npz_filename,
+)
+
+#: Canonical location of the config file (``src/analysis/rf_drivers/`` -> root).
+DEFAULT_CONFIG_PATH: Path = (
+    Path(__file__).resolve().parents[3] / "configs" / "rf_driver_analysis.yaml"
+)
+
+SINGLE_TOUCH_SUMMARY_FILENAME = "single_touch_rf_summary.json"
+
+
+# ---------------------------------------------------------------------------
+# Strict readers
+# ---------------------------------------------------------------------------
+
+def _require_mapping(value: object, where: str) -> Mapping:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{where} must be a mapping, got {type(value).__name__}.")
+    return value
+
+
+def _require_exact_keys(mapping: Mapping, expected: tuple[str, ...], where: str) -> None:
+    keys = set(mapping)
+    missing = sorted(set(expected) - keys)
+    if missing:
+        raise ValueError(f"{where} is missing key(s) {missing}.")
+    unknown = sorted(keys - set(expected))
+    if unknown:
+        raise ValueError(f"{where} has unknown key(s) {unknown}.")
+
+
+def _require_str(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{where} must be a non-empty string, got {value!r}.")
+    return str(value)
+
+
+def _require_number(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{where} must be a number, got {value!r}.")
+    return float(value)
+
+
+def _require_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{where} must be an integer, got {value!r}.")
+    return int(value)
+
+
+def _require_positive(value: object, where: str) -> float:
+    number = _require_number(value, where)
+    if not number > 0:
+        raise ValueError(f"{where} must be > 0, got {number}.")
+    return number
+
+
+def _require_range(value: object, where: str) -> tuple[float, float]:
+    if isinstance(value, (str, Mapping)) or not hasattr(value, "__len__") or len(value) != 2:
+        raise ValueError(f"{where} must be a [low, high] pair, got {value!r}.")
+    low = _require_number(value[0], f"{where}[0]")
+    high = _require_number(value[1], f"{where}[1]")
+    if not low < high:
+        raise ValueError(f"{where} must satisfy low < high, got [{low}, {high}].")
+    return low, high
+
+
+def _require_number_list(value: object, where: str) -> tuple[float, ...]:
+    if isinstance(value, (str, Mapping)) or not hasattr(value, "__len__") or len(value) == 0:
+        raise ValueError(f"{where} must be a non-empty list of numbers, got {value!r}.")
+    numbers = tuple(_require_positive(v, f"{where}[{i}]") for i, v in enumerate(value))
+    if len(set(numbers)) != len(numbers):
+        raise ValueError(f"{where} holds duplicates: {numbers}.")
+    return numbers
+
+
+# ---------------------------------------------------------------------------
+# Sections
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PlausibleRanges:
+    """Inclusive ``(low, high)`` bounds a loader refuses to read past.
+
+    They are unit checks, not outlier filters: a value outside its range means
+    the column is not in the unit the code assumes, and the loader raises.
+    """
+
+    mesh_extent_mm: tuple[float, float]
+    mesh_edge_median_mm: tuple[float, float]
+    iff_hz: tuple[float, float]
+    contact_depth_mm: tuple[float, float]
+    contact_area_mm2: tuple[float, float]
+    hand_speed_mm_s: tuple[float, float]
+    touch_duration_s: tuple[float, float]
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "PlausibleRanges":
+        mapping = _require_mapping(mapping, where)
+        names = tuple(cls.__dataclass_fields__)
+        _require_exact_keys(mapping, names, where)
+        return cls(**{n: _require_range(mapping[n], f"{where}.{n}") for n in names})
+
+
+@dataclass(frozen=True)
+class CurvatureSettings:
+    """Settings of the skin-curvature estimator (report 06, section 4)."""
+
+    method: str
+    degree: int
+    neighbourhood: str
+    primary_radius_mm: float
+    sensitivity_radii_mm: tuple[float, ...]
+    scale_ratio_radii_mm: tuple[float, ...]
+    min_points: int
+    max_snap_mm: float
+    min_hint_cosine: float
+    edge_band_mm: float
+
+    _KEYS = (
+        "method", "degree", "neighbourhood", "primary_radius_mm",
+        "sensitivity_radii_mm", "scale_ratio_radii_mm", "min_points",
+        "max_snap_mm", "min_hint_cosine", "edge_band_mm",
+    )
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "CurvatureSettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        settings = cls(
+            method=_require_str(mapping["method"], f"{where}.method"),
+            degree=_require_int(mapping["degree"], f"{where}.degree"),
+            neighbourhood=_require_str(mapping["neighbourhood"], f"{where}.neighbourhood"),
+            primary_radius_mm=_require_positive(
+                mapping["primary_radius_mm"], f"{where}.primary_radius_mm"),
+            sensitivity_radii_mm=_require_number_list(
+                mapping["sensitivity_radii_mm"], f"{where}.sensitivity_radii_mm"),
+            scale_ratio_radii_mm=_require_number_list(
+                mapping["scale_ratio_radii_mm"], f"{where}.scale_ratio_radii_mm"),
+            min_points=_require_int(mapping["min_points"], f"{where}.min_points"),
+            max_snap_mm=_require_positive(mapping["max_snap_mm"], f"{where}.max_snap_mm"),
+            min_hint_cosine=_require_positive(
+                mapping["min_hint_cosine"], f"{where}.min_hint_cosine"),
+            edge_band_mm=_require_positive(mapping["edge_band_mm"], f"{where}.edge_band_mm"),
+        )
+        if settings.primary_radius_mm in settings.sensitivity_radii_mm:
+            raise ValueError(
+                f"{where}: primary_radius_mm {settings.primary_radius_mm} is also "
+                f"listed in sensitivity_radii_mm {settings.sensitivity_radii_mm}."
+            )
+        if settings.primary_radius_mm not in settings.scale_ratio_radii_mm:
+            raise ValueError(
+                f"{where}: scale_ratio_radii_mm {settings.scale_ratio_radii_mm} must "
+                f"contain primary_radius_mm {settings.primary_radius_mm}."
+            )
+        return settings
+
+
+@dataclass(frozen=True)
+class RFDriverConfig:
+    """Everything the foundation layer needs to find and validate its inputs."""
+
+    data_root: Path
+    input_analysed_dir: Path
+    output_analysed_dir: Path
+    merged_dir: Path
+    unit_type_csv: Path
+    neuron_summary_xlsx: Path
+    afferents_xlsx: Path
+    iff_metric: str
+    expected_rf_estimator: str
+    expected_depth_weight_alpha: float
+    expected_neuron_mode: str
+    clean_to_raw_max_distance_mm: float
+    parity_max_abs_difference_hz: float
+    parity_max_definition_mismatch_fraction: float
+    plausible_ranges: PlausibleRanges
+    curvature: CurvatureSettings
+    #: session id -> number of touches the session must hold.
+    session_touch_counts: Mapping[str, int]
+
+    _KEYS = (
+        "data_root", "input_analysed_dir", "output_analysed_dir", "merged_dir",
+        "unit_type_csv", "neuron_summary_xlsx", "afferents_xlsx", "iff_metric",
+        "expected_rf_estimator", "expected_depth_weight_alpha",
+        "expected_neuron_mode", "clean_to_raw_max_distance_mm",
+        "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
+        "plausible_ranges", "curvature", "session_touch_counts",
+    )
+
+    # -- construction -------------------------------------------------------
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "RFDriverConfig":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+
+        data_root = Path(_require_str(mapping["data_root"], f"{where}.data_root"))
+        if not data_root.is_absolute():
+            raise ValueError(f"{where}.data_root must be an absolute path, got {data_root}.")
+
+        def under_root(key: str) -> Path:
+            path = Path(_require_str(mapping[key], f"{where}.{key}"))
+            return path if path.is_absolute() else data_root / path
+
+        iff_metric = _require_str(mapping["iff_metric"], f"{where}.iff_metric")
+        if iff_metric not in IFF_METRICS:
+            raise ValueError(f"{where}.iff_metric must be one of {IFF_METRICS}, got {iff_metric!r}.")
+        neuron_mode = _require_str(mapping["expected_neuron_mode"], f"{where}.expected_neuron_mode")
+        if neuron_mode not in NEURON_MODES:
+            raise ValueError(
+                f"{where}.expected_neuron_mode must be one of {NEURON_MODES}, got {neuron_mode!r}."
+            )
+        alpha = _require_number(
+            mapping["expected_depth_weight_alpha"], f"{where}.expected_depth_weight_alpha")
+        if alpha < 0:
+            raise ValueError(f"{where}.expected_depth_weight_alpha must be >= 0, got {alpha}.")
+        mismatch = _require_number(
+            mapping["parity_max_definition_mismatch_fraction"],
+            f"{where}.parity_max_definition_mismatch_fraction",
+        )
+        if not 0 <= mismatch < 1:
+            raise ValueError(
+                f"{where}.parity_max_definition_mismatch_fraction must be in [0, 1), got {mismatch}."
+            )
+
+        counts_raw = _require_mapping(
+            mapping["session_touch_counts"], f"{where}.session_touch_counts")
+        if len(counts_raw) == 0:
+            raise ValueError(f"{where}.session_touch_counts is empty.")
+        counts: dict[str, int] = {}
+        for session_id, n_touches in counts_raw.items():
+            session_id = _require_str(session_id, f"{where}.session_touch_counts key")
+            n = _require_int(n_touches, f"{where}.session_touch_counts[{session_id!r}]")
+            if n <= 0:
+                raise ValueError(
+                    f"{where}.session_touch_counts[{session_id!r}] must be > 0, got {n}."
+                )
+            counts[session_id] = n
+
+        config = cls(
+            data_root=data_root,
+            input_analysed_dir=under_root("input_analysed_dir"),
+            output_analysed_dir=under_root("output_analysed_dir"),
+            merged_dir=under_root("merged_dir"),
+            unit_type_csv=under_root("unit_type_csv"),
+            neuron_summary_xlsx=under_root("neuron_summary_xlsx"),
+            afferents_xlsx=under_root("afferents_xlsx"),
+            iff_metric=iff_metric,
+            expected_rf_estimator=_require_str(
+                mapping["expected_rf_estimator"], f"{where}.expected_rf_estimator"),
+            expected_depth_weight_alpha=alpha,
+            expected_neuron_mode=neuron_mode,
+            clean_to_raw_max_distance_mm=_require_positive(
+                mapping["clean_to_raw_max_distance_mm"], f"{where}.clean_to_raw_max_distance_mm"),
+            parity_max_abs_difference_hz=_require_positive(
+                mapping["parity_max_abs_difference_hz"], f"{where}.parity_max_abs_difference_hz"),
+            parity_max_definition_mismatch_fraction=mismatch,
+            plausible_ranges=PlausibleRanges.from_mapping(
+                mapping["plausible_ranges"], f"{where}.plausible_ranges"),
+            curvature=CurvatureSettings.from_mapping(mapping["curvature"], f"{where}.curvature"),
+            session_touch_counts=counts,
+        )
+        config._require_output_outside_inputs(where)
+        return config
+
+    def _require_output_outside_inputs(self, where: str) -> None:
+        """The output folder must not be, contain or sit inside an input folder."""
+        output = self.output_analysed_dir.resolve()
+        for name in ("input_analysed_dir", "merged_dir"):
+            source = getattr(self, name).resolve()
+            if output == source or source in output.parents or output in source.parents:
+                raise ValueError(
+                    f"{where}.output_analysed_dir ({output}) overlaps {name} ({source}): "
+                    f"this package never writes into the experimental data folders."
+                )
+
+    # -- sessions -----------------------------------------------------------
+
+    @property
+    def session_ids(self) -> tuple[str, ...]:
+        return tuple(self.session_touch_counts)
+
+    def expected_n_touches(self, session_id: str) -> int:
+        if session_id not in self.session_touch_counts:
+            raise ValueError(
+                f"Session {session_id!r} is not in session_touch_counts "
+                f"({sorted(self.session_touch_counts)})."
+            )
+        return self.session_touch_counts[session_id]
+
+    # -- input paths (read-only) ---------------------------------------------
+
+    def single_touch_maps_npz(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / SPATIAL_MAP_SINGLE_TOUCH / session_id
+                / single_touch_npz_filename(self.iff_metric))
+
+    def single_touch_summary_json(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / SPATIAL_MAP_SINGLE_TOUCH / session_id
+                / SINGLE_TOUCH_SUMMARY_FILENAME)
+
+    def slim_uv_npz(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / SPATIAL_PRECOMPUTE_SLIM_UV / session_id
+                / f"{session_id}_slim_uv.npz")
+
+    def response_fields_npz(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / SPATIAL_BUILD_RESPONSE_FIELDS / session_id
+                / f"{session_id}_response_fields.npz")
+
+    def series_csv(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / TOUCH_COMPUTE_SERIES
+                / f"{session_id}_series_augmented.csv")
+
+    def raw_vertices_npy(self, session_id: str) -> Path:
+        self.expected_n_touches(session_id)
+        return self.merged_dir / session_id / f"{session_id}_forearm_vertices.npy"
+
+
+def load_config(config_path: Path) -> RFDriverConfig:
+    """Read *config_path* (YAML, ruamel round-trip) into an :class:`RFDriverConfig`."""
+    config_path = Path(config_path)
+    if not config_path.is_file():
+        raise FileNotFoundError(f"RF driver analysis config not found: {config_path}")
+    with open(config_path, "r", encoding="utf-8") as handle:
+        raw = YAML(typ="rt").load(handle)
+    return RFDriverConfig.from_mapping(raw, str(config_path))

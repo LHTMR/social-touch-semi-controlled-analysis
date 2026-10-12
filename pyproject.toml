@@ -44,3 +44,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "rf_drivers_real_data: reads the experimental data; skipped unless RF_DRIVERS_CONFIG names a config file",
+]
