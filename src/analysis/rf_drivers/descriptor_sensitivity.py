@@ -6,7 +6,10 @@ Two experiments, both on a map produced by :mod:`analysis.rf_drivers.simulate`:
   is added to every observed vertex of a noise-free map; nothing else changes.
 * :func:`touch_count_table`: sessions with Poisson spikes are generated with a
   given number of touches; fewer touches mean a noisier map *and* a smaller,
-  more ragged support, as in the recordings.
+  more ragged support, as in the recordings. The reference is a session of the
+  same kind with many touches, not the noise-free map: the instantaneous
+  frequency of irregular (Poisson) firing is not its rate, so the two maps
+  differ at any number of touches.
 
 Each returns, per descriptor and condition, the mean over replicates, its
 difference from the noise-free reference processed in the same way (the bias)
@@ -14,9 +17,10 @@ and the SD across replicates, with the share of replicates in which the
 descriptor was censored or undefined.
 
 Both can be run on the map as it is or after :func:`smooth_on_support`, the
-exposure-weighted Gaussian smoothing of ``07_analysis_design.md`` 2.2. That
-smoothing is a choice under review; it is here only so that its effect on the
-bias can be read next to the unsmoothed rows, and no other module uses it.
+exposure-weighted Gaussian smoothing of ``07_analysis_design.md`` 2.2, and the
+second on the whole stored support or on the pipeline's minimum-overlap
+support. Smoothing and support are choices under review; they are here only so
+that their effect on the bias can be read side by side.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ SENSITIVITY_SESSION_ID = "2030-01-03_ST93-01"
 #: Chart direction of the synthetic strokes (the ``b`` axis), the axis of ``sigma_along``.
 STROKE_AXIS: tuple[float, float] = (0.0, 1.0)
 NO_SMOOTHING = "none"
+STORED_SUPPORT = "stored"
 
 
 def smooth_on_support(
@@ -133,18 +138,29 @@ class SessionMap:
         self.values: ndarray = fields["heatmap_pre_threshold_all"]
         self.observed: ndarray = ~np.isnan(self.values)
         self.exposure: ndarray = fields["unique_count_all"].astype(np.float64)
+        self.n_touches: int = int(fields["n_touches_all"])
         self.chart: ndarray = session.chart_ab
         surface = Surface(session.vertices, session.faces)
         self.area: ndarray = surface.vertex_area
         self.edges: ndarray = surface.edges
         self.edge_distance: ndarray = boundary_distance_mm(surface, session.vertices)
 
+    def support(self, min_overlap_pct: Optional[float]) -> ndarray:
+        """Vertices with an estimate (``None``) or, in addition, touched by at least
+        ``min_overlap_pct`` percent of the touches (the pipeline's rule, at least one)."""
+        if min_overlap_pct is None:
+            return self.observed
+        if not 0 < min_overlap_pct <= 100:
+            raise ValueError(f"min_overlap_pct must be in (0, 100], got {min_overlap_pct}.")
+        return self.observed & (self.exposure >= max(1, round(min_overlap_pct / 100 * self.n_touches)))
+
     def describe(self, values: ndarray, settings: DescriptorSettings, smoothing_sigma_mm: Optional[float],
-                 smoothing_truncate: float) -> MapDescription:
+                 smoothing_truncate: float, min_overlap_pct: Optional[float] = None) -> MapDescription:
+        support = self.support(min_overlap_pct)
         if smoothing_sigma_mm is not None:
-            values = smooth_on_support(values, self.observed, self.exposure * self.area, self.chart,
+            values = smooth_on_support(values, support, self.exposure * self.area, self.chart,
                                        sigma_mm=smoothing_sigma_mm, truncate=smoothing_truncate)
-        return describe_map(values, self.observed, self.area, self.chart, self.edges, self.edge_distance,
+        return describe_map(values, support, self.area, self.chart, self.edges, self.edge_distance,
                             np.asarray(STROKE_AXIS), settings)
 
 
@@ -154,6 +170,10 @@ class SessionMap:
 
 def _smoothing_label(sigma_mm: Optional[float]) -> str:
     return NO_SMOOTHING if sigma_mm is None else f"gaussian_{sigma_mm:g}mm"
+
+
+def _support_label(min_overlap_pct: Optional[float]) -> str:
+    return STORED_SUPPORT if min_overlap_pct is None else f"min_overlap_{min_overlap_pct:g}pct"
 
 
 def summarise_replicates(reference: MapDescription, replicates: Sequence[MapDescription]) -> pd.DataFrame:
@@ -235,39 +255,52 @@ def touch_count_table(
     n_touches: Sequence[int],
     n_replicates: int,
     n_reference_touches: int,
+    reference_iff_mode: str,
     smoothing_sigma_mm: Sequence[Optional[float]],
     smoothing_truncate: float,
+    support_min_overlap_pct: Sequence[Optional[float]],
     seed: int,
 ) -> pd.DataFrame:
     """Bias and SD of every descriptor against the number of touches behind the map.
 
     Each replicate is a new session of :func:`sensitivity_spec` with Poisson
     spikes and ``n`` touches (half strokes, half taps). The reference is one
-    noise-free session with ``n_reference_touches`` touches.
+    session with ``n_reference_touches`` touches: with ``reference_iff_mode =
+    'spikes'`` the large-sample limit of the same estimator (the bias then
+    measures the effect of the number of touches alone), with ``'rate'`` the
+    noise-free map (the bias then also holds the difference between the
+    instantaneous frequency of Poisson firing and its rate). Every combination
+    of smoothing and support variant (``None`` = every vertex with an estimate)
+    is described on the same replicates.
     """
-    if n_replicates < 2 or len(n_touches) == 0 or len(smoothing_sigma_mm) == 0:
-        raise ValueError("Need at least 2 replicates, one touch count and one smoothing variant.")
+    if (n_replicates < 2 or len(n_touches) == 0 or len(smoothing_sigma_mm) == 0
+            or len(support_min_overlap_pct) == 0):
+        raise ValueError("Need at least 2 replicates, one touch count, one smoothing and one support variant.")
     if any(n < 2 or n % 2 for n in n_touches) or n_reference_touches < 2 or n_reference_touches % 2:
         raise ValueError("Touch counts must be even and >= 2 (half strokes, half taps).")
+    variants = [(sigma, pct) for sigma in smoothing_sigma_mm for pct in support_min_overlap_pct]
     reference_map = SessionMap(simulate_session(sensitivity_spec(
-        n_reference_touches // 2, n_reference_touches // 2, iff_mode="rate", seed=seed)))
-    references = {sigma: reference_map.describe(reference_map.values, settings, sigma, smoothing_truncate)
-                  for sigma in smoothing_sigma_mm}
+        n_reference_touches // 2, n_reference_touches // 2, iff_mode=reference_iff_mode, seed=seed)))
+    references = {
+        (sigma, pct): reference_map.describe(reference_map.values, settings, sigma, smoothing_truncate, pct)
+        for sigma, pct in variants}
     parts = []
     for n in n_touches:
-        replicates = {sigma: [] for sigma in smoothing_sigma_mm}
-        support_area, median_exposure = [], []
+        replicates = {variant: [] for variant in variants}
+        median_exposure = {pct: [] for pct in support_min_overlap_pct}
         for replicate in range(n_replicates):
             noisy = SessionMap(simulate_session(sensitivity_spec(
                 n // 2, n // 2, iff_mode="spikes", seed=seed + 1 + 1000 * n + replicate)))
-            support_area.append(float(noisy.area[noisy.observed].sum()))
-            median_exposure.append(float(np.median(noisy.exposure[noisy.observed])))
-            for sigma in smoothing_sigma_mm:
-                replicates[sigma].append(noisy.describe(noisy.values, settings, sigma, smoothing_truncate))
-        for sigma in smoothing_sigma_mm:
-            table = summarise_replicates(references[sigma], replicates[sigma])
-            table.insert(0, "median_touches_per_vertex", float(np.mean(median_exposure)))
+            for pct in support_min_overlap_pct:
+                median_exposure[pct].append(float(np.median(noisy.exposure[noisy.support(pct)])))
+            for sigma, pct in variants:
+                replicates[(sigma, pct)].append(
+                    noisy.describe(noisy.values, settings, sigma, smoothing_truncate, pct))
+        for sigma, pct in variants:
+            table = summarise_replicates(references[(sigma, pct)], replicates[(sigma, pct)])
+            table.insert(0, "median_touches_per_vertex", float(np.mean(median_exposure[pct])))
             table.insert(0, "n_touches", int(n))
+            table.insert(0, "support", _support_label(pct))
             table.insert(0, "smoothing", _smoothing_label(sigma))
             parts.append(table)
     return pd.concat(parts, ignore_index=True)

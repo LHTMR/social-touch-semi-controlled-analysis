@@ -119,16 +119,38 @@ def test_additive_noise_table_refuses_a_noisy_reference_and_bad_arguments(refere
 
 
 def test_touch_count_table_runs_and_is_reproducible():
-    arguments = dict(n_touches=(6,), n_replicates=2, n_reference_touches=12, smoothing_sigma_mm=(None, 2.0),
-                     smoothing_truncate=3.0, seed=4)
+    arguments = dict(n_touches=(8,), n_replicates=2, n_reference_touches=16, reference_iff_mode="spikes",
+                     smoothing_sigma_mm=(None, 2.0), smoothing_truncate=3.0, support_min_overlap_pct=(None, 25.0),
+                     seed=4)
     table = touch_count_table(SETTINGS, **arguments)
-    assert len(table) == 2 * len(SETTINGS.level_fractions) + 2 * 18
-    assert set(table["n_touches"]) == {6} and (table["n_replicates"] == 2).all()
-    assert (table["median_touches_per_vertex"] >= 1).all()
+    n_descriptors = len(SETTINGS.level_fractions) + 18
+    assert len(table) == 4 * n_descriptors
+    assert set(table["n_touches"]) == {8} and (table["n_replicates"] == 2).all()
+    assert set(table["support"]) == {"stored", "min_overlap_25pct"}
+    assert set(table["smoothing"]) == {NO_SMOOTHING, "gaussian_2mm"}
+    stored = table[(table["support"] == "stored") & (table["smoothing"] == NO_SMOOTHING)].set_index("descriptor")
+    overlap = table[(table["support"] == "min_overlap_25pct")
+                    & (table["smoothing"] == NO_SMOOTHING)].set_index("descriptor")
+    # With 8 touches the minimum-overlap support holds vertices touched at least twice.
+    assert stored.loc["peak_hz", "median_touches_per_vertex"] >= 1
+    assert overlap.loc["peak_hz", "median_touches_per_vertex"] >= 2
+    assert overlap.loc["support_area_mm2", "mean"] < stored.loc["support_area_mm2", "mean"]
     again = touch_count_table(SETTINGS, **arguments)
     assert table.equals(again)
     with pytest.raises(ValueError, match="even"):
         touch_count_table(SETTINGS, **{**arguments, "n_touches": (5,)})
+
+
+def test_minimum_overlap_support_follows_the_pipeline_rule(reference_session):
+    base = SessionMap(reference_session)
+    assert base.n_touches == 60
+    assert np.array_equal(base.support(None), base.observed)
+    # 25 % of 60 touches = 15; 1 % rounds to 1 (never 0).
+    assert np.array_equal(base.support(25.0), base.observed & (base.exposure >= 15))
+    assert np.array_equal(base.support(1.0), base.observed & (base.exposure >= 1))
+    assert 0 < base.support(25.0).sum() < base.observed.sum()
+    with pytest.raises(ValueError, match="min_overlap_pct"):
+        base.support(0.0)
 
 
 def test_sensitivity_spec_is_a_valid_plane_session():
