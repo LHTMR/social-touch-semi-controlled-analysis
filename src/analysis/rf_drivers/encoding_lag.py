@@ -309,6 +309,14 @@ def decompose_level_lags(lags_ms: ndarray, mean_inverse_speed_s_mm: ndarray) -> 
 # Adequacy of the single hill
 # ---------------------------------------------------------------------------
 
+class AdequacyVerdict(Enum):
+    ADEQUATE = "single hill adequate"
+    NOT_ADEQUATE = "single hill not adequate"
+    #: The trials cannot be held out without removing a block, a force level or a
+    #: level x contactor cell from the training data (too few trials).
+    NOT_TESTABLE = "not testable: too few trials to hold out"
+
+
 @dataclass(frozen=True)
 class HillAdequacy:
     lag_ms: int
@@ -319,7 +327,11 @@ class HillAdequacy:
     n_held_out_spikes: int
     n_folds: int
     n_fold_fits_not_converged: int
-    single_hill_adequate: bool
+    verdict: AdequacyVerdict
+
+    @property
+    def single_hill_adequate(self) -> bool:
+        return self.verdict is AdequacyVerdict.ADEQUATE
 
 
 def hill_adequacy(frames: StrokeFrames, fit: EncodingFit, settings: EncodingConfig,
@@ -330,13 +342,28 @@ def hill_adequacy(frames: StrokeFrames, fit: EncodingFit, settings: EncodingConf
     fixed parameters as *fit*, its lag, warm-started from it) and scored on the
     held-out trials; the map is trained and scored on the same folds. The hill
     is ``adequate`` when it predicts the held-out spikes at least as well as the map.
+    When holding out a fold would remove a block, a force level or a cell from the
+    training data, or fewer than two folds exist, the verdict is ``NOT_TESTABLE``.
+
+    Measured on planted data (40 replicates per session and case, 9 sessions):
+    false ``not adequate`` on a true single hill 0.050 (0.000 to 0.175 by session);
+    two hills 12 mm apart flagged in 0.044, 20 mm apart in 0.100. The test has no
+    power against hills that merge into one wider hill: ``adequate`` certifies
+    nothing, ``not adequate`` is evidence.
     """
     rules = settings.lag
     data = build_encoding_data(frames, (fit.lag_ms,))
     folds = trial_folds(data, rules.n_folds)
     used = np.unique(folds[folds >= 0])
-    if len(used) < 2:
-        raise ValueError(f"{frames.session_id}: fewer than two folds can be held out.")
+    cov = data.covariates
+    untestable = len(used) < 2 or any(
+        set(values[folds != fold]) != set(values)
+        for fold in used for values in (cov.cell, cov.force, cov.block))
+    if untestable:
+        return HillAdequacy(
+            lag_ms=int(fit.lag_ms), map_loglik=float("nan"), hill_loglik=float("nan"), difference=float("nan"),
+            difference_per_spike=float("nan"), n_held_out_spikes=0, n_folds=len(used),
+            n_fold_fits_not_converged=0, verdict=AdequacyVerdict.NOT_TESTABLE)
     fold_settings = replace(settings, fit=replace(settings.fit, n_starts=2))
     held_out = folds[data.bin_stroke].copy()
     held_out[data.design(fit.lag_ms).excluded_bin_index] = -1      # not in the likelihood of either model
@@ -361,7 +388,8 @@ def hill_adequacy(frames: StrokeFrames, fit: EncodingFit, settings: EncodingConf
     return HillAdequacy(
         lag_ms=int(fit.lag_ms), map_loglik=map_loglik, hill_loglik=hill_loglik, difference=difference,
         difference_per_spike=difference / n_spikes, n_held_out_spikes=n_spikes, n_folds=len(used),
-        n_fold_fits_not_converged=not_converged, single_hill_adequate=bool(difference <= 0.0))
+        n_fold_fits_not_converged=not_converged,
+        verdict=AdequacyVerdict.ADEQUATE if difference <= 0.0 else AdequacyVerdict.NOT_ADEQUATE)
 
 
 def level_lags(frames: StrokeFrames, settings: EncodingConfig) -> pd.DataFrame:

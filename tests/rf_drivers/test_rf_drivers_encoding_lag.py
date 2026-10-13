@@ -13,6 +13,7 @@ from analysis.rf_drivers import encoding_lag
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, load_encoding_config
 from analysis.rf_drivers.encoding_inference import IntervalKind
 from analysis.rf_drivers.encoding_lag import (
+    AdequacyVerdict,
     LagEstimate,
     LagStatus,
     RangeStatus,
@@ -305,13 +306,27 @@ def test_hill_adequacy_accepts_a_single_hill_and_rejects_two_separated_hills(enc
         return hill_adequacy(frames, fit, lag_settings, np.random.default_rng(3))
 
     single = verdict(_planted_frames(encoding_case, lag_settings, 7))
-    assert single.single_hill_adequate and single.difference <= 0.0
+    assert single.verdict is AdequacyVerdict.ADEQUATE and single.difference <= 0.0
     assert single.n_folds >= 2 and single.n_held_out_spikes > 1000
     assert single.difference == pytest.approx(single.map_loglik - single.hill_loglik)
     double = verdict(_planted_frames(encoding_case, lag_settings, 8, second_hotspot=(18.0, 0.8),
                                      ln_su0=np.log(3.0), mu_u=planted_centre(encoding_case) - 9.0))
-    assert not double.single_hill_adequate and double.difference > 0.0
+    assert double.verdict is AdequacyVerdict.NOT_ADEQUATE and double.difference > 0.0
     assert double.difference_per_spike == pytest.approx(double.difference / double.n_held_out_spikes)
+
+
+def test_hill_adequacy_is_not_testable_when_a_fold_would_empty_a_cell(encoding_case, lag_settings):
+    """One trial per level x contactor cell: no trial can be held out. An explicit verdict, not an error."""
+    frames = _planted_frames(encoding_case, lag_settings, 7)
+    one_block = subset_strokes(frames, (frames.strokes["block_order_id"] == 1).to_numpy())
+    data = build_encoding_data(one_block, (TRUE_LAG_MS,))
+    fit = fit_encoding_model(data, lag_settings, smear=SmearMode.ZERO, rng=np.random.default_rng(2),
+                             fixed_lag_ms=TRUE_LAG_MS)
+    result = hill_adequacy(one_block, fit, lag_settings, np.random.default_rng(3))
+    assert result.verdict is AdequacyVerdict.NOT_TESTABLE and not result.single_hill_adequate
+    assert np.isnan(result.difference) and result.n_held_out_spikes == 0
+    assert {v.value for v in AdequacyVerdict} == {
+        "single hill adequate", "single hill not adequate", "not testable: too few trials to hold out"}
 
 
 def planted_centre(case):

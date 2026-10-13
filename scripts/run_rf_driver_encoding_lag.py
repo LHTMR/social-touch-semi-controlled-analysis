@@ -44,6 +44,7 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, load_encoding_config
 from analysis.rf_drivers.encoding_gate import Scenario, draw_replicate, plant, replicate_rng
 from analysis.rf_drivers.encoding_lag import (
+    AdequacyVerdict,
     LagStatus,
     block_range,
     constant_time_lag,
@@ -201,7 +202,8 @@ def _adequacy_task(config_path, encoding_path, session_id, session_index, label,
                      "difference_per_spike": result.difference_per_spike,
                      "n_held_out_spikes": result.n_held_out_spikes,
                      "n_fold_fits_not_converged": result.n_fold_fits_not_converged,
-                     "flag_not_adequate": not result.single_hill_adequate})
+                     "verdict": result.verdict.value,
+                     "flag_not_adequate": result.verdict is AdequacyVerdict.NOT_ADEQUATE})
     return rows
 
 
@@ -298,7 +300,7 @@ def _real_model_task(config_path, encoding_path, session_id, session_index) -> t
                 "difference": result.difference, "difference_per_spike": result.difference_per_spike,
                 "n_held_out_spikes": result.n_held_out_spikes,
                 "n_fold_fits_not_converged": result.n_fold_fits_not_converged,
-                "verdict": "single hill adequate" if result.single_hill_adequate else "single hill not adequate"}
+                "verdict": result.verdict.value}
     profile = pd.DataFrame({"lag_ms": estimate.criterion["lag_ms"], "criterion": estimate.criterion["criterion"]})
     return row, adequacy, profile
 

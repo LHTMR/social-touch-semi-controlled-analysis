@@ -19,6 +19,16 @@ variant (the *anchor*). Running one reference distribution per replicate would
 cost the square of the replicate count; the anchor index is recorded so that
 the dependence on the anchor can be measured with several of them.
 
+Known limitations (independent review of 2026-10-13; not fixed, by decision):
+
+* The generator shares ``driven_rate`` and the 5 ms bin design with the fitter, so the gate cannot
+  detect an error in lag sign, binning, blur or units. The independent 1 kHz generator of
+  ``tests/rf_drivers/rf_drivers_encoding_independent.py`` covers that in the tests, not in the gate.
+* The reference distribution omits variance: the lag is held at the anchor's, refits start from the
+  generating parameters, block terms are those of one fit. It is narrower than the sampling
+  distribution; with the anchor dependence this is why the verdict is ``speed-slope not calibrated``.
+* The trial dispersion that feeds it is biased low (planted 0.3 gives 0.14 to 0.23).
+
 Functions here are pure computations on one task; the script
 ``scripts/run_rf_driver_encoding_gate.py`` schedules them and writes the files.
 """

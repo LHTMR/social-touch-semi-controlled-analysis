@@ -8,7 +8,11 @@ For the two slopes there is in addition a model-based reference distribution:
 data sets simulated from the fitted model with both slopes set to zero, on the
 session's own trajectories, with a trial gain noise, each refitted. The observed
 estimate is placed in that distribution. It is a calibration under the model's
-assumptions.
+assumptions, and the simulation gate found it wanting: it omits the variance of
+the lag (held at the fit's), of the starts (the generating parameters) and of the
+block terms (those of one fit), and the rejection rate under the null depends on
+which fit anchors it. No statement on the width slopes rests on it
+(``speed-slope not calibrated``).
 
 Every block refit re-estimates the lag over the whole grid. A refit that does not
 converge is kept in the returned table with its status and left out of every

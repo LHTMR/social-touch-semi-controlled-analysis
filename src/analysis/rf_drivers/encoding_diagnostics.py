@@ -8,7 +8,14 @@ A. **Residual map in contact-position space.** The lagged contact positions of
    connected patch of same-sign cells beyond the threshold. A patch larger than
    ``inadequate_patch_mm2`` labels the fit ``parametric field inadequate``.
 E. **Dispersion.** Variance of the trial-level Pearson residuals, and the SD of
-   a trial log-gain that would produce the excess over Poisson.
+   a trial log-gain that would produce the excess over Poisson. Known limitation:
+   the estimate is biased low, because the gains and block terms are fitted to
+   the same trials (a planted SD of 0.3 comes back as 0.14 to 0.23 in the gate),
+   and an excess below Poisson is returned as exactly 0.
+
+Diagnostic A has no power against two hills that merge into one wider hill (flag
+rate 0.000 at 12 mm in the gate); :func:`analysis.rf_drivers.encoding_lag.hill_adequacy`
+is the held-out test to use.
 """
 
 from __future__ import annotations
