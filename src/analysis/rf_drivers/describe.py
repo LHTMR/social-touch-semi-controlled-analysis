@@ -32,8 +32,11 @@ interval over ``n_bootstrap`` resamples of the cell's blocks with replacement;
 with at least ``leave_one_out_min_blocks``: the range over the maps that leave
 one block out, which is not a confidence interval; with fewer: nothing. The
 support is rebuilt inside every replicate (its area is one of the descriptors,
-so it gets its own interval). A replicate in which a descriptor does not exist
-is counted in ``interval_n_undefined`` and left out of the interval.
+so it gets its own interval). The touch floor of a replicate counts distinct
+touches: a block drawn twice does not help a vertex reach it. A replicate in
+which a descriptor does not exist is counted in ``interval_n_undefined``; one
+in which it is censored is counted in ``interval_share_censored``; neither
+enters the interval.
 
 This is description. No p-value, no permutation and no pooled statistic is
 produced here.
@@ -277,9 +280,15 @@ def cell_maps(
         describe_descriptive_map(contact, geometry, axis_chart, descriptor_settings))
 
 
-def _values_by_descriptor(result: CellMaps) -> dict[str, dict[str, Optional[float]]]:
-    return {row["descriptor"]: {field: row[field] for field in _INTERVAL_FIELDS}
-            for row in pair_rows(result.neural_description, result.contact_description)}
+#: Which censoring kind of a pair row decides whether a replicate's field is a plain value.
+_KIND_OF_FIELD: dict[str, str] = {
+    "neural_value": "neural_censor_kind", "contact_value": "contact_censor_kind",
+    "difference": "difference_kind", "log_ratio": "difference_kind",
+}
+
+
+def _pair_rows_by_descriptor(result: CellMaps) -> dict[str, dict]:
+    return {row["descriptor"]: row for row in pair_rows(result.neural_description, result.contact_description)}
 
 
 def block_interval(
@@ -299,8 +308,13 @@ def block_interval(
     Returns ``(interval kind, number of replicates, {descriptor: columns})``
     where the columns are ``<field>_low``, ``<field>_high`` and
     ``<field>_n_defined`` for the four fields ``neural_value``,
-    ``contact_value``, ``difference`` and ``log_ratio``. A bound is ``None``
-    when fewer than two replicates define the field.
+    ``contact_value``, ``difference`` and ``log_ratio``, plus
+    ``interval_n_undefined`` (replicates without the neural value) and
+    ``interval_share_censored`` (share of the valued replicates whose neural
+    value is censored). Only replicates in which the field is a plain value
+    (censor kind ``none``) enter the bounds, and ``<field>_n_defined`` counts
+    them; a bound is ``None`` with fewer than two. The leave-one-out range
+    includes the estimate from all blocks.
     """
     blocks = cell.blocks
     n_blocks = len(blocks)
@@ -314,24 +328,36 @@ def block_interval(
     else:
         return INTERVAL_NONE, 0, {}
 
-    collected: dict[str, dict[str, list[float]]] = {}
-    for draw in draws:
-        touch_rows = np.concatenate([rows_of_block[int(b)] for b in draw])
+    def replicate(touch_rows: ndarray) -> Optional[dict[str, dict]]:
         result = cell_maps(maps, neural_values, contact_values, touch_rows, geometry, axis_chart,
                            map_settings, descriptor_settings)
-        if result.neural_description is None:
-            continue
-        for name, fields in _values_by_descriptor(result).items():
-            store = collected.setdefault(name, {field: [] for field in _INTERVAL_FIELDS})
-            for field, value in fields.items():
-                if value is not None:
-                    store[field].append(float(value))
+        return None if result.neural_description is None else _pair_rows_by_descriptor(result)
 
+    replicates = [replicate(np.concatenate([rows_of_block[int(b)] for b in draw])) for draw in draws]
+    names = list(next(rows for rows in replicates if rows is not None)) if any(
+        rows is not None for rows in replicates) else []
+    # A leave-one-out range is a range around the estimate: the estimate from every block belongs to it.
+    point = replicate(cell.touch_rows) if kind == INTERVAL_LEAVE_ONE_OUT else None
     tail = 0.5 * (1.0 - config.interval_level)
     out: dict[str, dict[str, Optional[float]]] = {}
-    for name, store in collected.items():
+    for name in names:
         columns: dict[str, Optional[float]] = {}
-        for field, values in store.items():
+        n_undefined = n_censored = n_valued = 0
+        for rows in replicates:
+            value = None if rows is None else rows[name]["neural_value"]
+            if value is None:
+                n_undefined += 1
+            else:
+                n_valued += 1
+                n_censored += int(rows[name]["neural_censor_kind"] != "none")
+        columns["interval_n_undefined"] = n_undefined
+        columns["interval_share_censored"] = (n_censored / n_valued) if n_valued else None
+        for field in _INTERVAL_FIELDS:
+            # Only plain values enter a percentile: a censored replicate is a bound or an unknown, not a draw.
+            sources = replicates + ([point] if point is not None else [])
+            values = [float(rows[name][field]) for rows in sources
+                      if rows is not None and rows[name][field] is not None
+                      and rows[name][_KIND_OF_FIELD[field]] == "none"]
             columns[f"{field}_n_defined"] = len(values)
             if len(values) < 2:
                 low = high = None
@@ -345,7 +371,8 @@ def block_interval(
 
 
 def _empty_interval_columns() -> dict[str, None]:
-    return {f"{field}_{suffix}": None for field in _INTERVAL_FIELDS for suffix in ("low", "high", "n_defined")}
+    return {"interval_n_undefined": None, "interval_share_censored": None,
+            **{f"{field}_{suffix}": None for field in _INTERVAL_FIELDS for suffix in ("low", "high", "n_defined")}}
 
 
 def describe_session(
@@ -446,6 +473,18 @@ def describe_session(
                             arrays[prefix + f"{side}_satellites"] = description.satellite_mask
                             arrays[prefix + f"{side}_centroid_vertex"] = np.int64(description.centroid_vertex)
                 exposure_columns = region_exposure_columns(result, config.near_floor_margin_touches)
+
+                def interval_columns(name: str, _kind=interval_kind, _intervals=intervals,
+                                     _n=n_replicates) -> dict:
+                    if _kind not in (INTERVAL_BOOTSTRAP, INTERVAL_LEAVE_ONE_OUT):
+                        return _empty_interval_columns()
+                    if name not in _intervals:
+                        # No replicate held a map: every replicate is undefined, and that is said.
+                        if _intervals:
+                            raise AssertionError(f"Descriptor {name!r} is absent from the replicates of a cell.")
+                        return {**_empty_interval_columns(), "interval_n_undefined": _n}
+                    return _intervals[name]
+
                 for row in pair_rows(result.neural_description, result.contact_description):
                     descriptor_rows.append({
                         **key, **counts, "variant": variant.name, "statistic": code,
@@ -454,7 +493,7 @@ def describe_session(
                         **exposure_columns,
                         "smoothing_sigma_mm": variant.settings.smoothing_sigma_mm, **row,
                         "interval_kind": interval_kind, "interval_n_replicates": n_replicates,
-                        **(intervals.get(row["descriptor"]) or _empty_interval_columns()),
+                        **interval_columns(row["descriptor"]),
                     })
         cell_rows.append(cell_row)
         logger.info("[RF drivers] %s: cell %s / %s described (%d touches, %d blocks).",

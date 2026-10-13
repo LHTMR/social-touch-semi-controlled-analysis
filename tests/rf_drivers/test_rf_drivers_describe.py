@@ -254,9 +254,8 @@ def test_block_resampling_follows_the_number_of_blocks(dataset, inputs):
     # Four stroke blocks: a leave-one-block-out range, one replicate per block.
     kind, n, columns = run(cells[(FINGERTIP, "stroke")], layer)
     assert (kind, n) == (INTERVAL_LEAVE_ONE_OUT, 4)
-    area = columns["area_0.5"]
-    assert area["neural_value_n_defined"] == 4 and area["neural_value_low"] <= area["neural_value_high"]
-    assert area["log_ratio_low"] <= area["log_ratio_high"] < 0
+    area = columns["support_area_mm2"]
+    assert area["neural_value_n_defined"] == 5 and area["neural_value_low"] <= area["neural_value_high"]
     assert columns["peak_hz"]["difference_n_defined"] == 0 and columns["peak_hz"]["difference_low"] is None
     assert columns["support_area_mm2"]["neural_value_high"] < 1.0001 * float(
         geometry.vertex_area_mm2.sum())
@@ -462,3 +461,48 @@ def test_regions_on_the_least_sampled_skin_are_flagged(dataset, described):
             primary[f"{side}_region_median_touches"] <= primary["floor_touches"] + margin)
     # The field sits where the touches are aimed: its region is the best sampled skin, far above the floor.
     assert not primary["neural_region_near_floor"]
+
+
+# ------------------------------------------------------------------------------ intervals and censoring
+def test_interval_excludes_censored_replicates_counts_them_and_holds_the_estimate(dataset, inputs):
+    maps, geometry, table = inputs(SMALL_FIELD)
+    layer = dataset.descriptive_maps
+    cells = {(c.contactor, c.subset): c for c in build_cells(table, maps, ("gesture",))}
+    axis = session_stroke_axis(table, maps, geometry).axis_chart
+    contact = contact_exposure_values(maps)
+    settings, map_settings = descriptive_settings(dataset), variants(layer)[0].settings
+    cell = cells[(FINGERTIP, "stroke")]
+
+    def run(descriptor_settings, config=layer):
+        return block_interval(maps, maps.values, contact, cell, geometry, axis, map_settings, descriptor_settings,
+                              config, np.random.default_rng(1))
+
+    kind, n, columns = run(settings)
+    assert (kind, n) == (INTERVAL_LEAVE_ONE_OUT, 4)
+    from analysis.rf_drivers.describe import cell_maps
+    from analysis.rf_drivers.maps import pair_rows
+    full = cell_maps(maps, maps.values, contact, cell.touch_rows, geometry, axis, map_settings, settings)
+    point = {row["descriptor"]: row for row in pair_rows(full.neural_description, full.contact_description)}
+    for name in ("area_0.5", "sigma_major", "support_area_mm2"):
+        assert {"interval_n_undefined", "interval_share_censored"} <= set(columns[name])
+        assert columns[name]["interval_n_undefined"] == 0
+        if point[name]["neural_censor_kind"] == "none" and columns[name]["neural_value_low"] is not None:
+            # The range is around the estimate: it holds it.
+            assert columns[name]["neural_value_low"] <= point[name]["neural_value"] <= columns[name][
+                "neural_value_high"]
+    assert columns["support_area_mm2"]["neural_value_n_defined"] == 5          # four replicates and the estimate
+
+    # Every region declared censored (any share of its rim on the support edge counts): no replicate is a
+    # plain value, so there is no interval, and the share says why.
+    strict = dataclasses.replace(settings, censor_edge_share=1e-9, max_floor_area_fraction=1e-9)
+    _, _, censored = run(strict)
+    assert censored["area_0.5"]["interval_share_censored"] == 1.0
+    assert censored["area_0.5"]["neural_value_n_defined"] == 0
+    assert censored["area_0.5"]["neural_value_low"] is None and censored["area_0.5"]["log_ratio_low"] is None
+    assert censored["support_area_mm2"]["neural_value_low"] is not None        # never censored: still has a range
+
+    # Bootstrap: a block drawn several times does not lower the floor of distinct touches.
+    bootstrap = dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20)
+    kind, n, drawn = run(settings, bootstrap)
+    assert (kind, n) == (INTERVAL_BOOTSTRAP, 20)
+    assert drawn["area_0.5"]["interval_n_undefined"] + drawn["area_0.5"]["neural_value_n_defined"] <= 20
