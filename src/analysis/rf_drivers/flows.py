@@ -42,7 +42,11 @@ from analysis.rf_drivers.io.response_fields import SUPPORT_RULES, StoredResponse
 from analysis.rf_drivers.io.scan_cloud import ScanCloud, load_scan_cloud
 from analysis.rf_drivers.io.touch_maps import SingleTouchMaps, load_single_touch_maps
 from analysis.rf_drivers.io.touch_table import load_touch_table
-from analysis.rf_drivers.location_predictors import location_predictor_rows, require_same_mesh
+from analysis.rf_drivers.io.neuron_table import load_neuron_table
+from analysis.rf_drivers.location_predictors import (
+    faces_facing_fraction, location_predictor_rows, require_same_mesh,
+)
+from analysis.rf_drivers.summary import load_descriptive_maps, neuron_row
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,8 @@ DESCRIPTIVE_CELLS_TABLE = "descriptive_cells.csv"
 DESCRIPTIVE_TABLE = "descriptive_map_descriptors.csv"
 DESCRIPTIVE_MAPS_DIRNAME = "maps"
 MANIFEST_FILENAME = "run_manifest.json"
+NEURON_DIRNAME = "40_neuron_table"
+NEURON_TABLE = "rf_neuron_table.csv"
 
 #: Gesture subsets whose stored maps are described.
 DESCRIPTOR_GESTURES: tuple[str, ...] = ("all", "tap", "stroke")
@@ -321,3 +327,53 @@ def run_descriptive_maps(
                    {sid: descriptive_inputs(config, sid) for sid in config.session_ids},
                    {"stage": DESCRIPTIVE_DIRNAME, "with_intervals": with_intervals})
     return cells_path, table_path, maps_dir
+
+
+# ---------------------------------------------------------------------------
+# Across-neuron table
+# ---------------------------------------------------------------------------
+
+def run_neuron_table(config: RFDriverConfig, *, overwrite: bool) -> Path:
+    """Write ``rf_neuron_table.csv``: one row per neuron (:mod:`analysis.rf_drivers.summary`).
+
+    Reads the cell table, the descriptor table and the maps the stage
+    ``descriptive`` wrote; raises when they are absent or do not cover the
+    configured sessions.
+    """
+    (path, _) = _output_paths(config, NEURON_DIRNAME, (NEURON_TABLE, MANIFEST_FILENAME), overwrite)
+    source = config.output_dir(DESCRIPTIVE_DIRNAME)
+    cells_path, table_path = source / DESCRIPTIVE_CELLS_TABLE, source / DESCRIPTIVE_TABLE
+    for required in (cells_path, table_path):
+        if not required.is_file():
+            raise FileNotFoundError(f"{required} not found: run the stage 'descriptive' first.")
+    cell_table, descriptor_table = pd.read_csv(cells_path), pd.read_csv(table_path)
+    absent = sorted(set(config.session_ids) - set(cell_table["session_id"]))
+    if absent:
+        raise ValueError(f"The descriptive tables do not cover session(s) {absent}.")
+    neurons = load_neuron_table(config.unit_type_csv, config.neuron_summary_xlsx, config.afferents_xlsx,
+                                config.session_ids).set_index("session_id", drop=False)
+    layer = config.descriptive_maps
+    rows = []
+    inputs = {}
+    for session_id in config.session_ids:
+        maps, mesh, touch_table = load_touch_inputs(config, session_id)
+        scan = load_scan_cloud(
+            config.scan_ply(session_id), config.scan_camera_frame_ply(session_id), session_id=session_id,
+            raw_vertices=mesh.raw_vertices, mesh_ply_hash=mesh.ply_hash,
+            max_rigid_residual_mm=config.location.scan_rigid_max_residual_mm)
+        camera = scan.camera_position_xyz
+        facing = faces_facing_fraction(mesh.surface, camera)
+        if facing < config.location.min_faces_facing_camera:
+            raise ValueError(
+                f"{session_id}: only {facing:.3f} of the mesh faces face the recovered camera position "
+                f"(minimum {config.location.min_faces_facing_camera}); it cannot serve as the outward reference.")
+        maps_path = source / DESCRIPTIVE_MAPS_DIRNAME / f"{session_id}_descriptive_maps.npz"
+        rows.append(neuron_row(
+            neurons.loc[session_id], touch_table, cell_table, descriptor_table, load_descriptive_maps(maps_path),
+            mesh.surface, camera, config.curvature, contactor=layer.table_contactor, subset=layer.table_subset))
+        inputs[session_id] = [maps_path, config.scan_ply(session_id), config.scan_camera_frame_ply(session_id)]
+        logger.info("[RF drivers] %s: neuron row written.", session_id)
+    pd.DataFrame(rows).to_csv(path, index=False)
+    inputs["descriptive_tables"] = [cells_path, table_path]
+    write_manifest(path.parent, config, inputs, {"stage": NEURON_DIRNAME})
+    return path

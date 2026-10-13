@@ -369,12 +369,16 @@ class DescriptiveMapConfig:
     n_bootstrap: int
     interval_level: float
     seed: int
+    #: Contactor and gesture subset whose map gives a neuron its row of the across-neuron table.
+    table_contactor: str
+    table_subset: str
 
     _KEYS = (
         "support_min_touches", "support_min_touches_sensitivity", "smoothing_sigma_mm",
         "smoothing_sigma_sensitivity_mm", "smoothing_truncate", "max_clean_to_raw_mm", "floor_fraction",
         "cell_min_touches", "cell_min_trials", "cell_families", "sensitivity_families", "interval_families",
         "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_level", "seed",
+        "table_contactor", "table_subset",
     )
     FAMILIES = ("gesture", "direction", "speed", "direction_speed")
 
@@ -424,7 +428,13 @@ class DescriptiveMapConfig:
             n_bootstrap=positive_int("n_bootstrap"),
             interval_level=_require_fraction(mapping["interval_level"], f"{where}.interval_level"),
             seed=_require_int(mapping["seed"], f"{where}.seed"),
+            table_contactor=_require_str(mapping["table_contactor"], f"{where}.table_contactor"),
+            table_subset=_require_str(mapping["table_subset"], f"{where}.table_subset"),
         )
+        if config.table_subset not in ("all", "tap", "stroke") or "gesture" not in config.cell_families:
+            raise ValueError(
+                f"{where}.table_subset must be 'all', 'tap' or 'stroke' with the family 'gesture' built, "
+                f"got {config.table_subset!r}.")
         if config.support_min_touches in config.support_min_touches_sensitivity:
             raise ValueError(f"{where}: support_min_touches is repeated in its sensitivity list.")
         if config.smoothing_sigma_mm in config.smoothing_sigma_sensitivity_mm or any(

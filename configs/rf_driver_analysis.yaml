@@ -116,6 +116,9 @@ descriptive_maps:
   n_bootstrap: 200
   interval_level: 0.95
   seed: 20261012
+  # Across-neuron table: the cell that gives a neuron its row (never pooled over contactors).
+  table_contactor: "one finger tip"
+  table_subset: all
 
 # Sessions and the number of touches each must hold.
 session_touch_counts:

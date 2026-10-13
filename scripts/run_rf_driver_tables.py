@@ -10,7 +10,9 @@ Usage (PYTHONPATH must name this checkout's ``src``):
 Stages: ``location`` (location / curvature predictors of the stored map),
 ``descriptors`` (descriptors of the stored maps), ``descriptive`` (smoothed
 neural and contact-exposure maps of every contactor x touch-subset cell and
-their descriptors; ``--intervals`` adds the block-resampling spread).
+their descriptors; ``--intervals`` adds the block-resampling spread), ``neurons``
+(one row per neuron from the outputs of ``descriptive``, with the curvature of
+the skin under its RF region).
 
 Reads the pipeline outputs under the config's ``data_root`` and writes only
 under its ``output_analysed_dir``. ``--overwrite`` replaces existing tables.
@@ -26,10 +28,10 @@ require_own_checkout()
 
 from analysis.rf_drivers.config import load_config  # noqa: E402
 from analysis.rf_drivers.flows import (  # noqa: E402
-    run_descriptive_maps, run_location_predictors, run_map_descriptors,
+    run_descriptive_maps, run_location_predictors, run_map_descriptors, run_neuron_table,
 )
 
-STAGES = ("location", "descriptors", "descriptive")
+STAGES = ("location", "descriptors", "descriptive", "neurons")
 
 
 def main() -> None:
@@ -50,6 +52,8 @@ def main() -> None:
         written = run_location_predictors(config, overwrite=arguments.overwrite)
     elif arguments.stage == "descriptors":
         written = (run_map_descriptors(config, overwrite=arguments.overwrite),)
+    elif arguments.stage == "neurons":
+        written = (run_neuron_table(config, overwrite=arguments.overwrite),)
     else:
         if arguments.workers is None:
             parser.error("the stage 'descriptive' needs --workers.")
