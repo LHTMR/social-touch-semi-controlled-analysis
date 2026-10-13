@@ -1117,7 +1117,7 @@ tasks:
         sensitivity, predictor_outcome]
       # Block-resampling spread of every descriptor (stage descriptive).
       block_intervals: true
-      # Processes, one session each (stages descriptive, iff_statistics and surrogate).
+      # Processes, one session each (stages descriptive, iff_statistics and stationarity: the within-touch stationarity and trace-exchange nulls).
       workers: 4
       interactive: false
       # Settings of the stage predictor_outcome (outcomes, predictors, contrasts, thresholds).
