@@ -51,6 +51,7 @@ def test_shipped_config_loads_and_matches_pipeline_constants():
     assert config.curvature.sensitivity_radii_mm == (6.0, 12.0)
     assert config.curvature.degree == 2 and config.curvature.neighbourhood == "euclidean"
     assert config.location.all_region_fractions == (0.5, 0.25, 0.75)
+    assert config.location.region_support == "min_overlap"
     settings = config.descriptors.settings()
     assert settings.level_fractions == (0.25, 0.5, 0.75) and settings.floor_fraction == 0.25
     assert settings.background_rule == "area_weighted_quantile" and settings.background_quantile == 0.10
@@ -160,6 +161,7 @@ def test_invalid_values_raise(key, value, match):
     ("descriptors", "orientation_min_elongation", 0.5, "orientation_min_elongation"),
     ("descriptors", "support_min_overlap_pct", 250.0, "percentage"),
     ("location", "region_fraction", 1.0, "between 0 and 1"),
+    ("location", "region_support", "smoothed", "region_support"),
     ("location", "region_sensitivity_fractions", [0.5, 0.75], "also"),
     ("location", "region_sensitivity_fractions", [], "non-empty"),
     ("location", "scan_rigid_max_residual_mm", 0.0, "> 0"),

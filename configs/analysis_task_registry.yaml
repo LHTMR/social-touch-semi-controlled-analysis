@@ -305,6 +305,17 @@ cross_render_cluster_rf:
     extraction artifacts and renders per-session 2D RF heatmap PNGs using the
     configured projection and disjoint mask distance.
 
+cross_rf_drivers:
+  label: RF Driver Analysis
+  description: >-
+    Descriptive layer of the RF driver analysis. For every neuron, contactor and
+    touch subset it builds the smoothed neural map beside the contact-exposure
+    map of the same touches and describes both, writes the across-neuron table
+    with the skin curvature under each RF region, recomputes four statistics of
+    the instantaneous firing frequency from the frames behind a parity gate, and
+    saves the figures. Reads the paths declared in its own config file and
+    writes only under that file's output folder; no window is opened.
+
 # ---- Viewers DAG ----
 
 explore_precompute_caches:

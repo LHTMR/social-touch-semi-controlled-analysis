@@ -62,6 +62,7 @@ curvature:
 descriptors:
   level_fractions: [0.25, 0.5, 0.75]   # area_<f>: fraction of the contrast (peak - background)
   floor_fraction: 0.25                 # f0 of the intensity-weighted descriptors
+  peak_quantile: 1.0                   # stored maps: the peak is the maximum
   background_quantile: 0.10            # area-weighted quantile of the map over its support
   censor_edge_share: 0.10              # edge share from which a descriptor is censored
   scan_edge_contact_mm: 0.0            # 0: only vertices of the mesh boundary loop are at the scan edge
@@ -80,8 +81,73 @@ location:
   # RF region = supported vertices at or above this fraction of the map's contrast.
   region_fraction: 0.5
   region_sensitivity_fractions: [0.25, 0.75]
+  # Support of the stored 'all' map the region is read from: 'min_overlap' (the
+  # vertices the pipeline keeps, descriptors.support_min_overlap_pct) or 'stored'
+  # (every vertex with a value; its peak can sit on a vertex touched once).
+  region_support: min_overlap
   scan_rigid_max_residual_mm: 0.18
   min_faces_facing_camera: 0.95
+
+# Descriptive layer (11_analysis_design_v2.md section 6): maps of touch subsets
+# beside their contact-exposure maps. No descriptor is read from a stored map.
+descriptive_maps:
+  # Support of a map: vertices reached by at least max(support_min_touches,
+  # support_min_touch_fraction x the cell's distinct touches) distinct touches.
+  # Sensitivity fractions: 0 = the fixed number alone.
+  support_min_touches: 5
+  support_min_touch_fraction: 0.25
+  support_min_touch_fraction_sensitivity: [0.0, 0.10]
+  # A region whose median exposure is within this many touches of the floor is flagged.
+  near_floor_margin_touches: 2
+  # Peak of a smoothed map: this area-weighted quantile over the support (not the maximum).
+  peak_quantile: 0.98
+  # Gaussian smoothing on the support (3-D distance), normalised by exposure x skin area.
+  smoothing_sigma_mm: 2.0
+  smoothing_sigma_sensitivity_mm: [1.0, 3.0]
+  smoothing_truncate: 3.0
+  # A cleaned vertex further than this from its raw scan vertex (hole filling) is left out.
+  max_clean_to_raw_mm: 1.5
+  # RF region = connected part above this fraction of the contrast that holds the peak.
+  floor_fraction: 0.5
+  # A cell (contactor x touch subset) needs this many touches from this many trials.
+  cell_min_touches: 20
+  cell_min_trials: 2
+  # gesture: all / tap / stroke; direction: stroke_proximal / stroke_distal;
+  # speed: strokes of one instructed speed; direction_speed: both.
+  cell_families: [gesture, direction, speed, direction_speed]
+  sensitivity_families: [gesture]
+  interval_families: [gesture]
+  # Whole blocks are resampled: a percentile interval from this many blocks,
+  # a leave-one-block-out range from fewer, nothing below the second number.
+  bootstrap_min_blocks: 7
+  leave_one_out_min_blocks: 3
+  n_bootstrap: 200
+  interval_level: 0.95
+  seed: 20261012
+  # Across-neuron table: the cell that gives a neuron its row (never pooled over contactors).
+  table_contactor: "one finger tip"
+  table_subset: all
+
+# IFF-statistic axis (11_analysis_design_v2.md section 7): the settled estimator
+# W, max IFF X, plain mean IFF U and spike-count rate S, recomputed per touch
+# and vertex from the frame table and gated on parity with the stored W and X.
+iff_statistics:
+  parity_tolerance_hz: 1.0e-9
+  max_entries_per_chunk: 20000000
+  # No <sid>_prepared_playback_cache.npz exists for these sessions.
+  sessions_without_frame_table: ["2022-06-22_ST18-01", "2022-06-22_ST18-04"]
+
+# Synthetic sensitivity of the descriptors (no experimental data is read): bias
+# and spread against added noise and against the number of touches behind a map,
+# with and without the smoothing of the descriptive layer.
+descriptor_sensitivity:
+  noise_sd_hz: [1.0, 2.0, 4.0, 8.0]
+  n_noise_replicates: 200
+  noise_reference_touches: 640
+  n_touches: [20, 80, 320]
+  n_touch_replicates: 30
+  n_reference_touches: 2560
+  seed: 2026
 
 # Sessions and the number of touches each must hold.
 session_touch_counts:

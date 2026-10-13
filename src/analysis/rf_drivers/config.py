@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from ruamel.yaml import YAML
 
@@ -22,12 +22,14 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_MAP_SINGLE_TOUCH,
     SPATIAL_PRECOMPUTE_SLIM_UV,
     TOUCH_COMPUTE_SERIES,
+    TOUCH_PREPARE_SESSIONS,
 )
 from analysis.pipeline.shared_constants import (
     IFF_METRICS,
     NEURON_MODES,
     single_touch_npz_filename,
 )
+from analysis.rf_drivers.io.response_fields import SUPPORT_RULES
 
 #: Canonical location of the config file (``src/analysis/rf_drivers/`` -> root).
 DEFAULT_CONFIG_PATH: Path = (
@@ -93,6 +95,13 @@ def _require_fraction(value: object, where: str) -> float:
     number = _require_number(value, where)
     if not 0 < number < 1:
         raise ValueError(f"{where} must lie strictly between 0 and 1, got {number}.")
+    return number
+
+
+def _require_peak_quantile(value: object, where: str) -> float:
+    number = _require_number(value, where)
+    if not 0.0 < number <= 1.0:
+        raise ValueError(f"{where} (peak_quantile) must be in (0, 1], got {number}.")
     return number
 
 
@@ -204,6 +213,7 @@ class DescriptorConfig:
 
     level_fractions: tuple[float, ...]
     floor_fraction: float
+    peak_quantile: float
     background_quantile: float
     censor_edge_share: float
     scan_edge_contact_mm: float
@@ -218,7 +228,7 @@ class DescriptorConfig:
     support_min_overlap_pct: float
 
     _KEYS = (
-        "level_fractions", "floor_fraction", "background_quantile", "censor_edge_share",
+        "level_fractions", "floor_fraction", "peak_quantile", "background_quantile", "censor_edge_share",
         "scan_edge_contact_mm", "scan_edge_band_mm", "scan_truncated_area_fraction",
         "max_floor_area_fraction", "orientation_min_elongation",
         "hotspot_persistence_fraction", "hotspot_min_basin_area_mm2", "support_min_overlap_pct",
@@ -231,6 +241,7 @@ class DescriptorConfig:
         config = cls(
             level_fractions=_require_number_list(mapping["level_fractions"], f"{where}.level_fractions"),
             floor_fraction=_require_non_negative(mapping["floor_fraction"], f"{where}.floor_fraction"),
+            peak_quantile=_require_peak_quantile(mapping["peak_quantile"], f"{where}.peak_quantile"),
             background_quantile=_require_non_negative(
                 mapping["background_quantile"], f"{where}.background_quantile"),
             censor_edge_share=_require_positive(mapping["censor_edge_share"], f"{where}.censor_edge_share"),
@@ -259,7 +270,7 @@ class DescriptorConfig:
             raise ValueError(f"{where}: {error}") from error
         return config
 
-    def settings(self, *, floor_fraction: float | None = None):
+    def settings(self, *, floor_fraction: float | None = None, peak_quantile: float | None = None):
         """The :class:`~analysis.rf_drivers.descriptors.DescriptorSettings` of this config.
 
         The background is the area-weighted ``background_quantile`` of the map over
@@ -271,6 +282,7 @@ class DescriptorConfig:
         return DescriptorSettings(
             level_fractions=self.level_fractions,
             floor_fraction=self.floor_fraction if floor_fraction is None else floor_fraction,
+            peak_quantile=self.peak_quantile if peak_quantile is None else peak_quantile,
             background_rule="area_weighted_quantile",
             background_value_hz=None,
             background_quantile=self.background_quantile,
@@ -293,6 +305,9 @@ class LocationSettings:
     #: of the map's contrast (background to peak); never a pipeline boundary.
     region_fraction: float
     region_sensitivity_fractions: tuple[float, ...]
+    #: Support of the map the region is read from: ``stored`` (every vertex with
+    #: a value) or ``min_overlap`` (the pipeline's minimum-overlap rule).
+    region_support: str
     #: Largest residual tolerated between the pipeline-frame scan and the
     #: camera-frame scan after the best rigid motion (coordinates are rounded
     #: to 0.1 mm after each of up to two transforms: 2 x sqrt(3) x 0.05 = 0.173).
@@ -301,8 +316,8 @@ class LocationSettings:
     min_faces_facing_camera: float
 
     _KEYS = (
-        "region_fraction", "region_sensitivity_fractions", "scan_rigid_max_residual_mm",
-        "min_faces_facing_camera",
+        "region_fraction", "region_sensitivity_fractions", "region_support",
+        "scan_rigid_max_residual_mm", "min_faces_facing_camera",
     )
 
     @classmethod
@@ -315,11 +330,15 @@ class LocationSettings:
                 _require_fraction(v, f"{where}.region_sensitivity_fractions[{i}]")
                 for i, v in enumerate(_require_number_list(
                     mapping["region_sensitivity_fractions"], f"{where}.region_sensitivity_fractions"))),
+            region_support=_require_str(mapping["region_support"], f"{where}.region_support"),
             scan_rigid_max_residual_mm=_require_positive(
                 mapping["scan_rigid_max_residual_mm"], f"{where}.scan_rigid_max_residual_mm"),
             min_faces_facing_camera=_require_fraction(
                 mapping["min_faces_facing_camera"], f"{where}.min_faces_facing_camera"),
         )
+        if settings.region_support not in SUPPORT_RULES:
+            raise ValueError(
+                f"{where}.region_support must be one of {SUPPORT_RULES}, got {settings.region_support!r}.")
         if settings.region_fraction in settings.region_sensitivity_fractions:
             raise ValueError(
                 f"{where}: region_fraction {settings.region_fraction} is also listed in "
@@ -330,6 +349,223 @@ class LocationSettings:
     def all_region_fractions(self) -> tuple[float, ...]:
         """Primary fraction first, then the sensitivity fractions."""
         return (self.region_fraction,) + self.region_sensitivity_fractions
+
+
+@dataclass(frozen=True)
+class DescriptiveMapConfig:
+    """Settings of the descriptive layer: map construction, cells, intervals."""
+
+    #: A vertex enters the support of a map when at least this many of the
+    #: subset's touches have a value there.
+    support_min_touches: int
+    #: ... and at least this fraction of the cell's distinct touches: the floor is
+    #: ``max(support_min_touches, ceil(fraction x touches))``. The sensitivity
+    #: fractions give further variants (0 = the fixed number alone).
+    support_min_touch_fraction: float
+    support_min_touch_fraction_sensitivity: tuple[float, ...]
+    #: A region whose median exposure is within this many touches of the floor is flagged.
+    near_floor_margin_touches: int
+    #: Area-weighted quantile of the smoothed map taken as its peak.
+    peak_quantile: float
+    #: SD of the Gaussian smoothing on the support (3-D distance), and the variants.
+    smoothing_sigma_mm: float
+    smoothing_sigma_sensitivity_mm: tuple[float, ...]
+    smoothing_truncate: float
+    #: Cleaned vertices further than this from their raw scan vertex are left out.
+    max_clean_to_raw_mm: float
+    #: The RF region is the part of the map above this fraction of its contrast that holds the peak.
+    floor_fraction: float
+    #: A cell (contactor x touch subset) is described only with this many touches from this many trials.
+    cell_min_touches: int
+    cell_min_trials: int
+    #: Subset families that are built, described under the sensitivity variants, and given an interval.
+    cell_families: tuple[str, ...]
+    sensitivity_families: tuple[str, ...]
+    interval_families: tuple[str, ...]
+    #: Blocks needed for a block bootstrap, and for a leave-one-block-out range.
+    bootstrap_min_blocks: int
+    leave_one_out_min_blocks: int
+    n_bootstrap: int
+    interval_level: float
+    seed: int
+    #: Contactor and gesture subset whose map gives a neuron its row of the across-neuron table.
+    table_contactor: str
+    table_subset: str
+
+    _KEYS = (
+        "support_min_touches", "support_min_touch_fraction", "support_min_touch_fraction_sensitivity",
+        "near_floor_margin_touches", "peak_quantile", "smoothing_sigma_mm",
+        "smoothing_sigma_sensitivity_mm", "smoothing_truncate", "max_clean_to_raw_mm", "floor_fraction",
+        "cell_min_touches", "cell_min_trials", "cell_families", "sensitivity_families", "interval_families",
+        "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_level", "seed",
+        "table_contactor", "table_subset",
+    )
+    FAMILIES = ("gesture", "direction", "speed", "direction_speed")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "DescriptiveMapConfig":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+
+        def positive_int(key: str) -> int:
+            value = _require_int(mapping[key], f"{where}.{key}")
+            if value < 1:
+                raise ValueError(f"{where}.{key} must be >= 1, got {value}.")
+            return value
+
+        def families(key: str) -> tuple[str, ...]:
+            value = mapping[key]
+            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+                raise ValueError(f"{where}.{key} must be a list of family names.")
+            names = tuple(_require_str(v, f"{where}.{key}[{i}]") for i, v in enumerate(value))
+            unknown = [n for n in names if n not in cls.FAMILIES]
+            if unknown or len(set(names)) != len(names):
+                raise ValueError(f"{where}.{key}: unknown or repeated family in {names}; known {cls.FAMILIES}.")
+            return names
+
+        def fraction_or_zero(value: object, key: str) -> float:
+            number = _require_number(value, f"{where}.{key}")
+            if not 0.0 <= number < 1.0:
+                raise ValueError(f"{where}.{key} must be in [0, 1), got {number}.")
+            return number
+
+        def fraction_list(key: str) -> list:
+            value = mapping[key]
+            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) == 0:
+                raise ValueError(f"{where}.{key} must be a non-empty list of fractions.")
+            return list(value)
+
+        config = cls(
+            support_min_touches=positive_int("support_min_touches"),
+            support_min_touch_fraction=fraction_or_zero(
+                mapping["support_min_touch_fraction"], "support_min_touch_fraction"),
+            support_min_touch_fraction_sensitivity=tuple(
+                fraction_or_zero(v, f"support_min_touch_fraction_sensitivity[{i}]")
+                for i, v in enumerate(fraction_list("support_min_touch_fraction_sensitivity"))),
+            near_floor_margin_touches=_require_int(
+                mapping["near_floor_margin_touches"], f"{where}.near_floor_margin_touches"),
+            peak_quantile=_require_peak_quantile(mapping["peak_quantile"], f"{where}.peak_quantile"),
+            smoothing_sigma_mm=_require_positive(mapping["smoothing_sigma_mm"], f"{where}.smoothing_sigma_mm"),
+            smoothing_sigma_sensitivity_mm=_require_number_list(
+                mapping["smoothing_sigma_sensitivity_mm"], f"{where}.smoothing_sigma_sensitivity_mm"),
+            smoothing_truncate=_require_positive(mapping["smoothing_truncate"], f"{where}.smoothing_truncate"),
+            max_clean_to_raw_mm=_require_non_negative(mapping["max_clean_to_raw_mm"], f"{where}.max_clean_to_raw_mm"),
+            floor_fraction=_require_fraction(mapping["floor_fraction"], f"{where}.floor_fraction"),
+            cell_min_touches=positive_int("cell_min_touches"),
+            cell_min_trials=positive_int("cell_min_trials"),
+            cell_families=families("cell_families"),
+            sensitivity_families=families("sensitivity_families"),
+            interval_families=families("interval_families"),
+            bootstrap_min_blocks=positive_int("bootstrap_min_blocks"),
+            leave_one_out_min_blocks=positive_int("leave_one_out_min_blocks"),
+            n_bootstrap=positive_int("n_bootstrap"),
+            interval_level=_require_fraction(mapping["interval_level"], f"{where}.interval_level"),
+            seed=_require_int(mapping["seed"], f"{where}.seed"),
+            table_contactor=_require_str(mapping["table_contactor"], f"{where}.table_contactor"),
+            table_subset=_require_str(mapping["table_subset"], f"{where}.table_subset"),
+        )
+        if config.table_subset not in ("all", "tap", "stroke") or "gesture" not in config.cell_families:
+            raise ValueError(
+                f"{where}.table_subset must be 'all', 'tap' or 'stroke' with the family 'gesture' built, "
+                f"got {config.table_subset!r}.")
+        if (config.support_min_touch_fraction in config.support_min_touch_fraction_sensitivity
+                or len(set(config.support_min_touch_fraction_sensitivity))
+                != len(config.support_min_touch_fraction_sensitivity)):
+            raise ValueError(f"{where}: support_min_touch_fraction is repeated in its sensitivity list.")
+        if config.near_floor_margin_touches < 0:
+            raise ValueError(f"{where}.near_floor_margin_touches must be >= 0.")
+        if config.smoothing_sigma_mm in config.smoothing_sigma_sensitivity_mm or any(
+                v <= 0 for v in config.smoothing_sigma_sensitivity_mm):
+            raise ValueError(f"{where}: smoothing_sigma_sensitivity_mm must be > 0 and not repeat smoothing_sigma_mm.")
+        for key in ("sensitivity_families", "interval_families"):
+            extra = [n for n in getattr(config, key) if n not in config.cell_families]
+            if extra:
+                raise ValueError(f"{where}.{key} names families that are not in cell_families: {extra}.")
+        if not config.leave_one_out_min_blocks >= 3 or config.bootstrap_min_blocks < config.leave_one_out_min_blocks:
+            raise ValueError(
+                f"{where}: need 3 <= leave_one_out_min_blocks <= bootstrap_min_blocks, got "
+                f"{config.leave_one_out_min_blocks}, {config.bootstrap_min_blocks}.")
+        if config.n_bootstrap < 20:
+            raise ValueError(f"{where}.n_bootstrap must be >= 20, got {config.n_bootstrap}.")
+        return config
+
+
+@dataclass(frozen=True)
+class IFFStatisticSettings:
+    """Settings of the IFF-statistic axis (frame-level recomputation and its parity gate)."""
+
+    #: Largest difference tolerated between a recomputed and a stored per-touch value (Hz; weight sums alike).
+    parity_tolerance_hz: float
+    #: Contact entries processed at once (memory bound; no result depends on it).
+    max_entries_per_chunk: int
+    #: Sessions whose frame table is not on disk. They are recorded as such; a
+    #: session missing its table without being listed here stops the run.
+    sessions_without_frame_table: tuple[str, ...]
+
+    _KEYS = ("parity_tolerance_hz", "max_entries_per_chunk", "sessions_without_frame_table")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "IFFStatisticSettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        listed = mapping["sessions_without_frame_table"]
+        if isinstance(listed, (str, bytes)) or not isinstance(listed, Sequence):
+            raise ValueError(f"{where}.sessions_without_frame_table must be a list of session ids.")
+        sessions = tuple(_require_str(v, f"{where}.sessions_without_frame_table[{i}]") for i, v in enumerate(listed))
+        if len(set(sessions)) != len(sessions):
+            raise ValueError(f"{where}.sessions_without_frame_table repeats a session: {sessions}.")
+        chunk = _require_int(mapping["max_entries_per_chunk"], f"{where}.max_entries_per_chunk")
+        if chunk < 1:
+            raise ValueError(f"{where}.max_entries_per_chunk must be >= 1, got {chunk}.")
+        return cls(
+            parity_tolerance_hz=_require_positive(mapping["parity_tolerance_hz"], f"{where}.parity_tolerance_hz"),
+            max_entries_per_chunk=chunk, sessions_without_frame_table=sessions)
+
+
+@dataclass(frozen=True)
+class SensitivitySettings:
+    """Settings of the synthetic noise- and touch-count-sensitivity tables of the descriptors."""
+
+    noise_sd_hz: tuple[float, ...]          # SD of the noise added to a noise-free map
+    n_noise_replicates: int
+    noise_reference_touches: int            # touches of the noise-free reference session (even)
+    n_touches: tuple[int, ...]              # touches behind a map (even: half strokes, half taps)
+    n_touch_replicates: int
+    n_reference_touches: int                # touches of the large-sample reference (even)
+    seed: int
+
+    _KEYS = ("noise_sd_hz", "n_noise_replicates", "noise_reference_touches", "n_touches", "n_touch_replicates",
+             "n_reference_touches", "seed")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "SensitivitySettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+
+        def even(value: object, key: str) -> int:
+            number = _require_int(value, f"{where}.{key}")
+            if number < 2 or number % 2:
+                raise ValueError(f"{where}.{key} must be an even number >= 2, got {number}.")
+            return number
+
+        def at_least_two(key: str) -> int:
+            number = _require_int(mapping[key], f"{where}.{key}")
+            if number < 2:
+                raise ValueError(f"{where}.{key} must be >= 2, got {number}.")
+            return number
+
+        touches = _require_number_list(mapping["n_touches"], f"{where}.n_touches")
+        if any(v != round(v) for v in touches):
+            raise ValueError(f"{where}.n_touches must hold integers, got {touches}.")
+        return cls(
+            noise_sd_hz=_require_number_list(mapping["noise_sd_hz"], f"{where}.noise_sd_hz"),
+            n_noise_replicates=at_least_two("n_noise_replicates"),
+            noise_reference_touches=even(mapping["noise_reference_touches"], "noise_reference_touches"),
+            n_touches=tuple(even(int(v), f"n_touches[{i}]") for i, v in enumerate(touches)),
+            n_touch_replicates=at_least_two("n_touch_replicates"),
+            n_reference_touches=even(mapping["n_reference_touches"], "n_reference_touches"),
+            seed=_require_int(mapping["seed"], f"{where}.seed"),
+        )
 
 
 @dataclass(frozen=True)
@@ -354,6 +590,9 @@ class RFDriverConfig:
     curvature: CurvatureSettings
     descriptors: DescriptorConfig
     location: LocationSettings
+    descriptive_maps: DescriptiveMapConfig
+    iff_statistics: IFFStatisticSettings
+    descriptor_sensitivity: SensitivitySettings
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -363,7 +602,8 @@ class RFDriverConfig:
         "expected_rf_estimator", "expected_depth_weight_alpha",
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
-        "plausible_ranges", "curvature", "descriptors", "location", "session_touch_counts",
+        "plausible_ranges", "curvature", "descriptors", "location", "descriptive_maps",
+        "iff_statistics", "descriptor_sensitivity", "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -439,9 +679,18 @@ class RFDriverConfig:
             curvature=CurvatureSettings.from_mapping(mapping["curvature"], f"{where}.curvature"),
             descriptors=DescriptorConfig.from_mapping(mapping["descriptors"], f"{where}.descriptors"),
             location=LocationSettings.from_mapping(mapping["location"], f"{where}.location"),
+            descriptive_maps=DescriptiveMapConfig.from_mapping(
+                mapping["descriptive_maps"], f"{where}.descriptive_maps"),
+            iff_statistics=IFFStatisticSettings.from_mapping(
+                mapping["iff_statistics"], f"{where}.iff_statistics"),
+            descriptor_sensitivity=SensitivitySettings.from_mapping(
+                mapping["descriptor_sensitivity"], f"{where}.descriptor_sensitivity"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)
+        unknown = sorted(set(config.iff_statistics.sessions_without_frame_table) - set(counts))
+        if unknown:
+            raise ValueError(f"{where}.iff_statistics.sessions_without_frame_table names unknown session(s) {unknown}.")
         return config
 
     def _require_output_outside_inputs(self, where: str) -> None:
@@ -495,6 +744,20 @@ class RFDriverConfig:
         self.expected_n_touches(session_id)
         return (self.input_analysed_dir / TOUCH_COMPUTE_SERIES
                 / f"{session_id}_series_augmented.csv")
+
+    def single_touch_maps_npz_of(self, session_id: str, iff_metric: str) -> Path:
+        """The per-touch file of one metric (``mean`` or ``max``)."""
+        self.expected_n_touches(session_id)
+        if iff_metric not in IFF_METRICS:
+            raise ValueError(f"iff_metric must be one of {IFF_METRICS}, got {iff_metric!r}.")
+        return (self.input_analysed_dir / SPATIAL_MAP_SINGLE_TOUCH / session_id
+                / single_touch_npz_filename(iff_metric))
+
+    def frame_table_npz(self, session_id: str) -> Path:
+        """The frame-level contact table the pipeline built for the session (read-only)."""
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / TOUCH_PREPARE_SESSIONS
+                / f"{session_id}_prepared_playback_cache.npz")
 
     def raw_vertices_npy(self, session_id: str) -> Path:
         self.expected_n_touches(session_id)

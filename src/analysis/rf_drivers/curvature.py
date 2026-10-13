@@ -33,6 +33,10 @@ is False when C < ``planar_curvedness_tol`` (an explicit, flagged outcome).
 
 Fail-fast: every invalid input, under-populated ball, ambiguous normal
 orientation or ill-conditioned fit raises ValueError. Nothing is defaulted.
+The failures that depend on the surface around the query, not on the arguments,
+raise :class:`CurvatureFitError` (a ValueError) with a :class:`FitFailure`
+code, so that a caller building a table can record *why* a value is missing
+instead of stopping; no other error may be recorded that way.
 
 Recommended settings on the hand scans (``configs/rf_driver_analysis.yaml``):
 jet fit of degree 2 in a Euclidean ball of 8 mm, with 6 and 12 mm as
@@ -48,6 +52,7 @@ file and knows nothing about touches, neurons or RF maps.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Optional
 
 import numpy as np
@@ -60,6 +65,24 @@ from scipy.spatial import cKDTree
 VALID_DEGREES = (2, 3, 4)
 VALID_METHODS = ("jet", "quadric")
 VALID_NEIGHBOURHOODS = ("euclidean", "geodesic")
+
+
+class FitFailure(str, Enum):
+    """Why the surface around a query does not support a curvature fit."""
+
+    TOO_FEW_POINTS = "too_few_points_in_ball"
+    COLLINEAR_NEIGHBOURHOOD = "collinear_neighbourhood"
+    AMBIGUOUS_ORIENTATION = "ambiguous_outward_orientation"
+    ILL_CONDITIONED = "ill_conditioned_fit"
+    EMPTY_OUTER_ANNULUS = "empty_outer_annulus"
+
+
+class CurvatureFitError(ValueError):
+    """The neighbourhood of the query cannot be fitted; ``reason`` says why."""
+
+    def __init__(self, reason: FitFailure, message: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 # --------------------------------------------------------------------------- #
@@ -210,7 +233,8 @@ def _fit_jet(P, w, q, normal, radius_mm, degree, n_refine, max_condition):
         sing = np.linalg.svd(Aw, compute_uv=False)
         cond = float(sing[0] / sing[-1]) if sing[-1] > 0 else np.inf
         if cond > max_condition:
-            raise ValueError(
+            raise CurvatureFitError(
+                FitFailure.ILL_CONDITIONED,
                 f"Ill-conditioned degree-{degree} fit (condition {cond:.3g} > {max_condition:.3g}) "
                 f"with {len(P)} samples in the {radius_mm} mm ball."
             )
@@ -387,7 +411,8 @@ def estimate_curvature(
 
     idx = surface.ball_indices(q, radius_mm, neighbourhood)
     if len(idx) < min_points:
-        raise ValueError(
+        raise CurvatureFitError(
+            FitFailure.TOO_FEW_POINTS,
             f"Only {len(idx)} sample(s) in the {radius_mm} mm {neighbourhood} ball (< min_points={min_points})."
         )
     P = surface.points[idx]
@@ -405,11 +430,13 @@ def estimate_curvature(
     X = P - c
     evals, evecs = np.linalg.eigh((X * w[:, None]).T @ X)
     if evals[1] < 1e-4 * evals[2]:
-        raise ValueError("Neighbourhood is (near-)collinear; no tangent plane can be defined.")
+        raise CurvatureFitError(
+            FitFailure.COLLINEAR_NEIGHBOURHOOD, "Neighbourhood is (near-)collinear; no tangent plane can be defined.")
     normal = evecs[:, 0]
     cos_hint = float(normal @ hint)
     if abs(cos_hint) < min_hint_cosine:
-        raise ValueError(
+        raise CurvatureFitError(
+            FitFailure.AMBIGUOUS_ORIENTATION,
             f"outward hint is {np.degrees(np.arccos(abs(cos_hint))):.1f} deg from the fitted normal; "
             f"orientation is ambiguous (|cos| < {min_hint_cosine})."
         )
@@ -436,7 +463,8 @@ def estimate_curvature(
     rho = np.hypot(u, v)
     outer = rho > outer_annulus_fraction * radius_mm
     if int(outer.sum()) < 3:
-        raise ValueError(
+        raise CurvatureFitError(
+            FitFailure.EMPTY_OUTER_ANNULUS,
             f"Fewer than 3 samples in the outer annulus (> {outer_annulus_fraction} r) of the {radius_mm} mm ball."
         )
     ang = np.sort(np.arctan2(v[outer], u[outer]))
@@ -695,9 +723,13 @@ def rigid_motion(source_xyz: ndarray, target_xyz: ndarray, max_residual_mm: floa
 
     Returns ``(R, t, largest residual in mm)``. ``t`` is the image of the source
     origin: with the camera-frame cloud as source, it is the camera position in
-    the target frame, the outward reference of a single-view scan. Raises when
-    the best orthogonal map is a reflection or leaves a residual above
-    ``max_residual_mm``.
+    the target frame, the outward reference of a single-view scan.
+
+    The rotation is the best *proper* one (Kabsch with the determinant
+    correction), so that a flat cloud, whose mirror image in its own plane fits
+    equally well, still gives the rigid motion. Raises when that rotation
+    leaves a residual above ``max_residual_mm``; the message says so when the
+    unconstrained best orthogonal map was a reflection (a mirrored cloud).
     """
     src = np.asarray(source_xyz, dtype=np.float64)
     dst = np.asarray(target_xyz, dtype=np.float64)
@@ -709,12 +741,15 @@ def rigid_motion(source_xyz: ndarray, target_xyz: ndarray, max_residual_mm: floa
         raise ValueError(f"max_residual_mm must be finite and > 0, got {max_residual_mm}.")
     cs, cd = src.mean(axis=0), dst.mean(axis=0)
     U, _, Vt = np.linalg.svd((src - cs).T @ (dst - cd))
-    R = (U @ Vt).T
-    if np.linalg.det(R) < 0:
-        raise ValueError("The best orthogonal map between the two clouds is a reflection, not a rigid motion.")
+    mirrored = bool(np.linalg.det(U @ Vt) < 0)
+    R = (U @ np.diag([1.0, 1.0, -1.0 if mirrored else 1.0]) @ Vt).T
     t = cd - cs @ R.T
     residual = float(np.linalg.norm(src @ R.T + t - dst, axis=1).max())
     if residual > max_residual_mm:
+        if mirrored:
+            raise ValueError(
+                f"The best orthogonal map between the two clouds is a reflection, not a rigid motion "
+                f"(the best proper rotation leaves a residual of {residual:.3f} mm > {max_residual_mm} mm).")
         raise ValueError(f"Clouds are not related by a rigid motion: largest residual {residual:.3f} mm > {max_residual_mm} mm.")
     return R, t, residual
 

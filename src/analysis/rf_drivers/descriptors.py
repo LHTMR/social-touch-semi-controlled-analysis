@@ -9,7 +9,8 @@ value stored at it is never read.
 Definitions (``07_analysis_design.md`` 2.2 - 2.4), with ``a_v`` the vertex area,
 ``m_v`` the map value, ``S`` the observed set and ``x_v`` the 2-D chart position:
 
-* peak ``p = max_S m`` at vertex ``v_peak``; background ``b``: a supplied value
+* peak ``p``: the area-weighted ``peak_quantile`` of ``m`` over ``S`` (the maximum
+  when ``peak_quantile = 1``); ``v_peak`` is the vertex of the maximum; background ``b``: a supplied value
   or the area-weighted quantile of ``m`` over ``S``; contrast ``c = p - b``.
 * level at fraction ``f``: ``t_f = b + f c``; ``area_<f>`` = sum of ``a_v`` over
   ``{v in S : m_v >= t_f}`` (all islands), mm^2.
@@ -46,11 +47,30 @@ descriptor is the share of its region's rim vertices that are in ``dS``:
 ``area_<f>`` is its level set; the region of every intensity-weighted
 descriptor is the set of vertices with ``e_v > 0``.
 
-Every descriptor is returned as a :class:`Descriptor` record. A value that is
+Every descriptor is returned as a :class:`Descriptor` record. When the highest vertex of the
+region lies on the edge of the support, the peak itself is a lower bound and
+every descriptor relative to the contrast (areas, effective area, widths,
+shapes) is ``indeterminate``: with the contrast underestimated the levels are
+drawn too low, and a region cut at them can be larger than the true one. A value that is
 biased by where sampling stopped keeps its number and carries a censoring kind
 (``right``: a lower bound; ``indeterminate``: can be off either way). A value
 that cannot be computed is ``None`` with kind ``undefined``. Each carries one
 reason code of the closed set :class:`Reason`. Invalid input raises.
+
+Regions in several parts
+------------------------
+:func:`describe_map` sums over every island above a level. :func:`describe_peak_region`
+keeps, at each level, only the connected part (on the mesh graph restricted to
+the support) that carries the largest area-weighted excess above that level (for
+a single smooth field, the part holding its maximum; ``peak_vertex`` is then the
+highest vertex of the part above the floor): ``area_<f>`` is the area of that part,
+the intensity-weighted descriptors use the excess inside the part above the
+floor, and what lies above the floor elsewhere is reported apart as
+``n_satellites`` / ``satellite_area_mm2`` and never enters a centroid or a
+width. ``n_hotspots`` then counts the persistent maxima inside the part. The
+centroid of a connected part can still fall beside it (a crescent); the mesh
+vertex of the part nearest to the centroid in the chart is returned as
+``centroid_vertex``, with ``centroid_snap_mm`` the chart distance between them.
 
 Contract: this module knows about values, areas, positions and a vertex graph.
 It reads no file and knows nothing about touches, gestures or sessions. Which
@@ -105,7 +125,8 @@ _REASONS_BY_KIND: Mapping[CensorKind, frozenset] = {
     CensorKind.RIGHT: frozenset({
         Reason.REGION_ON_SUPPORT_EDGE, Reason.PEAK_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED}),
     CensorKind.INDETERMINATE: frozenset({
-        Reason.REGION_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED, Reason.NO_BACKGROUND_IN_SUPPORT}),
+        Reason.REGION_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED, Reason.NO_BACKGROUND_IN_SUPPORT,
+        Reason.PEAK_ON_SUPPORT_EDGE}),
     CensorKind.UNDEFINED: frozenset({
         Reason.NO_CONTRAST, Reason.AXIS_NOT_SUPPLIED,
         Reason.ELONGATION_BELOW_ORIENTATION_MINIMUM, Reason.ZERO_WIDTH}),
@@ -163,6 +184,7 @@ class DescriptorSettings:
 
     level_fractions: tuple[float, ...]         # fractions f of the contrast for ``area_<f>``
     floor_fraction: float                      # f0 of the intensity-weighted descriptors, in [0, 1)
+    peak_quantile: float                       # area-weighted quantile taken as the peak, in (0, 1]; 1 = maximum
     background_rule: str                       # 'fixed' or 'area_weighted_quantile'
     background_value_hz: Optional[float]       # rule 'fixed' only
     background_quantile: Optional[float]       # rule 'area_weighted_quantile' only, in [0, 1)
@@ -183,6 +205,8 @@ class DescriptorSettings:
             raise ValueError(f"level_fractions must lie in (0, 1), got {fractions}.")
         if not 0.0 <= self.floor_fraction < 1.0:
             raise ValueError(f"floor_fraction must be in [0, 1), got {self.floor_fraction}.")
+        if not 0.0 < self.peak_quantile <= 1.0:
+            raise ValueError(f"peak_quantile must be in (0, 1], got {self.peak_quantile}.")
         if self.background_rule not in BACKGROUND_RULES:
             raise ValueError(f"background_rule must be one of {BACKGROUND_RULES}, got {self.background_rule!r}.")
         if self.background_rule == "fixed":
@@ -230,6 +254,10 @@ class MapDescription:
     level_masks: Mapping[float, ndarray]      # level fraction -> (N,) bool; empty without contrast
     above_floor_mask: Optional[ndarray]       # (N,) bool, e_v > 0; None without contrast
     scan_truncated: Optional[bool]            # None without contrast
+    satellite_mask: Optional[ndarray]         # (N,) bool, above the floor outside the part holding the
+    #                                           peak; None without contrast and for ``describe_map``
+    centroid_vertex: Optional[int]            # vertex of the region nearest to the centroid in the
+    #                                           chart; None without contrast and for ``describe_map``
 
     def get(self, name: str) -> Descriptor:
         matches = [r for r in self.records if r.name == name]
@@ -295,6 +323,49 @@ def edge_shares(region: ndarray, support_edge: ndarray, edges: ndarray, at_scan_
             "its edge share is not defined.")
     on_edge = rim & support_edge
     return float(on_edge.sum() / n_rim), float((on_edge & at_scan_edge).sum() / n_rim)
+
+
+def component_holding(mask: ndarray, vertex: int, edges: ndarray) -> ndarray:
+    """(N,) bool: the connected part of ``mask`` on the mesh graph that holds ``vertex``."""
+    if not mask[vertex]:
+        raise ValueError(f"Vertex {vertex} is not in the mask whose part is asked for.")
+    n = len(mask)
+    inside = edges[mask[edges[:, 0]] & mask[edges[:, 1]]]
+    _, label = connected_components(
+        coo_matrix((np.ones(len(inside), dtype=np.int8), (inside[:, 0], inside[:, 1])), shape=(n, n)),
+        directed=False)
+    return mask & (label == label[vertex])
+
+
+def heaviest_component(mask: ndarray, weight: ndarray, edges: ndarray) -> ndarray:
+    """(N,) bool: the connected part of ``mask`` on the mesh graph with the largest summed ``weight``.
+
+    Ties go to the part holding the lowest vertex index. Raises on an empty mask.
+    """
+    if not mask.any():
+        raise ValueError("The mask whose heaviest part is asked for is empty.")
+    n = len(mask)
+    inside = edges[mask[edges[:, 0]] & mask[edges[:, 1]]]
+    _, label = connected_components(
+        coo_matrix((np.ones(len(inside), dtype=np.int8), (inside[:, 0], inside[:, 1])), shape=(n, n)),
+        directed=False)
+    totals = np.bincount(label[mask], weights=weight[mask], minlength=int(label.max()) + 1)
+    present = np.zeros(len(totals), dtype=bool)
+    present[label[mask]] = True
+    best = int(np.argmax(np.where(present, totals, -np.inf)))
+    return mask & (label == best)
+
+
+def count_parts(mask: ndarray, edges: ndarray) -> int:
+    """Number of connected parts of ``mask`` on the mesh graph (0 for an empty mask)."""
+    if not mask.any():
+        return 0
+    n = len(mask)
+    inside = edges[mask[edges[:, 0]] & mask[edges[:, 1]]]
+    _, label = connected_components(
+        coo_matrix((np.ones(len(inside), dtype=np.int8), (inside[:, 0], inside[:, 1])), shape=(n, n)),
+        directed=False)
+    return int(len(np.unique(label[mask])))
 
 
 def count_hotspots(
@@ -449,7 +520,45 @@ def describe_map(
     axis_direction: Optional[ndarray],
     settings: DescriptorSettings,
 ) -> MapDescription:
-    """All descriptors of one map (module docstring for the formulas).
+    """All descriptors of one map, every island above a level counted (module docstring)."""
+    return _describe(values, observed, vertex_area_mm2, positions_mm, edges, scan_edge_distance_mm,
+                     axis_direction, settings, peak_component=False)
+
+
+def describe_peak_region(
+    values: ndarray,
+    observed: ndarray,
+    vertex_area_mm2: ndarray,
+    positions_mm: ndarray,
+    edges: ndarray,
+    scan_edge_distance_mm: ndarray,
+    axis_direction: Optional[ndarray],
+    settings: DescriptorSettings,
+) -> MapDescription:
+    """Descriptors of the connected part of the map that holds its peak.
+
+    Same arguments as :func:`describe_map`. Three records are added:
+    ``n_satellites`` and ``satellite_area_mm2`` (the other parts above the
+    floor) and ``centroid_snap_mm``; see "Regions in several parts" in the
+    module docstring.
+    """
+    return _describe(values, observed, vertex_area_mm2, positions_mm, edges, scan_edge_distance_mm,
+                     axis_direction, settings, peak_component=True)
+
+
+def _describe(
+    values: ndarray,
+    observed: ndarray,
+    vertex_area_mm2: ndarray,
+    positions_mm: ndarray,
+    edges: ndarray,
+    scan_edge_distance_mm: ndarray,
+    axis_direction: Optional[ndarray],
+    settings: DescriptorSettings,
+    *,
+    peak_component: bool,
+) -> MapDescription:
+    """The descriptors of one map (module docstring for the formulas).
 
     Parameters
     ----------
@@ -472,7 +581,9 @@ def describe_map(
     support_edge = region_rim(observed, edges, at_scan_edge)
     masked = np.where(observed, values, -np.inf)
     peak_vertex = int(np.argmax(masked))
-    peak = float(values[peak_vertex])
+    # A quantile below 1 keeps one extreme vertex from setting the contrast every level is relative to.
+    peak = (float(values[peak_vertex]) if s.peak_quantile == 1.0
+            else area_weighted_quantile(values[observed], area[observed], s.peak_quantile))
     if s.background_rule == "fixed":
         background = float(s.background_value_hz)
     else:
@@ -505,28 +616,40 @@ def describe_map(
         ("centroid_hotspot_mm", "mm"), ("centroid_hotspot_rel", "-"),
         ("floor_area_fraction", "-"), ("frac_area_in_scan_edge_band", "-"),
     )
+    if peak_component:
+        weighted += (("n_satellites", "count"), ("satellite_area_mm2", "mm2"), ("centroid_snap_mm", "mm"))
     if not contrast > 0:
         # A flat map (or a background at or above the peak) has no level and no excess.
         for name in level_names:
             undefined(name, "mm2", Reason.NO_CONTRAST)
         for name, unit in weighted:
             undefined(name, unit, Reason.NO_CONTRAST)
-        return MapDescription(tuple(records), peak_vertex, peak, background, {}, {}, None, None)
+        return MapDescription(tuple(records), peak_vertex, peak, background, {}, {}, None, None, None, None)
 
     floor_level = background + s.floor_fraction * contrast
     excess = np.where(observed, np.maximum(masked - floor_level, 0.0), 0.0)
-    above_floor = excess > 0                      # holds the peak vertex: excess there is (1 - f0) c > 0
+    above_floor = excess > 0                      # holds the vertex of the maximum, at or above the peak
+    every_island = above_floor
+    if peak_component:
+        # The part carrying most of the excess, not the part of the single highest vertex: with a
+        # quantile peak the highest vertex can be an isolated one far from the field.
+        above_floor = heaviest_component(every_island, area * excess, edges)
+        excess = np.where(above_floor, excess, 0.0)
+        peak_vertex = int(np.argmax(np.where(above_floor, masked, -np.inf)))
+    satellites = every_island & ~above_floor
     weight = area * excess
     total = float(weight.sum())
     if not total > 0:
         raise ValueError("The vertices above the floor carry zero area; the map cannot be described.")
     floor_area = float(area[above_floor].sum())
-    floor_area_fraction = floor_area / support_area
+    # Whether a background is left in the support is a property of the whole map, satellites included.
+    floor_area_fraction = float(area[every_island].sum()) / support_area
     floor_share, floor_share_scan = edge_shares(above_floor, support_edge, edges, at_scan_edge)
     in_band_fraction = float(area[above_floor & (edge_distance < s.scan_edge_band_mm)].sum() / floor_area)
     scan_truncated = bool(
         in_band_fraction > s.scan_truncated_area_fraction or floor_share_scan >= s.censor_edge_share)
     no_background = bool(floor_area_fraction > s.max_floor_area_fraction)
+    region_peak_on_edge = bool(support_edge[peak_vertex])       # the highest vertex of the region described
 
     def censoring(share: float, *, size: bool, width: bool = False) -> tuple[CensorKind, Reason]:
         """Kind and reason of a descriptor whose region has edge share ``share``.
@@ -536,6 +659,11 @@ def describe_map(
         but a shape under scan truncation (the scan edge of a digit runs along
         the digit).
         """
+        if region_peak_on_edge:
+            # The true peak may lie beyond the edge: the contrast is then underestimated and every
+            # level drawn too low, so an area or a width read at a fraction of it can be too LARGE
+            # as well as too small. Nothing relative to the contrast is a bound.
+            return CensorKind.INDETERMINATE, Reason.PEAK_ON_SUPPORT_EDGE
         if no_background:
             return CensorKind.INDETERMINATE, Reason.NO_BACKGROUND_IN_SUPPORT
         if scan_truncated:
@@ -549,6 +677,8 @@ def describe_map(
     for fraction, name in zip(s.level_fractions, level_names):
         level = background + fraction * contrast
         region = observed & (masked >= level)
+        if peak_component:
+            region = heaviest_component(region, area * np.maximum(masked - level, 0.0) + area * 1e-12, edges)
         share, share_scan = edge_shares(region, support_edge, edges, at_scan_edge)
         kind, reason = censoring(share, size=True)
         defined(name, area[region].sum(), "mm2", kind, reason, share, share_scan)
@@ -596,10 +726,12 @@ def describe_map(
         defined("sigma_across", np.sqrt(max(float(across @ covariance @ across), 0.0)), "mm",
                 width_kind, width_reason, *shares)
 
-    n_hotspots, _ = count_hotspots(
+    n_hotspots, hotspot_vertices = count_hotspots(
         values, observed, area, edges, background_hz=background,
         min_persistence_hz=s.hotspot_persistence_fraction * contrast,
         min_basin_area_mm2=s.hotspot_min_basin_area_mm2)
+    if peak_component:
+        n_hotspots = int(above_floor[hotspot_vertices].sum())
     defined("n_hotspots", n_hotspots, "count", shape_kind, shape_reason, *shares)
     offset = float(np.linalg.norm(centroid - positions[peak_vertex]))
     defined("centroid_hotspot_mm", offset, "mm", shape_kind, shape_reason, *shares)
@@ -607,5 +739,16 @@ def describe_map(
     defined("floor_area_fraction", floor_area_fraction, "-", CensorKind.NONE, Reason.VALID)
     defined("frac_area_in_scan_edge_band", in_band_fraction, "-", CensorKind.NONE, Reason.VALID)
 
+    if not peak_component:
+        return MapDescription(
+            tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated,
+            None, None)
+    defined("n_satellites", count_parts(satellites, edges), "count", CensorKind.NONE, Reason.VALID)
+    defined("satellite_area_mm2", area[satellites].sum(), "mm2", CensorKind.NONE, Reason.VALID)
+    region_ids = np.flatnonzero(above_floor)
+    snap = np.linalg.norm(positions[region_ids] - centroid, axis=1)
+    nearest = int(np.argmin(snap))
+    defined("centroid_snap_mm", snap[nearest], "mm", shape_kind, shape_reason, *shares)
     return MapDescription(
-        tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated)
+        tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated,
+        satellites, int(region_ids[nearest]))
