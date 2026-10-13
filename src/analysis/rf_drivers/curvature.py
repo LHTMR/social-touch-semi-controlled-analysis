@@ -75,6 +75,7 @@ class FitFailure(str, Enum):
     AMBIGUOUS_ORIENTATION = "ambiguous_outward_orientation"
     ILL_CONDITIONED = "ill_conditioned_fit"
     EMPTY_OUTER_ANNULUS = "empty_outer_annulus"
+    DEGENERATE_QUADRIC = "degenerate_quadric_fit"      # implicit quadric: no usable foot point or normal
 
 
 class CurvatureFitError(ValueError):
@@ -319,15 +320,15 @@ def _fit_implicit_quadric(P, w, q, normal, radius_mm, max_condition):
         g = G(x)
         gg = float(g @ g)
         if gg < 1e-24:
-            raise ValueError("Implicit quadric has a vanishing gradient at the query (degenerate fit).")
+            raise CurvatureFitError(FitFailure.DEGENERATE_QUADRIC, "Implicit quadric has a vanishing gradient at the query (degenerate fit).")
         step = F(x) / gg * g
         x = x - step
         if np.linalg.norm(step) < 1e-12:
             break
     else:
-        raise ValueError("Foot-point projection on the implicit quadric did not converge.")
+        raise CurvatureFitError(FitFailure.DEGENERATE_QUADRIC, "Foot-point projection on the implicit quadric did not converge.")
     if np.linalg.norm(x) > 1.0:
-        raise ValueError(
+        raise CurvatureFitError(FitFailure.DEGENERATE_QUADRIC, 
             f"Foot point on the fitted quadric is {np.linalg.norm(x) * radius_mm:.2f} mm from the query, outside the ball."
         )
     g = G(x)
@@ -336,7 +337,7 @@ def _fit_implicit_quadric(P, w, q, normal, radius_mm, max_condition):
     n_fit = g / gn
     cos_n = float(n_fit @ normal)
     if abs(cos_n) < 0.5:
-        raise ValueError(
+        raise CurvatureFitError(FitFailure.DEGENERATE_QUADRIC, 
             f"Implicit-quadric normal is {np.degrees(np.arccos(abs(cos_n))):.1f} deg from the PCA normal (degenerate fit)."
         )
     if cos_n < 0:                      # make the gradient point outward

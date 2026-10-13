@@ -531,5 +531,5 @@ def test_fit_failures_carry_a_reason_code():
         estimate_curvature(surface, p.query_xyz, -1.0, p.normal_xyz, **common)
     assert not isinstance(argument.value, CurvatureFitError)
     assert {f.value for f in FitFailure} == {
-        "too_few_points_in_ball", "collinear_neighbourhood", "ambiguous_outward_orientation",
+        "too_few_points_in_ball", "collinear_neighbourhood", "ambiguous_outward_orientation", "degenerate_quadric_fit",
         "ill_conditioned_fit", "empty_outer_annulus"}
