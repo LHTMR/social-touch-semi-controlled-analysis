@@ -1833,7 +1833,8 @@ def cross_render_cluster_rf_flow(
 
 #: Stages of the RF driver analysis, in the order they depend on each other.
 RF_DRIVER_STAGES: Tuple[str, ...] = (
-    "location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures", "sensitivity")
+    "location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures", "sensitivity",
+    "predictor_outcome")
 
 
 @flow(name="cross_rf_drivers")
@@ -1845,6 +1846,7 @@ def cross_rf_drivers_flow(
     block_intervals: Optional[bool] = None,
     workers: Optional[int] = None,
     interactive: Optional[bool] = None,
+    predictor_outcome_config_path: Optional[str] = None,
 ) -> List[Path]:
     """
     Descriptive layer of the RF driver analysis (``analysis.rf_drivers``).
@@ -1865,7 +1867,9 @@ def cross_rf_drivers_flow(
     rf_driver_flows.require_clean_checkout()
     missing = [name for name, value in (("config_path", config_path), ("stages", stages),
                                         ("block_intervals", block_intervals), ("workers", workers),
-                                        ("interactive", interactive)) if value is None]
+                                        ("interactive", interactive),
+                                        ("predictor_outcome_config_path", predictor_outcome_config_path))
+               if value is None]
     if missing:
         raise ValueError(f"cross_rf_drivers: option(s) {missing} are required in the DAG config.")
     if interactive:
@@ -1897,6 +1901,13 @@ def cross_rf_drivers_flow(
                 config, overwrite=force_processing, n_workers=int(workers)))
         elif stage == "figures":
             written += rf_driver_flows.run_figures(config, overwrite=force_processing)
+        elif stage == "predictor_outcome":
+            from analysis.rf_drivers.predictor_outcome_flow import run_predictor_outcome
+
+            settings_path = Path(predictor_outcome_config_path)
+            if not settings_path.is_absolute():
+                settings_path = Path(__file__).resolve().parents[1] / settings_path
+            written += run_predictor_outcome(config, settings_path, overwrite=force_processing)
         else:
             written += list(rf_driver_flows.run_descriptor_sensitivity(config, overwrite=force_processing))
     return written
@@ -2505,7 +2516,8 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
             # No fallback values: an option absent from the DAG config reaches the flow as None and raises there.
             "params": lambda: {
                 key: dag_handler.get_task_options("cross_rf_drivers").get(key)
-                for key in ("config_path", "stages", "block_intervals", "workers", "interactive")
+                for key in ("config_path", "stages", "block_intervals", "workers", "interactive",
+                            "predictor_outcome_config_path")
             },
         },
     ]

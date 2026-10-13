@@ -11,7 +11,7 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NODE = "cross_rf_drivers"
 STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures",
-          "sensitivity")
+          "sensitivity", "predictor_outcome")
 
 
 def _dag() -> dict:
@@ -32,7 +32,7 @@ def test_node_declares_every_option_and_opens_no_window():
     assert node["enabled"] is False and node["bypass"] is False
     options = node["options"]
     assert set(options) == {"force_processing", "config_path", "stages", "block_intervals", "workers",
-                            "interactive"}
+                            "interactive", "predictor_outcome_config_path"}
     assert options["interactive"] is False and options["force_processing"] is False
     assert tuple(options["stages"]) == STAGES
     assert isinstance(options["workers"], int) and options["workers"] >= 1
