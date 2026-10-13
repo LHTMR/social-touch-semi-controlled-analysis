@@ -105,6 +105,19 @@ lag:
   n_bootstrap: 100                   # block bootstrap of the model-free lag
   n_model_bootstrap: 40              # block bootstrap of the model-based lag (each draw is a full fit)
 
+# What a reader may do with an effective latency (column 'supported' of encoding_lag/lag_table.csv),
+# from the validation of the session on planted data (encoding_lag/validation_summary.csv).
+lag_support:
+  min_ok_share: 0.7                  # single hill: share of runs that give an estimate; below: not_supported
+  max_sd_supported_ms: 6.0           # single hill: SD of the recovered delay above this: weak
+  max_sd_weak_ms: 15.0               # SD above this: not_supported (single hill) / range not validated
+  # A block range is 'supported' only if, in EVERY scenario below (no shift of the field along the
+  # motion is planted in them), a range is obtained in at least min_range_share of the runs, it holds
+  # the planted delay in at least min_range_coverage of those, and the SD is at most max_sd_weak_ms.
+  no_shift_scenarios: [single_hill, two_hotspots, edge_cut]
+  min_range_share: 0.9
+  min_range_coverage: 0.9
+
 # Simulation gate on the real trajectories (design 9).
 gate:
   truth:

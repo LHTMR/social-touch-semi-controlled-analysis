@@ -19,7 +19,8 @@ from analysis.rf_drivers.flows import (
 from analysis.rf_drivers.io.frames import build_touch_frames, load_touch_frames
 from analysis.rf_drivers.maps import contact_exposure_values, descriptive_map
 from analysis.rf_drivers.null_calibration import (
-    DEPTH_FOLLOWING_CONDITIONS, DepthFollowingValidation, calibration_table, depth_following_validation,
+    DEPTH_FOLLOWING_CONDITIONS, DepthFollowingValidation, attainable_level, calibration_table,
+    depth_following_validation,
 )
 from analysis.rf_drivers.simulate import GroundTruthRF, write_synthetic_dataset
 from analysis.rf_drivers.stationarity_null import (
@@ -336,11 +337,23 @@ def test_calibration_table_is_complete_and_gives_one_status_per_null_and_subset(
     assert set(table["null"]) == {"within_touch_stationarity", "trace_exchange"}
     assert table["share_p_le_05"].between(0.0, 1.0).all() and (table["sessions_with_p"] >= 150).all()
     assert not table.loc[table["condition"].isin(DEPTH_FOLLOWING_CONDITIONS), "has_spatial_tuning"].any()
-    # The rule, recomputed here: flagged share minus two standard errors above 0.05 in any depth-following row.
+    # The level a 99-surrogate rank test attains at p <= 0.05 is 0.04: the two lowest or two highest of 100.
+    assert attainable_level(99) == pytest.approx(0.04) and attainable_level(999) == pytest.approx(0.05)
+    assert attainable_level(19) == pytest.approx(0.0) and attainable_level(39) == pytest.approx(0.05)
+    assert attainable_level(100) == pytest.approx(4 / 101) and attainable_level(99, 0.10) == pytest.approx(0.10)
+    # ... checked against the rank p itself: of the 100 possible ranks of an observed value, 4 are flagged.
+    surrogates = np.arange(99) + 0.5
+    flagged = sum(rank_p(position, surrogates) <= 0.05 for position in range(100))
+    assert flagged == 4
+    with pytest.raises(ValueError, match="n_surrogates"):
+        attainable_level(0)
+    assert set(table["attainable_level"].round(12)) == {0.04}
+    # The rule, recomputed here: flagged share minus two standard errors above that level in any
+    # depth-following row.
     untuned = table[table["condition"].isin(DEPTH_FOLLOWING_CONDITIONS)]
     for (null, subset), group in untuned.groupby(["null", "subset"]):
         share = group["n_p_le_05"] / group["sessions_with_p"]
-        exceeds = (share - 2.0 * np.sqrt(share * (1.0 - share) / group["sessions_with_p"]) > 0.05).any()
+        exceeds = (share - 2.0 * np.sqrt(share * (1.0 - share) / group["sessions_with_p"]) > 0.04).any()
         expected = (DepthFollowingValidation.NOT_VALIDATED if exceeds else DepthFollowingValidation.NO_EXCESS)
         assert depth_following_validation(null, subset) is expected
     assert depth_following_validation("within_touch_stationarity", "stroke_speed_3") is (

@@ -14,6 +14,8 @@ from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, lo
 from analysis.rf_drivers.encoding_inference import IntervalKind
 from analysis.rf_drivers.encoding_lag import (
     ReportedAdequacy,
+    LATENCY_CONTENT,
+    ScenarioValidation,
     SupportLevel,
     reported_adequacy,
     support_level,
@@ -350,20 +352,92 @@ def planted_centre(case):
     (LagStatus.FLAT, RangeStatus.OK, float("nan"), float("nan"), SupportLevel.NOT_SUPPORTED),
 ])
 def test_support_level_encodes_status_and_validation(status, range_status, sd, share, level):
-    found, reason = support_level(status, range_status, sd, share, max_sd_supported_ms=6.0, max_sd_weak_ms=15.0,
-                                  min_ok_share=0.7)
+    found, reason = support_level(status, range_status, sd, share, GOOD_NO_SHIFT, **SUPPORT_RULE)
     assert found is level and isinstance(reason, str) and reason
+
+
+SUPPORT_RULE = dict(max_sd_supported_ms=6.0, max_sd_weak_ms=15.0, min_ok_share=0.7,
+                    no_shift_scenarios=("single_hill", "two_hotspots", "edge_cut"), min_range_share=0.9,
+                    min_range_coverage=0.9)
+GOOD = ScenarioValidation(n_replicates=40, n_with_range=40, range_coverage=0.95, lag_sd_ms=3.0)
+GOOD_NO_SHIFT = {"single_hill": GOOD, "two_hotspots": GOOD, "edge_cut": GOOD}
+
+
+def with_scenario(name, **changes):
+    return {**GOOD_NO_SHIFT, name: replace(GOOD, **changes)}
+
+
+@pytest.mark.parametrize("no_shift, level, words", [
+    # the boundary values pass: a range in exactly 9 of 10 runs, the planted delay held in exactly 0.90
+    (with_scenario("edge_cut", n_replicates=10, n_with_range=9), SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, "validated"),
+    (with_scenario("edge_cut", n_with_range=36), SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, "validated"),
+    (with_scenario("two_hotspots", range_coverage=0.90), SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, "validated"),
+    (with_scenario("single_hill", lag_sd_ms=15.0), SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, "validated"),
+    # just below them: the range is kept but not validated, and the reason names the scenario
+    (with_scenario("edge_cut", n_with_range=35), SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "edge_cut: a range in 35 of 40"),
+    (with_scenario("edge_cut", n_replicates=10, n_with_range=8), SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "8 of 10"),
+    (with_scenario("two_hotspots", range_coverage=0.899), SupportLevel.BLOCK_RANGE_NOT_VALIDATED,
+     "two_hotspots: the range holds the planted delay in 0.90 of 40"),
+    (with_scenario("edge_cut", lag_sd_ms=15.1), SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "edge_cut: planted-lag SD 15.1"),
+    # the case of the recordings: precise on a single hill, 11 ranges of 40 when the field is cut by the edge
+    (with_scenario("edge_cut", n_with_range=11, range_coverage=0.91, lag_sd_ms=10.9),
+     SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "11 of 40"),
+    # no range at all in a scenario: its coverage does not exist and is not read
+    (with_scenario("edge_cut", n_with_range=0, range_coverage=float("nan"), lag_sd_ms=float("nan")),
+     SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "0 of 40"),
+])
+def test_a_block_range_is_supported_only_if_validated_in_every_no_shift_scenario(no_shift, level, words):
+    found, reason = support_level(LagStatus.OK, RangeStatus.OK, 2.5, 1.0, no_shift, **SUPPORT_RULE)
+    assert found is level and words in reason
+
+
+def test_no_shift_validation_does_not_touch_the_other_labels():
+    """Without a block range, with a weak or failed single hill, the no-shift scenarios change nothing."""
+    bad = {name: replace(GOOD, n_with_range=0, range_coverage=float("nan")) for name in GOOD_NO_SHIFT}
+    for range_status, sd, share, level in (
+            (RangeStatus.TOO_FEW_BLOCKS, 2.2, 1.0, SupportLevel.POINT_ONLY),
+            (RangeStatus.OK, 10.4, 0.98, SupportLevel.WEAK),
+            (RangeStatus.OK, 15.6, 0.78, SupportLevel.NOT_SUPPORTED)):
+        assert support_level(LagStatus.OK, range_status, sd, share, bad, **SUPPORT_RULE)[0] is level
+    # a scenario that is not among the configured ones is not read
+    only_single = {**SUPPORT_RULE, "no_shift_scenarios": ("single_hill",)}
+    assert support_level(LagStatus.OK, RangeStatus.OK, 2.5, 1.0, with_scenario("edge_cut", n_with_range=0,
+                         range_coverage=float("nan")), **only_single)[0] is SupportLevel.SUPPORTED_WITH_BLOCK_RANGE
 
 
 def test_support_level_is_a_closed_enum_and_validates_its_inputs():
     assert {level.value for level in SupportLevel} == {
-        "supported_with_block_range", "point_only", "weak", "not_supported", "not_validated"}
+        "supported_with_block_range", "block_range_not_validated", "point_only", "weak", "not_supported",
+        "not_validated"}
     with pytest.raises(ValueError, match="max_sd_supported_ms"):
-        support_level(LagStatus.OK, RangeStatus.OK, 1.0, 1.0, max_sd_supported_ms=20.0, max_sd_weak_ms=15.0,
-                      min_ok_share=0.7)
+        support_level(LagStatus.OK, RangeStatus.OK, 1.0, 1.0, GOOD_NO_SHIFT,
+                      **{**SUPPORT_RULE, "max_sd_supported_ms": 20.0})
     with pytest.raises(ValueError, match="validation of the session"):
-        support_level(LagStatus.OK, RangeStatus.OK, float("nan"), 1.0, max_sd_supported_ms=6.0,
-                      max_sd_weak_ms=15.0, min_ok_share=0.7)
+        support_level(LagStatus.OK, RangeStatus.OK, float("nan"), 1.0, GOOD_NO_SHIFT, **SUPPORT_RULE)
+    # a missing scenario raises whatever the estimate is, also when the label would not need it
+    missing = {name: check for name, check in GOOD_NO_SHIFT.items() if name != "edge_cut"}
+    for status, range_status in ((LagStatus.OK, RangeStatus.OK), (LagStatus.FLAT, RangeStatus.TOO_FEW_BLOCKS)):
+        with pytest.raises(ValueError, match=r"lacks the scenario\(s\) \['edge_cut'\]"):
+            support_level(status, range_status, 2.5, 1.0, missing, **SUPPORT_RULE)
+    with pytest.raises(ValueError, match="min_range_share"):
+        support_level(LagStatus.OK, RangeStatus.OK, 2.5, 1.0, GOOD_NO_SHIFT, **{**SUPPORT_RULE, "min_range_share": 0.0})
+    with pytest.raises(ValueError, match="at least one no-shift scenario"):
+        support_level(LagStatus.OK, RangeStatus.OK, 2.5, 1.0, GOOD_NO_SHIFT, **{**SUPPORT_RULE, "no_shift_scenarios": ()})
+    with pytest.raises(ValueError, match="ranges but no SD"):
+        support_level(LagStatus.OK, RangeStatus.OK, 2.5, 1.0, with_scenario("edge_cut", lag_sd_ms=float("nan")),
+                      **SUPPORT_RULE)
+    with pytest.raises(ValueError, match="n_with_range"):
+        ScenarioValidation(n_replicates=10, n_with_range=11, range_coverage=1.0, lag_sd_ms=1.0)
+    with pytest.raises(ValueError, match="range_coverage"):
+        ScenarioValidation(n_replicates=10, n_with_range=5, range_coverage=float("nan"), lag_sd_ms=1.0)
+    assert "shift" in LATENCY_CONTENT and "delay" in LATENCY_CONTENT
+
+
+def test_support_thresholds_come_from_the_config_file():
+    rule = load_encoding_config(DEFAULT_ENCODING_CONFIG_PATH).lag_support
+    assert (rule.min_ok_share, rule.max_sd_supported_ms, rule.max_sd_weak_ms) == (0.7, 6.0, 15.0)
+    assert rule.no_shift_scenarios == ("single_hill", "two_hotspots", "edge_cut")
+    assert (rule.min_range_share, rule.min_range_coverage) == (0.9, 0.9)
 
 
 def test_an_unflagged_neuron_is_not_called_adequate_by_a_test_without_power():

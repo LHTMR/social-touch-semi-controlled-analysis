@@ -345,6 +345,41 @@ class GateSettings:
         })
 
 
+def _require_scenario_names(value: object, where: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) == 0:
+        raise ValueError(f"{where} must be a non-empty list of scenario names.")
+    names = tuple(_require_str(item, f"{where}[{index}]") for index, item in enumerate(value))
+    if len(set(names)) != len(names):
+        raise ValueError(f"{where} repeats a scenario: {names}.")
+    return names
+
+
+@dataclass(frozen=True)
+class LagSupportSettings:
+    """Thresholds of the ``supported`` column of the effective-latency table."""
+
+    min_ok_share: float
+    max_sd_supported_ms: float
+    max_sd_weak_ms: float
+    no_shift_scenarios: tuple[str, ...]
+    min_range_share: float
+    min_range_coverage: float
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "LagSupportSettings":
+        settings = _read(cls, mapping, where, {
+            "min_ok_share": _require_number, "max_sd_supported_ms": _require_positive,
+            "max_sd_weak_ms": _require_positive, "no_shift_scenarios": _require_scenario_names,
+            "min_range_share": _require_number, "min_range_coverage": _require_number,
+        })
+        if not settings.max_sd_supported_ms < settings.max_sd_weak_ms:
+            raise ValueError(f"{where}: need max_sd_supported_ms < max_sd_weak_ms.")
+        for name in ("min_ok_share", "min_range_share", "min_range_coverage"):
+            if not 0.0 < getattr(settings, name) <= 1.0:
+                raise ValueError(f"{where}.{name} must be in (0, 1], got {getattr(settings, name)}.")
+        return settings
+
+
 @dataclass(frozen=True)
 class EncodingConfig:
     """Everything the encoding model, its inference and its gate read from the file."""
@@ -356,6 +391,7 @@ class EncodingConfig:
     inference: InferenceSettings
     diagnostics: DiagnosticSettings
     lag: LagSettings
+    lag_support: LagSupportSettings
     gate: GateSettings
     seed: int
 
@@ -365,7 +401,7 @@ class EncodingConfig:
             "frames": FrameSettings.from_mapping, "model": ModelSettings.from_mapping,
             "fit": FitSettings.from_mapping, "identifiability": IdentifiabilitySettings.from_mapping,
             "inference": InferenceSettings.from_mapping, "diagnostics": DiagnosticSettings.from_mapping,
-            "lag": LagSettings.from_mapping,
+            "lag": LagSettings.from_mapping, "lag_support": LagSupportSettings.from_mapping,
             "gate": GateSettings.from_mapping, "seed": _require_int,
         })
         if config.seed < 0:

@@ -965,11 +965,14 @@ def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers:
     untuned = calibration[calibration["condition"].isin(DEPTH_FOLLOWING_CONDITIONS)]
     caveats = {
         "what": "share of synthetic sessions WITHOUT spatial tuning, firing following the depth of the press, "
-                "in which the null flags the descriptor at rank p <= 0.05 (nominal 0.05); 200 sessions, "
+                "in which the null flags the descriptor at rank p <= 0.05; with the 99 surrogates of the calibration "
+                "that rule fires in 0.04 of sessions under a true null (not 0.05); 200 sessions, "
                 "99 surrogates; +- is the Monte-Carlo standard error",
         "rule": "a null is not_validated_under_depth_following for a subset when one such share minus two "
-                "standard errors exceeds 0.05; otherwise no excess was measured (an excess below about 0.04 "
+                "standard errors exceeds that attainable level; otherwise no excess was measured (an excess below "
+                "about 0.04 above it "
                 "would not be seen with 200 sessions)",
+        "attainable_level": sorted(set(float(level) for level in untuned["attainable_level"])),
         "status": {f"{null} / {subset}": depth_following_validation(null, subset).value
                    for null in sorted(set(untuned["null"])) for subset in sorted(set(untuned["subset"]))},
         "measured": [f"{r.null} / {r.subset} / {r.descriptor} / {r.condition}: "

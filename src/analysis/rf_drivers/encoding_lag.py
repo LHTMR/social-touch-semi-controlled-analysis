@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Callable
+from typing import Callable, Mapping
 
 import numpy as np
 import pandas as pd
@@ -432,6 +432,9 @@ class SupportLevel(Enum):
     """How far the validation on planted data supports a latency estimate."""
 
     SUPPORTED_WITH_BLOCK_RANGE = "supported_with_block_range"
+    #: A block range exists, but the planted-data validation of the session does not show that such a
+    #: range can be relied on in every scenario without a shift. Point estimate and range stay in the table.
+    BLOCK_RANGE_NOT_VALIDATED = "block_range_not_validated"
     POINT_ONLY = "point_only"
     WEAK = "weak"
     NOT_SUPPORTED = "not_supported"
@@ -440,18 +443,52 @@ class SupportLevel(Enum):
     NOT_VALIDATED = "not_validated"
 
 
-def support_level(status: LagStatus, range_status: RangeStatus, validation_sd_ms: float,
-                  validation_ok_share: float, *, max_sd_supported_ms: float, max_sd_weak_ms: float,
-                  min_ok_share: float) -> tuple[SupportLevel, str]:
-    """Support of one estimate, from its own status and the session's validation on a planted single hill.
+#: Said beside every effective latency: what the number contains.
+LATENCY_CONTENT = ("delay plus any shift of the field along the motion (a shift s lengthens the value by "
+                   "s / speed); the two are not separated")
 
-    ``NOT_SUPPORTED`` when the estimate is not ``OK``, when fewer than *min_ok_share* of the planted
-    replicates gave an estimate, or when their SD exceeds *max_sd_weak_ms*; ``WEAK`` when the SD lies
-    between the two limits; otherwise ``SUPPORTED_WITH_BLOCK_RANGE`` if a block range exists, else
-    ``POINT_ONLY``. Returns the level and the reason in words.
+
+@dataclass(frozen=True)
+class ScenarioValidation:
+    """What the planted-data validation of one session measured in one scenario."""
+
+    n_replicates: int
+    n_with_range: int
+    range_coverage: float           # share of the ranges that hold the planted delay; NaN without any range
+    lag_sd_ms: float                # SD of the recovered delay; NaN with fewer than two estimates
+
+    def __post_init__(self) -> None:
+        if self.n_replicates < 1 or not 0 <= self.n_with_range <= self.n_replicates:
+            raise ValueError(f"Need n_replicates >= 1 and 0 <= n_with_range <= n_replicates, got "
+                             f"{self.n_replicates}, {self.n_with_range}.")
+        if self.n_with_range > 0 and not 0.0 <= self.range_coverage <= 1.0:
+            raise ValueError(f"range_coverage must be in [0, 1] when a range exists, got {self.range_coverage}.")
+
+
+def support_level(status: LagStatus, range_status: RangeStatus, validation_sd_ms: float,
+                  validation_ok_share: float, no_shift: Mapping[str, ScenarioValidation], *,
+                  max_sd_supported_ms: float, max_sd_weak_ms: float, min_ok_share: float,
+                  no_shift_scenarios: tuple[str, ...], min_range_share: float, min_range_coverage: float,
+                  ) -> tuple[SupportLevel, str]:
+    """Support of one estimate, from its own status and the session's validation on planted data.
+
+    ``validation_sd_ms`` and ``validation_ok_share`` are those of the planted single hill.
+    ``NOT_SUPPORTED`` when the estimate is not ``OK``, when fewer than *min_ok_share* of the
+    single-hill replicates gave an estimate, or when their SD exceeds *max_sd_weak_ms*; ``WEAK``
+    when that SD lies between the two limits; ``POINT_ONLY`` when the estimate has no block range.
+    An estimate with a block range is ``SUPPORTED_WITH_BLOCK_RANGE`` only if, in every scenario of
+    *no_shift_scenarios* (``no_shift`` must hold each of them, or this raises), a range was
+    obtained in at least *min_range_share* of the replicates, it held the planted delay in at least
+    *min_range_coverage* of those, and the SD of the recovered delay is at most *max_sd_weak_ms*;
+    otherwise ``BLOCK_RANGE_NOT_VALIDATED``. Returns the level and the reason in words.
     """
     if not 0 < max_sd_supported_ms < max_sd_weak_ms or not 0 < min_ok_share <= 1:
         raise ValueError("Need 0 < max_sd_supported_ms < max_sd_weak_ms and 0 < min_ok_share <= 1.")
+    if not 0 < min_range_share <= 1 or not 0 < min_range_coverage <= 1 or len(no_shift_scenarios) == 0:
+        raise ValueError("Need min_range_share and min_range_coverage in (0, 1] and at least one no-shift scenario.")
+    missing = [name for name in no_shift_scenarios if name not in no_shift]
+    if missing:
+        raise ValueError(f"The validation of the session lacks the scenario(s) {missing}.")
     if status is not LagStatus.OK:
         return SupportLevel.NOT_SUPPORTED, f"no estimate: {status.value}"
     if not np.isfinite(validation_ok_share) or not np.isfinite(validation_sd_ms):
@@ -463,9 +500,28 @@ def support_level(status: LagStatus, range_status: RangeStatus, validation_sd_ms
         return SupportLevel.NOT_SUPPORTED, f"planted-lag SD {validation_sd_ms:.1f} ms (> {max_sd_weak_ms:g})"
     if validation_sd_ms > max_sd_supported_ms:
         return SupportLevel.WEAK, f"planted-lag SD {validation_sd_ms:.1f} ms (> {max_sd_supported_ms:g})"
-    if range_status is RangeStatus.OK:
-        return SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, f"planted-lag SD {validation_sd_ms:.1f} ms; block range given"
-    return SupportLevel.POINT_ONLY, f"planted-lag SD {validation_sd_ms:.1f} ms; no block range ({range_status.value})"
+    if range_status is not RangeStatus.OK:
+        return SupportLevel.POINT_ONLY, (
+            f"planted-lag SD {validation_sd_ms:.1f} ms; no block range ({range_status.value})")
+    failures = []
+    for name in no_shift_scenarios:
+        check = no_shift[name]
+        share = check.n_with_range / check.n_replicates
+        if share < min_range_share:
+            failures.append(f"{name}: a range in {check.n_with_range} of {check.n_replicates} runs "
+                            f"(< {min_range_share:g})")
+        elif check.range_coverage < min_range_coverage:
+            failures.append(f"{name}: the range holds the planted delay in {check.range_coverage:.2f} of "
+                            f"{check.n_with_range} runs (< {min_range_coverage:g})")
+        elif not np.isfinite(check.lag_sd_ms):
+            raise ValueError(f"The validation scenario {name!r} has ranges but no SD of the recovered delay.")
+        elif check.lag_sd_ms > max_sd_weak_ms:
+            failures.append(f"{name}: planted-lag SD {check.lag_sd_ms:.1f} ms (> {max_sd_weak_ms:g})")
+    if failures:
+        return SupportLevel.BLOCK_RANGE_NOT_VALIDATED, "block range given but not validated; " + "; ".join(failures)
+    return SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, (
+        f"planted-lag SD {validation_sd_ms:.1f} ms; block range given and validated in "
+        f"{', '.join(no_shift_scenarios)}")
 
 
 class ReportedAdequacy(Enum):

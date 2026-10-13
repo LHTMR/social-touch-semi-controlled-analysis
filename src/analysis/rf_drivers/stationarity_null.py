@@ -31,7 +31,8 @@ It is not valid either when touches of a stratum differ in depth and a deeper
 touch presses a wider footprint: the firing of a depth-following neuron is then
 tied to its own touch without any field. Measured without spatial tuning: peak
 flagged in 12 % of stroke cells, 13 % of "all" cells and 8 % of tap cells
-(nominal 5 %); 6 %, 9 % and 5 % when the touches are equally deep. Every
+(attainable level with the 99 surrogates of the calibration: 4 %); 6 %, 9 %
+and 5 % when the touches are equally deep. Every
 result row carries ``depth_following_validation`` for this reason.
 Touches of a stratum with fewer than ``min_stratum_touches`` touches are left
 unexchanged and counted; a cell with too large a share of them gets a status.

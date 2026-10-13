@@ -54,7 +54,9 @@ from analysis.rf_drivers.encoding_lag import (
     AdequacyVerdict,
     LagStatus,
     RangeStatus,
+    LATENCY_CONTENT,
     ReportedAdequacy,
+    ScenarioValidation,
     SupportLevel,
     reported_adequacy,
     support_level,
@@ -425,7 +427,11 @@ def phase_finalise(args) -> None:
     adequacy = pd.read_csv(out_dir / "adequacy_real.csv")
 
     # -- supported: only the pooled model-free latency has a validation of its own
+    rule = settings.lag_support
     single = validation.loc[validation["scenario"] == "single_hill"].set_index("session_id")
+    if validation.duplicated(["session_id", "scenario"]).any():
+        raise ValueError("validation_summary.csv repeats a session x scenario row.")
+    by_scenario = validation.set_index(["session_id", "scenario"])
     levels, reasons = [], []
     for _, row in table.iterrows():
         if row["method"] != "map_pooled":
@@ -437,13 +443,24 @@ def phase_finalise(args) -> None:
         if row["neuron"] not in single.index:
             raise ValueError(f"No single-hill validation for {row['neuron']}.")
         check = single.loc[row["neuron"]]
+        no_shift = {}
+        for name in rule.no_shift_scenarios:
+            if (row["neuron"], name) not in by_scenario.index:
+                raise ValueError(f"No validation scenario {name!r} for {row['neuron']}.")
+            found = by_scenario.loc[(row["neuron"], name)]
+            no_shift[name] = ScenarioValidation(
+                n_replicates=int(found["n_replicates"]), n_with_range=int(found["n_with_range"]),
+                range_coverage=float(found["range_coverage"]), lag_sd_ms=float(found["lag_sd_ms"]))
         level, reason = support_level(
             LagStatus(row["status"]), RangeStatus(row["range_status"]), float(check["lag_sd_ms"]),
-            float(check["ok_share"]), max_sd_supported_ms=args.max_sd_supported_ms,
-            max_sd_weak_ms=args.max_sd_weak_ms, min_ok_share=args.min_ok_share)
+            float(check["ok_share"]), no_shift, max_sd_supported_ms=rule.max_sd_supported_ms,
+            max_sd_weak_ms=rule.max_sd_weak_ms, min_ok_share=rule.min_ok_share,
+            no_shift_scenarios=rule.no_shift_scenarios, min_range_share=rule.min_range_share,
+            min_range_coverage=rule.min_range_coverage)
         levels.append(level.value)
         reasons.append(reason)
     table["supported"], table["supported_reason"] = levels, reasons
+    table["value_contains"] = LATENCY_CONTENT
     table.to_csv(out_dir / "lag_table.csv", index=False)
 
     # -- adequacy: what may be written, given the measured power
@@ -478,11 +495,18 @@ def phase_finalise(args) -> None:
         "supported_column": {
             "values": [level.value for level in SupportLevel],
             "rule": "map_pooled rows: status ok, planted single-hill validation of the session (ok share >= "
-                    f"{args.min_ok_share}, SD <= {args.max_sd_weak_ms} ms else not_supported; SD > "
-                    f"{args.max_sd_supported_ms} ms weak), then block range or point only. Every other method: "
+                    f"{rule.min_ok_share}, SD <= {rule.max_sd_weak_ms} ms else not_supported; SD > "
+                    f"{rule.max_sd_supported_ms} ms weak); without a block range: point_only; with a block range: "
+                    f"supported_with_block_range only if in every scenario of {list(rule.no_shift_scenarios)} a "
+                    f"range was obtained in at least {rule.min_range_share} of the runs, held the planted delay in "
+                    f"at least {rule.min_range_coverage} of those and the SD is at most {rule.max_sd_weak_ms} ms, "
+                    "else block_range_not_validated (estimate and range stay in the table). Every other method: "
                     "not_validated.",
-            "thresholds": {"max_sd_supported_ms": args.max_sd_supported_ms, "max_sd_weak_ms": args.max_sd_weak_ms,
-                           "min_ok_share": args.min_ok_share}},
+            "value_contains": LATENCY_CONTENT,
+            "thresholds": {"max_sd_supported_ms": rule.max_sd_supported_ms, "max_sd_weak_ms": rule.max_sd_weak_ms,
+                           "min_ok_share": rule.min_ok_share, "no_shift_scenarios": list(rule.no_shift_scenarios),
+                           "min_range_share": rule.min_range_share,
+                           "min_range_coverage": rule.min_range_coverage}},
         "validation_caveats": {
             "block_range_coverage_of_the_planted_latency": coverage,
             "note_on_ranges": "a leave-one-block-out range is a range, not a confidence interval; the bootstrap "
@@ -514,9 +538,9 @@ def phase_finalise(args) -> None:
         "label": "PRELIMINARY", "finalised_at_commit": commit, "worktree_clean": True,
         "computed_at_commits": {"validate": args.validate_commit, "adequacy": args.adequacy_commit,
                                 "real": args.real_commit},
-        "note": "the numbers were computed at the commits listed (clean trees); the later commits up to "
-                "finalised_at_commit change no fitted number: they add the lost-frame counts, the supported "
-                "column, the reported adequacy verdict and this manifest",
+        "note": "the numbers were computed at the commits listed (clean trees); finalising adds the lost-frame "
+                "counts, the supported column, the reported adequacy verdict and this manifest. The frame tables "
+                "read are those of encoding_gate/frames, whose own manifest names the commit that built them",
         "repo_root": str(REPO_ROOT), "written": time.strftime("%Y-%m-%d %H:%M:%S"),
         "config_sha256": hashlib.sha256(Path(args.config).read_bytes()).hexdigest(),
         "encoding_config_sha256": hashlib.sha256(Path(args.encoding_config).read_bytes()).hexdigest(),
@@ -544,9 +568,6 @@ def main(argv=None) -> None:
     adequacy.add_argument("--far-separation", type=float, required=True)
     phases.add_parser("real")
     finalise = phases.add_parser("finalise")
-    finalise.add_argument("--max-sd-supported-ms", type=float, required=True)
-    finalise.add_argument("--max-sd-weak-ms", type=float, required=True)
-    finalise.add_argument("--min-ok-share", type=float, required=True)
     finalise.add_argument("--min-detection-rate", type=float, required=True)
     finalise.add_argument("--validate-commit", required=True)
     finalise.add_argument("--adequacy-commit", required=True)
