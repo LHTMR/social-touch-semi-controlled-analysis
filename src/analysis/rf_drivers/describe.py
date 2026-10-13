@@ -140,17 +140,42 @@ def mesh_geometry(mesh: SessionMesh) -> MeshGeometry:
 
 def variants(config: DescriptiveMapConfig) -> tuple[Variant, ...]:
     """The primary variant first, then one variant per sensitivity value."""
-    def settings(min_touches: int, sigma: float) -> MapSettings:
-        return MapSettings(support_min_touches=min_touches, smoothing_sigma_mm=sigma,
-                           smoothing_truncate=config.smoothing_truncate,
+    def settings(fraction: float, sigma: float) -> MapSettings:
+        return MapSettings(support_min_touches=config.support_min_touches, support_min_touch_fraction=fraction,
+                           smoothing_sigma_mm=sigma, smoothing_truncate=config.smoothing_truncate,
                            max_clean_to_raw_mm=config.max_clean_to_raw_mm)
 
-    out = [Variant(PRIMARY_VARIANT, settings(config.support_min_touches, config.smoothing_sigma_mm))]
-    out += [Variant(f"smoothing_{sigma:g}mm", settings(config.support_min_touches, sigma))
+    out = [Variant(PRIMARY_VARIANT, settings(config.support_min_touch_fraction, config.smoothing_sigma_mm))]
+    out += [Variant(f"smoothing_{sigma:g}mm", settings(config.support_min_touch_fraction, sigma))
             for sigma in config.smoothing_sigma_sensitivity_mm]
-    out += [Variant(f"min_touches_{n}", settings(n, config.smoothing_sigma_mm))
-            for n in config.support_min_touches_sensitivity]
+    out += [Variant(floor_variant_name(config.support_min_touches, fraction),
+                    settings(fraction, config.smoothing_sigma_mm))
+            for fraction in config.support_min_touch_fraction_sensitivity]
     return tuple(out)
+
+
+def floor_variant_name(min_touches: int, fraction: float) -> str:
+    """``floor_fixed_5`` for the fixed number alone, ``floor_10pct`` for a fraction of the touches."""
+    return f"floor_fixed_{min_touches}" if fraction == 0 else f"floor_{100 * fraction:g}pct"
+
+
+def region_exposure_columns(result: "CellMaps", margin_touches: int) -> dict:
+    """How well the two RF regions are sampled: median distinct touches per vertex against the floor.
+
+    ``<side>_region_near_floor`` is true when that median is within
+    ``margin_touches`` of the floor: the region then sits on the least-sampled
+    skin of the map, where a single touch moves the values. ``None`` for a map
+    without a region (no contrast).
+    """
+    columns = {"floor_touches": result.neural.floor_touches}
+    for side, description in (("neural", result.neural_description), ("contact", result.contact_description)):
+        median = near = None
+        if description is not None and description.above_floor_mask is not None:
+            median = float(np.median(result.neural.distinct_exposure[description.above_floor_mask]))
+            near = bool(median <= result.neural.floor_touches + margin_touches)
+        columns[f"{side}_region_median_touches"] = median
+        columns[f"{side}_region_near_floor"] = near
+    return columns
 
 
 def touch_rows_of_table(touch_table: pd.DataFrame, maps: SingleTouchMaps) -> ndarray:
@@ -365,7 +390,8 @@ def describe_session(
         cell_row = {**key, **counts, "cell_status": status.value,
                     "stroke_axis_x": float(axis.axis_chart[0]), "stroke_axis_y": float(axis.axis_chart[1]),
                     "stroke_axis_coherence": axis.coherence, "stroke_axis_n_strokes": axis.n_strokes,
-                    "n_touches_with_footprint": None, "support_n_vertices": None, "support_area_mm2": None,
+                    "n_touches_with_footprint": None, "floor_touches": None, "support_n_vertices": None,
+                    "support_area_mm2": None,
                     "support_median_touches": None, "n_far_vertices_left_out": None,
                     "interval_kind": None, "interval_n_replicates": None}
         if status is not CellStatus.OK:
@@ -384,7 +410,9 @@ def describe_session(
                         "support_n_vertices": int(support.sum()),
                         "support_area_mm2": float(geometry.vertex_area_mm2[support].sum()),
                         "support_median_touches": (
-                            float(np.median(result.neural.exposure[support])) if support.any() else None),
+                            float(np.median(result.neural.distinct_exposure[support])) if support.any()
+                            else None),
+                        "floor_touches": result.neural.floor_touches,
                         "n_far_vertices_left_out": result.neural.n_far_vertices_left_out,
                     })
                 if result.neural_description is None:
@@ -417,10 +445,13 @@ def describe_session(
                             arrays[prefix + f"{side}_region"] = description.above_floor_mask
                             arrays[prefix + f"{side}_satellites"] = description.satellite_mask
                             arrays[prefix + f"{side}_centroid_vertex"] = np.int64(description.centroid_vertex)
+                exposure_columns = region_exposure_columns(result, config.near_floor_margin_touches)
                 for row in pair_rows(result.neural_description, result.contact_description):
                     descriptor_rows.append({
                         **key, **counts, "variant": variant.name, "statistic": code,
                         "support_min_touches": variant.settings.support_min_touches,
+                        "support_min_touch_fraction": variant.settings.support_min_touch_fraction,
+                        **exposure_columns,
                         "smoothing_sigma_mm": variant.settings.smoothing_sigma_mm, **row,
                         "interval_kind": interval_kind, "interval_n_replicates": n_replicates,
                         **(intervals.get(row["descriptor"]) or _empty_interval_columns()),

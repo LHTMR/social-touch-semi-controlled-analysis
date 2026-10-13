@@ -68,28 +68,14 @@ def compute_touch_vertex_stats(
     Touches are processed in runs holding at most ``max_entries_per_chunk``
     contact entries (a single touch larger than that forms its own run), which
     bounds the memory and changes no result: no sum crosses a touch.
+    ``depth_weight_alpha`` is checked by :func:`pressed_pairs`.
 
     Raises when a frame lists contact entries none of which is pressed in: the
     pipeline refuses such a frame, and a table holding one is not the table the
     stored values came from.
     """
-    if max_entries_per_chunk < 1:
-        raise ValueError(f"max_entries_per_chunk must be >= 1, got {max_entries_per_chunk}.")
-    frame_offsets, entry_offsets = frames.frame_offsets, frames.entry_offsets
-    entries_before_touch = entry_offsets[frame_offsets]
-    parts = []
-    start = 0
-    while start < frames.n_touches:
-        stop = int(np.searchsorted(entries_before_touch, entries_before_touch[start] + max_entries_per_chunk,
-                                   side="right")) - 1
-        stop = min(max(stop, start + 1), frames.n_touches)
-        f0, f1 = int(frame_offsets[start]), int(frame_offsets[stop])
-        e0, e1 = int(entry_offsets[f0]), int(entry_offsets[f1])
-        parts.append(_chunk_stats(TouchFrames(
-            frames.session_id, frames.n_vertices, frames.touch_keys[start:stop], frames.frame_counts[start:stop],
-            frames.frame_iff_hz[f0:f1], frames.frame_spikes[f0:f1], frames.entry_counts[f0:f1],
-            frames.entry_vertex[e0:e1], frames.entry_signed_depth_mm[e0:e1]), depth_weight_alpha))
-        start = stop
+    parts = [_chunk_stats(run.frames, depth_weight_alpha)
+             for run in touch_runs(frames, max_entries_per_chunk=max_entries_per_chunk)]
     sizes = np.concatenate([np.diff(part.indptr) for part in parts])
     return TouchVertexStats(
         session_id=frames.session_id, touch_keys=frames.touch_keys,
@@ -101,13 +87,49 @@ def compute_touch_vertex_stats(
         n_no_estimate_nan=int(sum(part.n_no_estimate_nan for part in parts)))
 
 
-def _chunk_stats(frames: TouchFrames, depth_weight_alpha: float) -> TouchVertexStats:
-    """:func:`compute_touch_vertex_stats` for a run of touches held in memory at once."""
+@dataclass(frozen=True)
+class TouchRun:
+    """Consecutive touches of a frame table, cut out to be processed at once."""
+
+    touch_start: int                # first touch of the run in the whole table
+    frame_start: int                # first frame of the run in the whole table
+    frames: TouchFrames             # the run as a frame table of its own
+
+
+def touch_runs(frames: TouchFrames, *, max_entries_per_chunk: int) -> list[TouchRun]:
+    """Cut a frame table into runs of touches holding at most ``max_entries_per_chunk`` contact entries."""
+    if max_entries_per_chunk < 1:
+        raise ValueError(f"max_entries_per_chunk must be >= 1, got {max_entries_per_chunk}.")
+    frame_offsets, entry_offsets = frames.frame_offsets, frames.entry_offsets
+    entries_before_touch = entry_offsets[frame_offsets]
+    runs = []
+    start = 0
+    while start < frames.n_touches:
+        stop = int(np.searchsorted(entries_before_touch, entries_before_touch[start] + max_entries_per_chunk,
+                                   side="right")) - 1
+        stop = min(max(stop, start + 1), frames.n_touches)
+        f0, f1 = int(frame_offsets[start]), int(frame_offsets[stop])
+        e0, e1 = int(entry_offsets[f0]), int(entry_offsets[f1])
+        runs.append(TouchRun(start, f0, TouchFrames(
+            frames.session_id, frames.n_vertices, frames.touch_keys[start:stop], frames.frame_counts[start:stop],
+            frames.frame_iff_hz[f0:f1], frames.frame_spikes[f0:f1], frames.entry_counts[f0:f1],
+            frames.entry_vertex[e0:e1], frames.entry_signed_depth_mm[e0:e1])))
+        start = stop
+    return runs
+
+
+def pressed_pairs(frames: TouchFrames, depth_weight_alpha: float) -> tuple[ndarray, ndarray, ndarray]:
+    """``(frame, vertex, weight)`` of every pressed-in (frame, vertex) pair, one per pair.
+
+    The pipeline's reduction of a frame: a vertex listed twice keeps its
+    deepest entry, entries on or above the skin are dropped, and the weight is
+    ``(p / deepest p of the frame) ** alpha``. Raises on a frame that lists
+    entries none of which is pressed in.
+    """
     if not (np.isfinite(depth_weight_alpha) and depth_weight_alpha >= 0):
         raise ValueError(f"depth_weight_alpha must be finite and >= 0, got {depth_weight_alpha}.")
-    n_touches, n_frames, n_vertices = frames.n_touches, frames.n_frames, frames.n_vertices
+    n_frames, n_vertices = frames.n_frames, frames.n_vertices
     frame_of_entry = np.repeat(np.arange(n_frames, dtype=np.int64), frames.entry_counts)
-    touch_of_frame = np.repeat(np.arange(n_touches, dtype=np.int64), frames.frame_counts)
     penetration = -frames.entry_signed_depth_mm
 
     # One entry per (frame, vertex): the deepest.
@@ -130,7 +152,14 @@ def _chunk_stats(frames: TouchFrames, depth_weight_alpha: float) -> TouchVertexS
             f"pressed in (first: frame {int(np.flatnonzero(grazing_only)[0])}).")
     pressed = depth > 0
     frame, vertex, depth = frame[pressed], vertex[pressed], depth[pressed]
-    weight = (depth / deepest[frame]) ** depth_weight_alpha
+    return frame, vertex, (depth / deepest[frame]) ** depth_weight_alpha
+
+
+def _chunk_stats(frames: TouchFrames, depth_weight_alpha: float) -> TouchVertexStats:
+    """:func:`compute_touch_vertex_stats` for a run of touches held in memory at once."""
+    n_touches, n_vertices = frames.n_touches, frames.n_vertices
+    touch_of_frame = np.repeat(np.arange(n_touches, dtype=np.int64), frames.frame_counts)
+    frame, vertex, weight = pressed_pairs(frames, depth_weight_alpha)
     iff = frames.frame_iff_hz[frame]
     spike = frames.frame_spikes[frame].astype(np.float64)
 

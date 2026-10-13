@@ -62,6 +62,7 @@ curvature:
 descriptors:
   level_fractions: [0.25, 0.5, 0.75]   # area_<f>: fraction of the contrast (peak - background)
   floor_fraction: 0.25                 # f0 of the intensity-weighted descriptors
+  peak_quantile: 1.0                   # stored maps: the peak is the maximum
   background_quantile: 0.10            # area-weighted quantile of the map over its support
   censor_edge_share: 0.10              # edge share from which a descriptor is censored
   scan_edge_contact_mm: 0.0            # 0: only vertices of the mesh boundary loop are at the scan edge
@@ -90,9 +91,16 @@ location:
 # Descriptive layer (11_analysis_design_v2.md section 6): maps of touch subsets
 # beside their contact-exposure maps. No descriptor is read from a stored map.
 descriptive_maps:
-  # Support of a map: vertices where at least this many of the subset's touches have a value.
+  # Support of a map: vertices reached by at least max(support_min_touches,
+  # support_min_touch_fraction x the cell's distinct touches) distinct touches.
+  # Sensitivity fractions: 0 = the fixed number alone.
   support_min_touches: 5
-  support_min_touches_sensitivity: [3, 10]
+  support_min_touch_fraction: 0.25
+  support_min_touch_fraction_sensitivity: [0.0, 0.10]
+  # A region whose median exposure is within this many touches of the floor is flagged.
+  near_floor_margin_touches: 2
+  # Peak of a smoothed map: this area-weighted quantile over the support (not the maximum).
+  peak_quantile: 0.98
   # Gaussian smoothing on the support (3-D distance), normalised by exposure x skin area.
   smoothing_sigma_mm: 2.0
   smoothing_sigma_sensitivity_mm: [1.0, 3.0]

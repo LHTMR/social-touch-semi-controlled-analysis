@@ -25,7 +25,7 @@ def run(tmp_path_factory):
     config = load_config(write_synthetic_dataset(root, (by_id[SMALL_FIELD], by_id[SCAN_CUT]),
                                                  load_config(DEFAULT_CONFIG_PATH)))
     layer = dataclasses.replace(config.descriptive_maps, cell_families=("gesture", "direction"),
-                                support_min_touches_sensitivity=(3,), smoothing_sigma_sensitivity_mm=(3.0,))
+                                support_min_touch_fraction_sensitivity=(0.0,), smoothing_sigma_sensitivity_mm=(3.0,))
     config = dataclasses.replace(config, descriptive_maps=layer)
     with pytest.raises(FileNotFoundError, match="run the stage 'descriptive' first"):
         run_figures(config, overwrite=False)

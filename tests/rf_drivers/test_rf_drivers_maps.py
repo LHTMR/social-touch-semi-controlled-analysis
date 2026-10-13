@@ -18,13 +18,13 @@ from analysis.rf_drivers.maps import (
 from analysis.rf_drivers.synthetic_surfaces import make_patch
 
 SETTINGS = DescriptorSettings(
-    level_fractions=(0.25, 0.5, 0.75), floor_fraction=0.5, background_rule="fixed", background_value_hz=0.0,
+    level_fractions=(0.25, 0.5, 0.75), floor_fraction=0.5, peak_quantile=1.0, background_rule="fixed", background_value_hz=0.0,
     background_quantile=None, censor_edge_share=0.10, scan_edge_contact_mm=0.0, scan_edge_band_mm=5.0,
     scan_truncated_area_fraction=0.20, max_floor_area_fraction=1.0, orientation_min_elongation=1.1,
     hotspot_persistence_fraction=0.2, hotspot_min_basin_area_mm2=20.0,
 )
 #: Smoothing so narrow that a map is left as it is (neighbours are more than 20 SDs away).
-NO_SMOOTHING = MapSettings(support_min_touches=2, smoothing_sigma_mm=0.02, smoothing_truncate=3.0,
+NO_SMOOTHING = MapSettings(support_min_touches=2, support_min_touch_fraction=0.0, smoothing_sigma_mm=0.02, smoothing_truncate=3.0,
                            max_clean_to_raw_mm=1.5)
 
 
@@ -127,7 +127,7 @@ def test_smoothing_is_normalised_by_exposure_times_area_on_the_support():
         [(i, 10.0, 3, 3.0), (j, 40.0, 3, 3.0), (far, 7.0, 3, 3.0)],
         [(i, 10.0, 3, 3.0)],
     ])
-    settings = MapSettings(support_min_touches=2, smoothing_sigma_mm=2.0, smoothing_truncate=3.0,
+    settings = MapSettings(support_min_touches=2, support_min_touch_fraction=0.0, smoothing_sigma_mm=2.0, smoothing_truncate=3.0,
                            max_clean_to_raw_mm=1.5)
     result = descriptive_map(maps, maps.values, np.arange(3), geometry, settings)
     kernel = np.exp(-0.5 * (np.linalg.norm(geometry.points_mm[i] - geometry.points_mm[j]) / 2.0) ** 2)

@@ -309,7 +309,8 @@ def descriptive_inputs(config: RFDriverConfig, session_id: str) -> list[Path]:
 
 def descriptive_settings(config: RFDriverConfig):
     """Descriptor settings of the descriptive layer: the configured ones with its own floor."""
-    return config.descriptors.settings(floor_fraction=config.descriptive_maps.floor_fraction)
+    return config.descriptors.settings(floor_fraction=config.descriptive_maps.floor_fraction,
+                                       peak_quantile=config.descriptive_maps.peak_quantile)
 
 
 def _descriptive_session(arguments: tuple[RFDriverConfig, str, bool]) -> tuple[str, list[dict], list[dict], dict]:

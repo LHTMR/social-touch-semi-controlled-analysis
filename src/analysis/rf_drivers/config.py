@@ -98,6 +98,13 @@ def _require_fraction(value: object, where: str) -> float:
     return number
 
 
+def _require_peak_quantile(value: object, where: str) -> float:
+    number = _require_number(value, where)
+    if not 0.0 < number <= 1.0:
+        raise ValueError(f"{where} (peak_quantile) must be in (0, 1], got {number}.")
+    return number
+
+
 def _require_range(value: object, where: str) -> tuple[float, float]:
     if isinstance(value, (str, Mapping)) or not hasattr(value, "__len__") or len(value) != 2:
         raise ValueError(f"{where} must be a [low, high] pair, got {value!r}.")
@@ -206,6 +213,7 @@ class DescriptorConfig:
 
     level_fractions: tuple[float, ...]
     floor_fraction: float
+    peak_quantile: float
     background_quantile: float
     censor_edge_share: float
     scan_edge_contact_mm: float
@@ -220,7 +228,7 @@ class DescriptorConfig:
     support_min_overlap_pct: float
 
     _KEYS = (
-        "level_fractions", "floor_fraction", "background_quantile", "censor_edge_share",
+        "level_fractions", "floor_fraction", "peak_quantile", "background_quantile", "censor_edge_share",
         "scan_edge_contact_mm", "scan_edge_band_mm", "scan_truncated_area_fraction",
         "max_floor_area_fraction", "orientation_min_elongation",
         "hotspot_persistence_fraction", "hotspot_min_basin_area_mm2", "support_min_overlap_pct",
@@ -233,6 +241,7 @@ class DescriptorConfig:
         config = cls(
             level_fractions=_require_number_list(mapping["level_fractions"], f"{where}.level_fractions"),
             floor_fraction=_require_non_negative(mapping["floor_fraction"], f"{where}.floor_fraction"),
+            peak_quantile=_require_peak_quantile(mapping["peak_quantile"], f"{where}.peak_quantile"),
             background_quantile=_require_non_negative(
                 mapping["background_quantile"], f"{where}.background_quantile"),
             censor_edge_share=_require_positive(mapping["censor_edge_share"], f"{where}.censor_edge_share"),
@@ -261,7 +270,7 @@ class DescriptorConfig:
             raise ValueError(f"{where}: {error}") from error
         return config
 
-    def settings(self, *, floor_fraction: float | None = None):
+    def settings(self, *, floor_fraction: float | None = None, peak_quantile: float | None = None):
         """The :class:`~analysis.rf_drivers.descriptors.DescriptorSettings` of this config.
 
         The background is the area-weighted ``background_quantile`` of the map over
@@ -273,6 +282,7 @@ class DescriptorConfig:
         return DescriptorSettings(
             level_fractions=self.level_fractions,
             floor_fraction=self.floor_fraction if floor_fraction is None else floor_fraction,
+            peak_quantile=self.peak_quantile if peak_quantile is None else peak_quantile,
             background_rule="area_weighted_quantile",
             background_value_hz=None,
             background_quantile=self.background_quantile,
@@ -348,7 +358,15 @@ class DescriptiveMapConfig:
     #: A vertex enters the support of a map when at least this many of the
     #: subset's touches have a value there.
     support_min_touches: int
-    support_min_touches_sensitivity: tuple[int, ...]
+    #: ... and at least this fraction of the cell's distinct touches: the floor is
+    #: ``max(support_min_touches, ceil(fraction x touches))``. The sensitivity
+    #: fractions give further variants (0 = the fixed number alone).
+    support_min_touch_fraction: float
+    support_min_touch_fraction_sensitivity: tuple[float, ...]
+    #: A region whose median exposure is within this many touches of the floor is flagged.
+    near_floor_margin_touches: int
+    #: Area-weighted quantile of the smoothed map taken as its peak.
+    peak_quantile: float
     #: SD of the Gaussian smoothing on the support (3-D distance), and the variants.
     smoothing_sigma_mm: float
     smoothing_sigma_sensitivity_mm: tuple[float, ...]
@@ -375,7 +393,8 @@ class DescriptiveMapConfig:
     table_subset: str
 
     _KEYS = (
-        "support_min_touches", "support_min_touches_sensitivity", "smoothing_sigma_mm",
+        "support_min_touches", "support_min_touch_fraction", "support_min_touch_fraction_sensitivity",
+        "near_floor_margin_touches", "peak_quantile", "smoothing_sigma_mm",
         "smoothing_sigma_sensitivity_mm", "smoothing_truncate", "max_clean_to_raw_mm", "floor_fraction",
         "cell_min_touches", "cell_min_trials", "cell_families", "sensitivity_families", "interval_families",
         "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_level", "seed",
@@ -404,15 +423,28 @@ class DescriptiveMapConfig:
                 raise ValueError(f"{where}.{key}: unknown or repeated family in {names}; known {cls.FAMILIES}.")
             return names
 
-        def int_list(key: str) -> tuple[int, ...]:
-            numbers = _require_number_list(mapping[key], f"{where}.{key}")
-            if any(v != round(v) or v < 1 for v in numbers):
-                raise ValueError(f"{where}.{key} must hold integers >= 1, got {numbers}.")
-            return tuple(int(v) for v in numbers)
+        def fraction_or_zero(value: object, key: str) -> float:
+            number = _require_number(value, f"{where}.{key}")
+            if not 0.0 <= number < 1.0:
+                raise ValueError(f"{where}.{key} must be in [0, 1), got {number}.")
+            return number
+
+        def fraction_list(key: str) -> list:
+            value = mapping[key]
+            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) == 0:
+                raise ValueError(f"{where}.{key} must be a non-empty list of fractions.")
+            return list(value)
 
         config = cls(
             support_min_touches=positive_int("support_min_touches"),
-            support_min_touches_sensitivity=int_list("support_min_touches_sensitivity"),
+            support_min_touch_fraction=fraction_or_zero(
+                mapping["support_min_touch_fraction"], "support_min_touch_fraction"),
+            support_min_touch_fraction_sensitivity=tuple(
+                fraction_or_zero(v, f"support_min_touch_fraction_sensitivity[{i}]")
+                for i, v in enumerate(fraction_list("support_min_touch_fraction_sensitivity"))),
+            near_floor_margin_touches=_require_int(
+                mapping["near_floor_margin_touches"], f"{where}.near_floor_margin_touches"),
+            peak_quantile=_require_peak_quantile(mapping["peak_quantile"], f"{where}.peak_quantile"),
             smoothing_sigma_mm=_require_positive(mapping["smoothing_sigma_mm"], f"{where}.smoothing_sigma_mm"),
             smoothing_sigma_sensitivity_mm=_require_number_list(
                 mapping["smoothing_sigma_sensitivity_mm"], f"{where}.smoothing_sigma_sensitivity_mm"),
@@ -436,8 +468,12 @@ class DescriptiveMapConfig:
             raise ValueError(
                 f"{where}.table_subset must be 'all', 'tap' or 'stroke' with the family 'gesture' built, "
                 f"got {config.table_subset!r}.")
-        if config.support_min_touches in config.support_min_touches_sensitivity:
-            raise ValueError(f"{where}: support_min_touches is repeated in its sensitivity list.")
+        if (config.support_min_touch_fraction in config.support_min_touch_fraction_sensitivity
+                or len(set(config.support_min_touch_fraction_sensitivity))
+                != len(config.support_min_touch_fraction_sensitivity)):
+            raise ValueError(f"{where}: support_min_touch_fraction is repeated in its sensitivity list.")
+        if config.near_floor_margin_touches < 0:
+            raise ValueError(f"{where}.near_floor_margin_touches must be >= 0.")
         if config.smoothing_sigma_mm in config.smoothing_sigma_sensitivity_mm or any(
                 v <= 0 for v in config.smoothing_sigma_sensitivity_mm):
             raise ValueError(f"{where}: smoothing_sigma_sensitivity_mm must be > 0 and not repeat smoothing_sigma_mm.")

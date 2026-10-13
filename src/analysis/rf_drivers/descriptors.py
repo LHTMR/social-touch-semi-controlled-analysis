@@ -9,7 +9,8 @@ value stored at it is never read.
 Definitions (``07_analysis_design.md`` 2.2 - 2.4), with ``a_v`` the vertex area,
 ``m_v`` the map value, ``S`` the observed set and ``x_v`` the 2-D chart position:
 
-* peak ``p = max_S m`` at vertex ``v_peak``; background ``b``: a supplied value
+* peak ``p``: the area-weighted ``peak_quantile`` of ``m`` over ``S`` (the maximum
+  when ``peak_quantile = 1``); ``v_peak`` is the vertex of the maximum; background ``b``: a supplied value
   or the area-weighted quantile of ``m`` over ``S``; contrast ``c = p - b``.
 * level at fraction ``f``: ``t_f = b + f c``; ``area_<f>`` = sum of ``a_v`` over
   ``{v in S : m_v >= t_f}`` (all islands), mm^2.
@@ -56,7 +57,9 @@ Regions in several parts
 ------------------------
 :func:`describe_map` sums over every island above a level. :func:`describe_peak_region`
 keeps, at each level, only the connected part (on the mesh graph restricted to
-the support) that holds the peak vertex: ``area_<f>`` is the area of that part,
+the support) that carries the largest area-weighted excess above that level (for
+a single smooth field, the part holding its maximum; ``peak_vertex`` is then the
+highest vertex of the part above the floor): ``area_<f>`` is the area of that part,
 the intensity-weighted descriptors use the excess inside the part above the
 floor, and what lies above the floor elsewhere is reported apart as
 ``n_satellites`` / ``satellite_area_mm2`` and never enters a centroid or a
@@ -176,6 +179,7 @@ class DescriptorSettings:
 
     level_fractions: tuple[float, ...]         # fractions f of the contrast for ``area_<f>``
     floor_fraction: float                      # f0 of the intensity-weighted descriptors, in [0, 1)
+    peak_quantile: float                       # area-weighted quantile taken as the peak, in (0, 1]; 1 = maximum
     background_rule: str                       # 'fixed' or 'area_weighted_quantile'
     background_value_hz: Optional[float]       # rule 'fixed' only
     background_quantile: Optional[float]       # rule 'area_weighted_quantile' only, in [0, 1)
@@ -196,6 +200,8 @@ class DescriptorSettings:
             raise ValueError(f"level_fractions must lie in (0, 1), got {fractions}.")
         if not 0.0 <= self.floor_fraction < 1.0:
             raise ValueError(f"floor_fraction must be in [0, 1), got {self.floor_fraction}.")
+        if not 0.0 < self.peak_quantile <= 1.0:
+            raise ValueError(f"peak_quantile must be in (0, 1], got {self.peak_quantile}.")
         if self.background_rule not in BACKGROUND_RULES:
             raise ValueError(f"background_rule must be one of {BACKGROUND_RULES}, got {self.background_rule!r}.")
         if self.background_rule == "fixed":
@@ -324,6 +330,25 @@ def component_holding(mask: ndarray, vertex: int, edges: ndarray) -> ndarray:
         coo_matrix((np.ones(len(inside), dtype=np.int8), (inside[:, 0], inside[:, 1])), shape=(n, n)),
         directed=False)
     return mask & (label == label[vertex])
+
+
+def heaviest_component(mask: ndarray, weight: ndarray, edges: ndarray) -> ndarray:
+    """(N,) bool: the connected part of ``mask`` on the mesh graph with the largest summed ``weight``.
+
+    Ties go to the part holding the lowest vertex index. Raises on an empty mask.
+    """
+    if not mask.any():
+        raise ValueError("The mask whose heaviest part is asked for is empty.")
+    n = len(mask)
+    inside = edges[mask[edges[:, 0]] & mask[edges[:, 1]]]
+    _, label = connected_components(
+        coo_matrix((np.ones(len(inside), dtype=np.int8), (inside[:, 0], inside[:, 1])), shape=(n, n)),
+        directed=False)
+    totals = np.bincount(label[mask], weights=weight[mask], minlength=int(label.max()) + 1)
+    present = np.zeros(len(totals), dtype=bool)
+    present[label[mask]] = True
+    best = int(np.argmax(np.where(present, totals, -np.inf)))
+    return mask & (label == best)
 
 
 def count_parts(mask: ndarray, edges: ndarray) -> int:
@@ -551,7 +576,9 @@ def _describe(
     support_edge = region_rim(observed, edges, at_scan_edge)
     masked = np.where(observed, values, -np.inf)
     peak_vertex = int(np.argmax(masked))
-    peak = float(values[peak_vertex])
+    # A quantile below 1 keeps one extreme vertex from setting the contrast every level is relative to.
+    peak = (float(values[peak_vertex]) if s.peak_quantile == 1.0
+            else area_weighted_quantile(values[observed], area[observed], s.peak_quantile))
     if s.background_rule == "fixed":
         background = float(s.background_value_hz)
     else:
@@ -596,11 +623,14 @@ def _describe(
 
     floor_level = background + s.floor_fraction * contrast
     excess = np.where(observed, np.maximum(masked - floor_level, 0.0), 0.0)
-    above_floor = excess > 0                      # holds the peak vertex: excess there is (1 - f0) c > 0
+    above_floor = excess > 0                      # holds the vertex of the maximum, at or above the peak
     every_island = above_floor
     if peak_component:
-        above_floor = component_holding(every_island, peak_vertex, edges)
+        # The part carrying most of the excess, not the part of the single highest vertex: with a
+        # quantile peak the highest vertex can be an isolated one far from the field.
+        above_floor = heaviest_component(every_island, area * excess, edges)
         excess = np.where(above_floor, excess, 0.0)
+        peak_vertex = int(np.argmax(np.where(above_floor, masked, -np.inf)))
     satellites = every_island & ~above_floor
     weight = area * excess
     total = float(weight.sum())
@@ -637,7 +667,7 @@ def _describe(
         level = background + fraction * contrast
         region = observed & (masked >= level)
         if peak_component:
-            region = component_holding(region, peak_vertex, edges)
+            region = heaviest_component(region, area * np.maximum(masked - level, 0.0) + area * 1e-12, edges)
         share, share_scan = edge_shares(region, support_edge, edges, at_scan_edge)
         kind, reason = censoring(share, size=True)
         defined(name, area[region].sum(), "mm2", kind, reason, share, share_scan)

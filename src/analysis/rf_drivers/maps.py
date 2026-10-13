@@ -8,8 +8,9 @@ the per-touch, per-vertex values of a chosen set of touches in four steps:
    the number of those touches is the vertex's *exposure*.
 2. **Cleaned mesh**: each cleaned vertex takes the value and the exposure of
    its nearest raw vertex (the pipeline's rule, :mod:`analysis.rf_drivers.io.mesh`).
-3. **Support**: the cleaned vertices with an exposure of at least
-   ``support_min_touches`` whose raw vertex is no further than
+3. **Support**: the cleaned vertices reached by at least ``max(support_min_touches,
+   ceil(support_min_touch_fraction x distinct touches of the subset))`` distinct
+   touches (a touch drawn twice by a resampling counts once here) whose raw vertex is no further than
    ``max_clean_to_raw_mm`` (a hole-filling vertex carries a copy of a value from
    further away and is left out).
 4. **Smoothing on the support**: a Gaussian of SD ``smoothing_sigma_mm`` in the
@@ -88,7 +89,8 @@ class DifferenceKind(str, Enum):
 class MapSettings:
     """How a descriptive map is built. No field has a default."""
 
-    support_min_touches: int         # exposure a vertex needs to enter the support
+    support_min_touches: int         # distinct touches a vertex needs to enter the support, at least
+    support_min_touch_fraction: float  # ... and at least this fraction of the subset's distinct touches
     smoothing_sigma_mm: float        # SD of the Gaussian, 3-D distance
     smoothing_truncate: float        # the kernel reaches this many SDs
     max_clean_to_raw_mm: float       # cleaned vertices further from their raw vertex are left out
@@ -98,6 +100,8 @@ class MapSettings:
             raise ValueError(f"support_min_touches must be an integer, got {self.support_min_touches!r}.")
         if self.support_min_touches < 1:
             raise ValueError(f"support_min_touches must be >= 1, got {self.support_min_touches}.")
+        if not 0.0 <= self.support_min_touch_fraction < 1.0:
+            raise ValueError(f"support_min_touch_fraction must be in [0, 1), got {self.support_min_touch_fraction}.")
         for name in ("smoothing_sigma_mm", "smoothing_truncate"):
             value = getattr(self, name)
             if not (np.isfinite(value) and value > 0):
@@ -149,7 +153,9 @@ class DescriptiveMap:
     status: MapStatus
     n_touches: int                   # touches selected
     n_touches_with_footprint: int    # of them, touches with at least one vertex value
-    exposure: ndarray                # (N,) int64 touches with a value at the vertex
+    exposure: ndarray                # (N,) int64 touches with a value at the vertex (a repeated touch repeats)
+    distinct_exposure: ndarray       # (N,) int64 distinct touches with a value at the vertex
+    floor_touches: int               # distinct touches a vertex needs: the floor of this map
     support: ndarray                 # (N,) bool
     n_far_vertices_left_out: int     # vertices that reach the touch floor but lie too far from the raw scan
     raw: ndarray                     # (N,) mean over touches, before smoothing
@@ -281,12 +287,17 @@ def descriptive_map(
     touched = exposure > 0
     raw[touched] = (raw_sum[geometry.clean_to_raw] / np.where(raw_exposure[geometry.clean_to_raw] > 0,
                                                              raw_exposure[geometry.clean_to_raw], 1.0))[touched]
-    enough = exposure >= settings.support_min_touches
+    distinct_exposure = np.bincount(vertex_ids, minlength=maps.n_vertices)[geometry.clean_to_raw].astype(np.int64)
+    n_distinct = int(len(np.unique(touch_indices)))
+    floor_touches = max(int(settings.support_min_touches),
+                        int(np.ceil(settings.support_min_touch_fraction * n_distinct)))
+    enough = distinct_exposure >= floor_touches
     near = geometry.clean_to_raw_distance_mm <= settings.max_clean_to_raw_mm
     support = enough & near
     touch_indices = np.asarray(touch_indices)
     with_footprint = int(np.sum(maps.footprint_sizes[touch_indices] > 0))
     common = dict(n_touches=int(len(touch_indices)), n_touches_with_footprint=with_footprint, exposure=exposure,
+                  distinct_exposure=distinct_exposure, floor_touches=floor_touches,
                   support=support, n_far_vertices_left_out=int(np.sum(enough & ~near)), raw=raw)
     if not support.any():
         return DescriptiveMap(status=MapStatus.EMPTY_SUPPORT, smoothed=np.full(geometry.n_vertices, np.nan), **common)
