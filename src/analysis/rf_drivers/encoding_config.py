@@ -52,6 +52,7 @@ class FrameSettings:
     min_contact_rows: int
     min_bins: int
     speed_reference_mm_s: float
+    max_bridged_dropout_ms: int
     max_out_of_plane_rms_mm: float
 
     @classmethod
@@ -59,6 +60,7 @@ class FrameSettings:
         return _read(cls, mapping, where, {
             "bin_width_ms": _require_positive_int, "min_contact_rows": _require_positive_int,
             "min_bins": _require_positive_int, "speed_reference_mm_s": _require_positive,
+            "max_bridged_dropout_ms": _require_positive_int,
             "max_out_of_plane_rms_mm": _require_positive,
         })
 
@@ -169,6 +171,7 @@ class InferenceSettings:
     block_bootstrap_min_blocks: int
     leave_one_block_out_min_blocks: int
     n_bootstrap: int
+    min_usable_refit_share: float
     n_reference: int
     reference_central_mass: float
 
@@ -177,7 +180,8 @@ class InferenceSettings:
         settings = _read(cls, mapping, where, {
             "block_bootstrap_min_blocks": _require_positive_int,
             "leave_one_block_out_min_blocks": _require_positive_int,
-            "n_bootstrap": _require_positive_int, "n_reference": _require_positive_int,
+            "n_bootstrap": _require_positive_int, "min_usable_refit_share": _require_fraction,
+            "n_reference": _require_positive_int,
             "reference_central_mass": _require_fraction,
         })
         if not 2 <= settings.leave_one_block_out_min_blocks < settings.block_bootstrap_min_blocks:
@@ -199,6 +203,40 @@ class DiagnosticSettings:
             "residual_cell_mm": _require_positive, "residual_min_expected": _require_positive,
             "residual_z_threshold": _require_positive, "inadequate_patch_mm2": _require_positive,
         })
+
+
+@dataclass(frozen=True)
+class LagSettings:
+    """Lag analyses (model-free position map, model profile, hill adequacy)."""
+
+    grid_ms: tuple[int, ...]
+    map_cell_mm: float
+    map_prior_spikes: float
+    map_iterations: int
+    n_folds: int
+    min_spikes: int
+    min_strokes: int
+    min_criterion_drop: float
+    max_within_drop_width_ms: float
+    n_bootstrap: int
+    n_model_bootstrap: int
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "LagSettings":
+        settings = _read(cls, mapping, where, {
+            "grid_ms": _require_lag_grid, "map_cell_mm": _require_positive,
+            "map_prior_spikes": _require_positive, "map_iterations": _require_positive_int,
+            "n_folds": _require_positive_int, "min_spikes": _require_positive_int,
+            "min_strokes": _require_positive_int, "min_criterion_drop": _require_positive,
+            "max_within_drop_width_ms": _require_positive,
+            "n_bootstrap": _require_positive_int, "n_model_bootstrap": _require_positive_int,
+        })
+        steps = {b - a for a, b in zip(settings.grid_ms[:-1], settings.grid_ms[1:])}
+        if len(steps) != 1:
+            raise ValueError(f"{where}.grid_ms must be evenly spaced, got {settings.grid_ms}.")
+        if settings.n_folds < 2:
+            raise ValueError(f"{where}.n_folds must be >= 2.")
+        return settings
 
 
 @dataclass(frozen=True)
@@ -305,6 +343,7 @@ class EncodingConfig:
     identifiability: IdentifiabilitySettings
     inference: InferenceSettings
     diagnostics: DiagnosticSettings
+    lag: LagSettings
     gate: GateSettings
     seed: int
 
@@ -314,6 +353,7 @@ class EncodingConfig:
             "frames": FrameSettings.from_mapping, "model": ModelSettings.from_mapping,
             "fit": FitSettings.from_mapping, "identifiability": IdentifiabilitySettings.from_mapping,
             "inference": InferenceSettings.from_mapping, "diagnostics": DiagnosticSettings.from_mapping,
+            "lag": LagSettings.from_mapping,
             "gate": GateSettings.from_mapping, "seed": _require_int,
         })
         if config.seed < 0:

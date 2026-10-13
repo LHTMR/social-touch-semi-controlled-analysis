@@ -32,8 +32,20 @@ Definitions
 * **Bins**: a stroke of ``n`` rows gives ``n // bin`` bins from its first row;
   bin ``k`` covers rows ``[k * bin, (k + 1) * bin)`` and is located at its
   centre row. For a lag ``tau`` the position is read ``tau`` rows earlier. A bin
-  whose lagged row is not a tracked row of the same stroke is an *off* bin: the
-  model gives it the baseline rate only.
+  whose lagged row is a row of the same stroke without contact
+  (``contact_detected == 0``) is an *off* bin: the model gives it the baseline
+  rate only. A bin whose lagged row is a tracker dropout (contact detected, no
+  location) is *excluded* from the likelihood: what the skin received then is
+  not known. One kind of dropout is bridged first: a run of at most
+  ``max_bridged_dropout_ms`` rows with a tracked row on each side in the same
+  gap-free run (in the recordings: the single video frame lost at each
+  reversal) gets its position and area by linear interpolation between the two;
+  ``n_bridged_rows`` counts them. The lagged row may lie before the first row of the stroke: real
+  strokes are segmented from contact to contact (the hand reverses without
+  leaving the skin), so the position ``tau`` earlier is then that of the
+  preceding stroke. It is read from there when the 1 kHz rows run without a gap
+  back to it (``run_start``); a bin whose lagged row lies before that is
+  excluded too.
 
 Parity: every usable stroke must be in the touch table
 (:func:`analysis.rf_drivers.io.touch_table.load_touch_table`) with the same row
@@ -93,6 +105,9 @@ class StrokeFrames:
     strokes: pd.DataFrame      # STROKE_TABLE_COLUMNS, one row per usable stroke, in file order
     uv: ndarray                # (N, 2) position in the stroke plane, mm; NaN where not tracked
     tracked: ndarray           # (N,) bool
+    contact: ndarray           # (N,) bool: contact_detected == 1 (tracked or not)
+    run_start: ndarray         # (N,) first row of the gap-free 1 kHz run of stroke rows each row belongs to
+    n_bridged_rows: int        # dropout rows whose position was interpolated (they count as tracked)
     area_mm2: ndarray          # (N,) contact area on tracked rows (gaps filled); NaN elsewhere
     spikes: ndarray            # (N,) spikes per 1 kHz row (0 / 1)
     plane_origin: ndarray      # (3,)
@@ -120,8 +135,9 @@ class BinDesign:
     u: ndarray                 # (K,) lagged position, mm
     v: ndarray
     rho2: ndarray              # (K,) footprint variance at the lagged row, mm^2
-    off_bin_index: ndarray     # bins that receive the baseline only
+    off_bin_index: ndarray     # bins that receive the baseline only (lagged row without contact)
     off_stroke: ndarray
+    excluded_bin_index: ndarray  # bins left out of the likelihood (tracker dropout, or before the stroke)
     n_bins_total: int
 
 
@@ -151,7 +167,9 @@ def _require_subset(values: ndarray, allowed: tuple, where: str) -> None:
 
 def _fill_area(area: ndarray, tracked: ndarray) -> tuple[ndarray, int]:
     """Area on the tracked rows of one stroke, gaps interpolated in time. NaN elsewhere."""
-    have = tracked & np.isfinite(area) & (area > 0)
+    if np.any(tracked & np.isfinite(area) & (area <= 0)):
+        raise ValueError("A tracked contact row reports a contact area <= 0.")
+    have = tracked & np.isfinite(area)
     need = tracked & ~have
     filled = np.full(len(area), np.nan)
     filled[have] = area[have]
@@ -162,12 +180,12 @@ def _fill_area(area: ndarray, tracked: ndarray) -> tuple[ndarray, int]:
 
 
 def _within_group_z(values: ndarray, groups: ndarray, where: str) -> ndarray:
-    """Z-score of *values* inside each group. A group of one stroke scores exactly 0."""
+    """Z-score of *values* inside each group. A group of a single stroke raises: it has no scale."""
     out = np.zeros(len(values))
     for group in np.unique(groups):
         member = groups == group
         if member.sum() == 1:
-            continue                      # the deviation from its own mean is 0 by definition
+            raise ValueError(f"{where}: {group!r} holds a single stroke; its within-group score is undefined.")
         sd = values[member].std()
         if not sd > 0:
             raise ValueError(f"{where}: no variation among the {int(member.sum())} strokes of {group!r}.")
@@ -220,6 +238,10 @@ def build_stroke_frames(
     if off.any():
         raise ValueError(f"{where}: {int(off.sum())} stroke(s) are not contiguous 1 kHz (first: {run_keys[int(np.argmax(off))]}).")
 
+    # Gap-free runs of 1 kHz rows across consecutive strokes (a tap or a pause between two strokes breaks one).
+    gap = np.abs(np.diff(time) - 1.0 / SAMPLING_RATE_HZ) > 0.5 / SAMPLING_RATE_HZ
+    run_start = np.concatenate([[0], np.flatnonzero(gap) + 1])[np.concatenate([[0], np.cumsum(gap)])]
+
     contact = series["contact_detected"].to_numpy() == 1
     xyz = series[list(LOCATION_COLUMNS)].to_numpy(dtype=np.float64)
     located = np.isfinite(xyz).all(axis=1)
@@ -244,7 +266,24 @@ def build_stroke_frames(
     uv = np.full((len(series), 2), np.nan)
     uv[tracked] = centred @ axes.T
 
-    raw_area = series["contact_area"].to_numpy(dtype=np.float64)
+    raw_area = series["contact_area"].to_numpy(dtype=np.float64).copy()
+    # Bridge the short dropouts that have a tracked row on each side in the same gap-free run.
+    dropout = contact & ~located
+    edges = np.diff(np.concatenate([[0], dropout.astype(np.int8), [0]]))
+    n_bridged = 0
+    for first, stop in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+        if stop - first > settings.max_bridged_dropout_ms or first == 0 or stop >= len(series):
+            continue
+        before, after = first - 1, stop
+        if not (tracked[before] and tracked[after] and run_start[before] == run_start[after]):
+            continue
+        if not (np.isfinite(raw_area[before]) and np.isfinite(raw_area[after])):
+            continue
+        weight = (np.arange(first, stop) - before) / float(after - before)
+        uv[first:stop] = uv[before] + weight[:, None] * (uv[after] - uv[before])
+        raw_area[first:stop] = raw_area[before] + weight * (raw_area[after] - raw_area[before])
+        tracked[first:stop] = True
+        n_bridged += int(stop - first)
     raw_depth = series["contact_depth"].to_numpy(dtype=np.float64)
     speed_rows = series["hand_velocity_amplitude"].to_numpy(dtype=np.float64)
     spikes = series[NERVE_SPIKE_COL].to_numpy(dtype=np.float64)
@@ -348,11 +387,12 @@ def build_stroke_frames(
     dropped_table = pd.DataFrame(dropped, columns=[*keys, "reason"])
     logger.info(
         "[RF drivers] %s: %d usable strokes (%d dropped), %d bins of %d ms, %d spikes in bins, "
-        "%d contact rows without a location, plane RMS %.2f mm.",
+        "%d contact rows without a location (%d bridged), plane RMS %.2f mm.",
         session_id, len(strokes), len(dropped_table), len(counts), bin_width, int(counts.sum()),
-        n_contact_without_location, out_of_plane_rms)
+        n_contact_without_location, n_bridged, out_of_plane_rms)
     return StrokeFrames(
-        session_id=session_id, bin_width_ms=bin_width, strokes=strokes, uv=uv, tracked=tracked,
+        session_id=session_id, bin_width_ms=bin_width, strokes=strokes, uv=uv, tracked=tracked, contact=contact,
+        run_start=run_start, n_bridged_rows=n_bridged,
         area_mm2=area, spikes=spikes, plane_origin=origin, plane_axes=axes,
         out_of_plane_rms_mm=out_of_plane_rms, dropped=dropped_table, counts=counts)
 
@@ -367,18 +407,21 @@ def bin_design(frames: StrokeFrames, lag_ms: int) -> BinDesign:
     stroke = np.repeat(np.arange(len(starts)), n_bins)
     within = np.arange(len(stroke)) - np.repeat(frames.strokes["bin_start"].to_numpy(), n_bins)
     lagged = starts[stroke] + within * width + width // 2 - int(lag_ms)
-    inside = lagged >= starts[stroke]
+    inside = lagged >= frames.run_start[starts[stroke]]
     driven = inside.copy()
-    driven[inside] = frames.tracked[lagged[inside]]
+    # A row of a stroke that was dropped carries no area: it is not a usable position.
+    driven[inside] = frames.tracked[lagged[inside]] & np.isfinite(frames.area_mm2[lagged[inside]])
     rows = lagged[driven]
     rho2 = frames.area_mm2[rows] / (4.0 * np.pi)
     if not np.isfinite(rho2).all() or not np.isfinite(frames.uv[rows]).all():
         raise ValueError(f"{frames.session_id}: a driven bin has no position or no area at lag {lag_ms} ms.")
     index = np.arange(len(stroke))
+    off = inside.copy()
+    off[inside] = ~frames.contact[lagged[inside]]
     return BinDesign(
         lag_ms=int(lag_ms), bin_index=index[driven], stroke=stroke[driven], u=frames.uv[rows, 0],
-        v=frames.uv[rows, 1], rho2=rho2, off_bin_index=index[~driven], off_stroke=stroke[~driven],
-        n_bins_total=len(stroke))
+        v=frames.uv[rows, 1], rho2=rho2, off_bin_index=index[off], off_stroke=stroke[off],
+        excluded_bin_index=index[~driven & ~off], n_bins_total=len(stroke))
 
 
 def bin_table(frames: StrokeFrames, lag_ms: int) -> pd.DataFrame:
@@ -414,6 +457,8 @@ def feasibility_row(frames: StrokeFrames) -> dict:
         "path_spread_across_mm": float(strokes["mean_v_mm"].std(ddof=1)),
         "out_of_plane_rms_mm": frames.out_of_plane_rms_mm,
         "area_filled_row_share": float(strokes["n_area_filled_rows"].sum() / strokes["n_tracked_rows"].sum()),
+        "dropout_row_share_of_contact": float((frames.contact & ~frames.tracked).sum() / frames.contact.sum()),
+        "bridged_row_share_of_contact": float(frames.n_bridged_rows / frames.contact.sum()),
         "median_path_to_hand_speed": float((strokes["path_speed_mm_s"] / strokes["speed_mm_s"]).median()),
         "direction_label_agreement": direction_label_agreement(strokes),
     }

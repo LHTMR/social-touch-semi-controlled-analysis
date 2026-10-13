@@ -145,9 +145,17 @@ def test_likelihood_is_the_poisson_sum_over_all_bins(encoding_case):
     x = planted_vector(layout, data)
     expected = predicted_counts(x, layout, data, TRUE_LAG_MS)
     assert expected.shape == data.counts.shape and (expected > 0).all()
-    direct = float(np.sum(expected - data.counts * np.log(expected)))
-    assert negative_log_likelihood(x, layout, data, TRUE_LAG_MS)[0] == pytest.approx(direct, rel=1e-12)
     design = data.design(TRUE_LAG_MS)
+    used = np.ones(len(expected), dtype=bool)
+    used[design.excluded_bin_index] = False          # bins whose lagged row lies before the stroke
+    assert (~used).sum() == (max(data.designs) // 5) * data.covariates.n_strokes
+    direct = float(np.sum(expected[used] - data.counts[used] * np.log(expected[used])))
+    assert negative_log_likelihood(x, layout, data, TRUE_LAG_MS)[0] == pytest.approx(direct, rel=1e-12)
+    # A spike in an excluded bin does not move the likelihood.
+    moved = data.counts.copy()
+    moved[design.excluded_bin_index[0]] += 3.0
+    assert negative_log_likelihood(x, layout, data.with_counts(moved), TRUE_LAG_MS)[0] == pytest.approx(
+        direct, rel=1e-12)
     np.testing.assert_allclose(expected[design.off_bin_index], data.dt_s * 1.0)
 
 
@@ -353,7 +361,7 @@ def test_disagreeing_starts_give_an_explicit_status(planted):
     fit = fit_encoding_model(planted["data"], strict, smear=SmearMode.ZERO, rng=np.random.default_rng(2),
                              fixed_lag_ms=TRUE_LAG_MS)
     assert fit.status is FitStatus.NOT_SINGLE_OPTIMUM
-    assert "differ" in fit.status_detail
+    assert "differ" in fit.status_detail or "not at the best optimum" in fit.status_detail
     with pytest.raises(ValueError, match="not_converged_to_a_single_optimum"):
         fit.require_converged()
 
@@ -371,7 +379,8 @@ def test_exhausted_iterations_give_an_explicit_status(planted):
 def test_statuses_and_verdicts_are_closed_enums():
     assert {s.value for s in FitStatus} == {
         "converged", "not_converged_to_a_single_optimum", "optimiser_failed"}
-    assert {v.value for v in ParameterVerdict} == {"identified", "not_identified", "at_bound", "fixed"}
+    assert {v.value for v in ParameterVerdict} == {
+        "identified", "not_identified", "at_bound", "fixed", "conditional_on_bound"}
 
 
 # ----------------------------------------------------------------- fixed parameters, lag, profiles
@@ -423,6 +432,66 @@ def test_parameter_at_a_bound_is_flagged(encoding_case):
     assert fit.parameters["smear_ms"] == pytest.approx(0.1, rel=1e-3)
     report = assess_identifiability(fit, simulated, settings)
     assert np.isnan(report.standard_errors["ln_T"])
+    # A verdict reached with another parameter held on a bound is conditional, never 'identified'.
+    assert report.verdicts["ln_sv0"] is ParameterVerdict.CONDITIONAL_ON_BOUND
+    assert report.verdicts["gamma_u"] is ParameterVerdict.CONDITIONAL_ON_BOUND
+    assert report.verdicts["ln_su0"] is ParameterVerdict.FIXED
+    assert ParameterVerdict.IDENTIFIED not in set(report.verdicts.values()) - {report.verdicts["lag"]}
+
+
+@pytest.mark.parametrize("smear", [SmearMode.ZERO, SmearMode.FREE])
+def test_analytic_gradient_on_the_bounds(encoding_case, smear):
+    """Gradient at points where bounded parameters sit exactly on a bound (one-sided differences)."""
+    data, settings = encoding_case.data, encoding_case.settings
+    layout = layout_of(data, settings, smear)
+    x = _random_interior(layout, np.random.default_rng(9))
+    ix = layout.index
+    on_lower = ["ln_su0", "theta", "eta[0]", "delta_v[1]"] + (["ln_T"] if smear is SmearMode.FREE else [])
+    on_upper = ["ln_sv0", "gamma_u", "h", "delta_u[0]"]
+    for name in on_lower:
+        x[ix[name]] = layout.lower[ix[name]]
+    for name in on_upper:
+        x[ix[name]] = layout.upper[ix[name]]
+    x[ix["ln_su0"]] = np.log(2.0)                 # 0.5 mm would leave no spike under the field
+    value, gradient = objective(x, layout, data, TRUE_LAG_MS)
+    step = 1e-6
+    for j, name in enumerate(layout.names):
+        shift = np.zeros(layout.size)
+        shift[j] = step
+        if name in on_upper:
+            numeric = (value - objective(x - shift, layout, data, TRUE_LAG_MS)[0]) / step
+        else:
+            numeric = (objective(x + shift, layout, data, TRUE_LAG_MS)[0] - value) / step
+        assert gradient[j] == pytest.approx(numeric, rel=2e-4, abs=2e-4 * np.abs(gradient).max()), name
+
+
+def test_lag_profile_is_at_full_tolerance_around_its_optimum(planted):
+    profile = planted["fit"].lag_profile
+    lags = list(profile["lag_ms"])
+    best = int(profile["objective"].idxmin())
+    assert lags[best] == planted["fit"].lag_ms
+    assert profile["refined"].iloc[max(best - 1, 0):best + 2].all()
+
+
+def test_baseline_start_does_not_need_bins_without_contact(encoding_case):
+    """Real strokes are segmented from contact to contact: the start must work with no off bin at all."""
+    data, settings = encoding_case.data, encoding_case.settings
+    layout = layout_of(data, settings, SmearMode.ZERO)
+    design = data.design(TRUE_LAG_MS)
+    no_off = replace(design, off_bin_index=design.off_bin_index[:0], off_stroke=design.off_stroke[:0])
+    without = replace(data, designs={TRUE_LAG_MS: no_off})
+    start = start_vector(layout, without, TRUE_LAG_MS, settings, None)
+    y = data.counts[design.bin_index]
+    centre = np.array([np.dot(y, design.u), np.dot(y, design.v)]) / y.sum()
+    distance = np.hypot(design.u - centre[0], design.v - centre[1])
+    far = distance >= np.quantile(distance, 0.9)
+    expected = (y[far].sum() + 0.5) / (data.dt_s * (far.sum() + 1.0))
+    assert np.exp(start[layout.index["ln_b"]]) == pytest.approx(expected)
+    value, gradient = objective(start, layout, without, TRUE_LAG_MS)
+    assert np.isfinite(value) and np.isfinite(gradient).all()
+    fit = fit_encoding_model(without, settings, smear=SmearMode.ZERO, rng=np.random.default_rng(0),
+                             fixed_lag_ms=TRUE_LAG_MS)
+    assert fit.status in (FitStatus.CONVERGED, FitStatus.NOT_SINGLE_OPTIMUM)
 
 
 def test_profile_of_a_parameter_has_its_minimum_at_the_estimate(planted):
@@ -485,6 +554,27 @@ def test_start_needs_spikes(encoding_case):
     assert ((start >= layout.lower) & (start <= layout.upper)).all()
     jittered = start_vector(layout, data, TRUE_LAG_MS, settings, np.random.default_rng(0))
     assert not np.array_equal(start, jittered)
+
+
+def test_every_lag_uses_the_same_bins(encoding_case):
+    """The likelihood at each lag is a sum over one common set of bins, or lags could not be compared."""
+    data = encoding_case.data
+    sets = []
+    for lag in sorted(data.designs):
+        design = data.designs[lag]
+        sets.append(np.sort(np.concatenate([design.bin_index, design.off_bin_index])))
+        assert len(set(design.bin_index) & set(design.off_bin_index)) == 0
+    for other in sets[1:]:
+        np.testing.assert_array_equal(other, sets[0])
+    longest = max(data.designs)
+    # The bins whose lagged row would lie before the stroke at the longest lag are out at every lag.
+    assert len(data.designs[0].excluded_bin_index) == (longest // 5) * data.covariates.n_strokes
+    # An empty session-wide spike train therefore has the same likelihood at every lag for the same rate.
+    layout = layout_of(data, encoding_case.settings, SmearMode.ZERO)
+    x = planted_vector(layout, data)
+    x[layout.span("g", layout.n_cells)] = -12.0                      # no driven rate: baseline everywhere
+    values = [negative_log_likelihood(x, layout, data, lag)[0] for lag in sorted(data.designs)]
+    np.testing.assert_allclose(values, values[0], rtol=1e-6)
 
 
 def test_encoding_data_holds_one_design_per_lag(encoding_case):

@@ -3,7 +3,8 @@
 Spike counts in bins of ``dt`` are Poisson with rate, in bin ``k`` of stroke ``i``::
 
     lambda_k = b + G_i * exp(-q_k / 2)                                (driven bins)
-    lambda_k = b                                                      (off bins)
+    lambda_k = b                                                      (off bins: no contact)
+    excluded bins (tracker dropout, or lagged row before the stroke) do not enter the likelihood
     q_k      = a_k^2 / (s_u,i^2 + rho_k^2 + (speed_i T)^2) + c_k^2 / (s_v,i^2 + rho_k^2)
     (a_k, c_k) = R(theta) (x(t_k - tau) - mu - delta_block(i) - kappa * motion_i)
     s_u,i    = s_u0 * 2^(gamma_u z_i),   s_v,i = s_v0 * 2^(gamma_v z_i)
@@ -74,6 +75,9 @@ class ParameterVerdict(Enum):
     NOT_IDENTIFIED = "not_identified"
     AT_BOUND = "at_bound"
     FIXED = "fixed"
+    #: The Hessian rule is met, but with another parameter held on a bound: the
+    #: standard error is that of a smaller model and says nothing about the full one.
+    CONDITIONAL_ON_BOUND = "conditional_on_bound"
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +134,7 @@ class EncodingData:
 
 
 def build_encoding_data(frames: StrokeFrames, lag_grid_ms: tuple[int, ...]) -> EncodingData:
-    """Covariates, bin designs for every lag of the grid, and the observed counts."""
+    """Covariates, bin designs for every lag of the grid (on one common set of bins), and the counts."""
     strokes = frames.strokes
     cells = sorted(set(zip(strokes["speed_instructed_cm_s"], strokes["contactor_instructed"])))
     cell_of = {cell: i for i, cell in enumerate(cells)}
@@ -151,6 +155,20 @@ def build_encoding_data(frames: StrokeFrames, lag_grid_ms: tuple[int, ...]) -> E
         cell_labels=tuple(cells), force_labels=forces, block_labels=blocks,
     )
     designs = {int(lag): bin_design(frames, int(lag)) for lag in lag_grid_ms}
+    # One set of bins for every lag. A bin that is excluded at any lag of the grid (its lagged row is a
+    # tracker dropout or lies before the stroke) is excluded at all of them: likelihoods at different
+    # lags are then sums over the same bins and can be compared. Without this a longer lag, which
+    # excludes more bins, would look better for having fewer terms.
+    excluded = np.unique(np.concatenate([design.excluded_bin_index for design in designs.values()]))
+    if len(excluded):
+        keep = np.ones(frames.n_bins, dtype=bool)
+        keep[excluded] = False
+        for lag, design in designs.items():
+            driven, off = keep[design.bin_index], keep[design.off_bin_index]
+            designs[lag] = replace(
+                design, bin_index=design.bin_index[driven], stroke=design.stroke[driven], u=design.u[driven],
+                v=design.v[driven], rho2=design.rho2[driven], off_bin_index=design.off_bin_index[off],
+                off_stroke=design.off_stroke[off], excluded_bin_index=excluded)
     tracked_uv = frames.uv[frames.tracked]
     box = (float(tracked_uv[:, 0].min()), float(tracked_uv[:, 0].max()),
            float(tracked_uv[:, 1].min()), float(tracked_uv[:, 1].max()))
@@ -347,7 +365,7 @@ def negative_log_likelihood(x: ndarray, layout: ParameterLayout, data: EncodingD
     i = design.stroke
     y = data.counts[design.bin_index]
     n_off = len(design.off_bin_index)
-    y_off = float(data.counts.sum() - y.sum())
+    y_off = float(data.counts[design.off_bin_index].sum())
     baseline = float(np.exp(x[ix["ln_b"]]))
     cos, sin = np.cos(x[ix["theta"]]), np.sin(x[ix["theta"]])
 
@@ -517,10 +535,15 @@ def start_vector(layout: ParameterLayout, data: EncodingData, lag_ms: int, setti
     x[ix["theta"]] = theta
     if layout.smear is SmearMode.FREE:
         x[ix["ln_T"]] = log_smear
+    # Baseline start, one rule: the rate over the bins without contact together with the tenth of the
+    # driven bins that lie farthest from the spike-weighted centre. Real strokes are segmented from
+    # contact to contact, so bins without contact are few or absent; the far bins are then the data
+    # that hold the baseline. It is a start value: the optimiser estimates the baseline.
+    distance = np.hypot(design.u - centre[0], design.v - centre[1])
+    far = distance >= np.quantile(distance, 0.9)
     n_off = len(design.off_bin_index)
-    y_off = float(data.counts.sum() - total)
-    # Baseline from the off bins when there are some, else a tenth of the mean rate.
-    baseline = (y_off + 0.5) / (dt * (n_off + 1.0)) if n_off > 0 else 0.1 * total / (dt * len(y))
+    y_off = float(data.counts[design.off_bin_index].sum())
+    baseline = (y_off + float(y[far].sum()) + 0.5) / (dt * (n_off + int(far.sum()) + 1.0))
     x[ix["ln_b"]] = np.log(baseline)
     x = np.clip(x, layout.lower, layout.upper)
     shape = driven_rate(x, layout, cov, design)          # all gains are 0 here: this is exp(-q / 2)
@@ -598,14 +621,20 @@ def _profile_lags(seed_x: ndarray, seed_lag: int, layout, data, lower, upper, se
             n_evaluations += result.nfev
             results[lags[j]] = result
             warm = result.x
-    best = lags.index(min(results, key=lambda lag: results[lag].fun))
-    refined = set()
-    for j in range(max(best - 1, 0), min(best + 2, len(lags))):
-        result = _minimise(results[lags[j]].x, layout, data, lags[j], lower, upper, settings, scale,
-                           settings.fit.function_tolerance)
-        n_evaluations += result.nfev
-        results[lags[j]] = result
-        refined.add(lags[j])
+    refined: set = set()
+    while True:
+        # The optimum over ALL lags and its two neighbours must be at the full tolerance:
+        # the selection and the lag verdict never compare values fitted at different tolerances.
+        best = lags.index(min(results, key=lambda lag: results[lag].fun))
+        pending = [lags[j] for j in range(max(best - 1, 0), min(best + 2, len(lags))) if lags[j] not in refined]
+        if not pending:
+            break
+        for lag in pending:
+            result = _minimise(results[lag].x, layout, data, lag, lower, upper, settings, scale,
+                               settings.fit.function_tolerance)
+            n_evaluations += result.nfev
+            results[lag] = result
+            refined.add(lag)
     return results, refined, n_evaluations
 
 
@@ -697,7 +726,11 @@ def fit_encoding_model(data: EncodingData, settings: EncodingConfig, *, smear: S
         first, second = normal.iloc[0], normal.iloc[1]
         loglik_gap = float(second["objective"] - first["objective"])
         width_gap = max(abs(second[w] / first[w] - 1.0) for w in ("s_u0_mm", "s_v0_mm"))
-        if loglik_gap > gap or width_gap > settings.fit.max_width_relative_gap:
+        if best.fun < profile[best_lag].fun - gap:
+            status = FitStatus.NOT_SINGLE_OPTIMUM
+            detail = (f"a cold start is {profile[best_lag].fun - best.fun:.3g} better than the lag profile after "
+                      f"the profile was redone once: the profile is not at the best optimum")
+        elif loglik_gap > gap or width_gap > settings.fit.max_width_relative_gap:
             status = FitStatus.NOT_SINGLE_OPTIMUM
             detail = (f"best two starts differ by {loglik_gap:.3g} in penalised log-likelihood and "
                       f"{100.0 * width_gap:.3g} % in a width")
@@ -752,7 +785,9 @@ def assess_identifiability(fit: EncodingFit, data: EncodingData, settings: Encod
     """Standard errors from the Hessian over the free interior parameters, and the verdicts.
 
     A parameter fixed by the caller is ``FIXED``; one on a bound is ``AT_BOUND``
-    (both are left out of the Hessian). A width is ``IDENTIFIED`` when the SE of
+    (both are left out of the Hessian). When any parameter sits on a bound, a
+    width or slope that meets its rule is ``CONDITIONAL_ON_BOUND``, not
+    ``IDENTIFIED``. A width is ``IDENTIFIED`` when the SE of
     its log is at most ``max_se_log_width``; a slope when its SE is at most
     ``max_se_width_slope`` (above it the prior, not the data, sets the value).
     When the Hessian is not positive definite nothing is identified.
@@ -781,7 +816,8 @@ def assess_identifiability(fit: EncodingFit, data: EncodingData, settings: Encod
         elif name in fit.at_bound:
             verdicts[name] = ParameterVerdict.AT_BOUND
         elif positive and errors[name] <= limit:
-            verdicts[name] = ParameterVerdict.IDENTIFIED
+            verdicts[name] = (ParameterVerdict.CONDITIONAL_ON_BOUND if fit.at_bound
+                              else ParameterVerdict.IDENTIFIED)
         else:
             verdicts[name] = ParameterVerdict.NOT_IDENTIFIED
 

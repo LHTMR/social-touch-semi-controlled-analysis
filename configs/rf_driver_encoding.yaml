@@ -10,6 +10,10 @@ frames:
   min_contact_rows: 20               # a stroke with fewer tracked contact rows is dropped (and counted)
   min_bins: 4
   speed_reference_mm_s: 100.0        # z = log2(speed / reference)
+  # The tracker drops about one video frame (32 to 33 ms) per stroke, at the reversal. A dropout no
+  # longer than this, with a tracked row on each side in the same gap-free run, is bridged by linear
+  # interpolation of position and area (counted). Longer or open-ended dropouts stay excluded.
+  max_bridged_dropout_ms: 40
   # Assumption A-1: stroke contact positions lie close to one plane. RMS distance
   # to the plane above this raises.
   max_out_of_plane_rms_mm: 6.0
@@ -68,6 +72,9 @@ inference:
   block_bootstrap_min_blocks: 7
   leave_one_block_out_min_blocks: 3
   n_bootstrap: 200
+  # Share of the block refits that must be usable for an interval to be given;
+  # a leave-one-block-out range needs every refit whatever this value.
+  min_usable_refit_share: 0.8
   n_reference: 200
   reference_central_mass: 0.95
 
@@ -77,6 +84,23 @@ diagnostics:
   residual_min_expected: 5.0
   residual_z_threshold: 2.0
   inadequate_patch_mm2: 50.0
+
+# Lag analyses (src/analysis/rf_drivers/encoding_lag.py).
+lag:
+  grid_ms: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]
+  map_cell_mm: 2.0                   # cells of the model-free position map
+  map_prior_spikes: 1.0              # shrinks a map cell towards the mean rate; an unseen cell predicts it
+  map_iterations: 5                  # alternating updates of the gains and of the map
+  n_folds: 5                         # trials are held out in folds, inside each level x contactor cell
+  min_spikes: 100
+  min_strokes: 10                    # held-out strokes needed for the model-free criterion
+  # The lags whose criterion lies within this many log-likelihood units of the optimum cannot be told
+  # from it. When they span more than max_within_drop_width_ms the optimum is 'flat': the span is
+  # reported, not a point.
+  min_criterion_drop: 2.0
+  max_within_drop_width_ms: 20
+  n_bootstrap: 100                   # block bootstrap of the model-free lag
+  n_model_bootstrap: 40              # block bootstrap of the model-based lag (each draw is a full fit)
 
 # Simulation gate on the real trajectories (design 9).
 gate:

@@ -63,7 +63,9 @@ def test_encoding_config_file_must_exist(tmp_path):
 @pytest.mark.parametrize("section, key", [
     (None, "seed"), (None, "gate"), ("frames", "bin_width_ms"), ("model", "lag_grid_ms"),
     ("fit", "n_starts"), ("identifiability", "hessian_step"), ("inference", "n_reference"),
-    ("diagnostics", "residual_cell_mm"), ("gate", "truth"),
+    ("diagnostics", "residual_cell_mm"), ("gate", "truth"), (None, "lag"), ("lag", "grid_ms"),
+    ("lag", "min_criterion_drop"), ("inference", "min_usable_refit_share"),
+    ("frames", "max_bridged_dropout_ms"), ("lag", "max_within_drop_width_ms"),
 ])
 def test_missing_key_raises(section, key):
     raw = _raw_config()
@@ -90,6 +92,9 @@ def test_unknown_key_raises(section):
     (("inference", "leave_one_block_out_min_blocks"), 9, "leave_one_block_out_min_blocks"),
     (("gate", "truth", "lag_ms"), 22, "not on model.lag_grid_ms"),
     (("frames", "bin_width_ms"), 0, "> 0"),
+    (("lag", "grid_ms"), [0, 5, 15], "evenly spaced"),
+    (("lag", "n_folds"), 1, "n_folds"),
+    (("inference", "min_usable_refit_share"), 1.5, "between 0 and 1"),
     (("seed",), -1, "seed"),
 ])
 def test_invalid_value_raises(path, value, message):
@@ -198,16 +203,93 @@ def test_bin_design_reads_the_position_one_lag_earlier(encoding_case):
     zero, lagged = bin_design(frames, 0), bin_design(frames, 20)
     assert zero.n_bins_total == lagged.n_bins_total == frames.n_bins
     for design in (zero, lagged):
-        both = np.sort(np.concatenate([design.bin_index, design.off_bin_index]))
-        np.testing.assert_array_equal(both, np.arange(frames.n_bins))
+        every = np.sort(np.concatenate([design.bin_index, design.off_bin_index, design.excluded_bin_index]))
+        np.testing.assert_array_equal(every, np.arange(frames.n_bins))
+    # No dropout in the generator: nothing is excluded at lag 0; with a 20 ms lag the first 4 bins of
+    # every stroke read a row before the stroke and are excluded, not counted as baseline.
+    assert len(zero.excluded_bin_index) == 0
+    assert len(lagged.excluded_bin_index) == 4 * len(frames.strokes)
     stroke = frames.strokes.iloc[3]
     member = lagged.stroke == 3
     within = lagged.bin_index[member] - stroke["bin_start"]
     rows = stroke["row_start"] + within * 5 + 2 - 20
     np.testing.assert_array_equal(lagged.u[member], frames.uv[rows, 0])
     np.testing.assert_array_equal(lagged.rho2[member], frames.area_mm2[rows] / (4 * np.pi))
-    # The 20 padding rows before contact hold 4 bins; with a 20 ms lag 4 more read a pre-contact row.
+    # The 20 padding rows before contact hold 4 bins that read a row without contact at any lag.
     assert (np.bincount(lagged.off_stroke, minlength=len(frames.strokes)) >= 4).all()
+
+
+def test_tracker_dropouts_are_excluded_not_modelled_as_baseline(encoding_case):
+    series = encoding_case.series.copy()
+    first = (series["block_order_id"] == 1) & (series["trial_id"] == 1.0) & (series["single_touch_id"] == 1.0)
+    rows = np.flatnonzero((first & (series["contact_detected"] == 1)).to_numpy())[200:260]
+    series.loc[rows, ["contact_location_x", "contact_location_y", "contact_location_z"]] = np.nan
+    frames = _rebuild(encoding_case, series=series)
+    design = bin_design(frames, 0)
+    assert frames.n_bridged_rows == 0                      # 60 ms is longer than the bridged length
+    assert len(design.excluded_bin_index) == 12            # 60 dropout rows = 12 bins of 5 ms
+    assert set(design.excluded_bin_index).isdisjoint(design.off_bin_index)
+    assert len(bin_design(encoding_case.frames, 0).off_bin_index) == len(design.off_bin_index)
+
+
+def test_one_lost_video_frame_is_bridged_by_interpolation_and_counted(encoding_case):
+    series = encoding_case.series.copy()
+    first = (series["block_order_id"] == 1) & (series["trial_id"] == 1.0) & (series["single_touch_id"] == 1.0)
+    contact_rows = np.flatnonzero((first & (series["contact_detected"] == 1)).to_numpy())
+    lost = contact_rows[200:233]                           # 33 ms: one video frame
+    series.loc[lost, ["contact_location_x", "contact_location_y", "contact_location_z", "contact_area",
+                      "contact_depth"]] = np.nan
+    frames = _rebuild(encoding_case, series=series)
+    assert frames.n_bridged_rows == 33 and frames.tracked[lost].all()
+    assert len(bin_design(frames, 0).excluded_bin_index) == 0
+    # The generator moves at constant speed: interpolation returns the positions that were removed.
+    # (to 0.02 mm: the plane is refitted without the removed rows)
+    np.testing.assert_allclose(frames.uv[lost], encoding_case.frames.uv[lost], atol=0.02)
+    np.testing.assert_allclose(frames.area_mm2[lost[[0, -1]]], encoding_case.frames.area_mm2[lost[[0, -1]]], rtol=0.2)
+    assert feasibility_row(frames)["bridged_row_share_of_contact"] > 0
+    # A dropout that reaches the end of the contact has no tracked row after it: it stays excluded.
+    open_ended = encoding_case.series.copy()
+    open_ended.loc[contact_rows[-20:], ["contact_location_x", "contact_location_y", "contact_location_z"]] = np.nan
+    assert _rebuild(encoding_case, series=open_ended).n_bridged_rows == 0
+
+
+def test_lagged_position_is_read_from_the_preceding_stroke_when_the_rows_run_without_a_gap(encoding_case):
+    """Real strokes follow each other without leaving the skin: the position one lag before the first
+    bins of a stroke is the end of the preceding stroke, not an unknown."""
+    frames = encoding_case.frames
+    strokes = frames.strokes
+    # In the generator every stroke is its own run: the rows before it are unknown.
+    assert (frames.run_start[strokes["row_start"]] == strokes["row_start"]).all()
+    assert len(bin_design(frames, 20).excluded_bin_index) == 4 * len(strokes)
+    # Close the gap between the first two strokes: the second one now sees the end of the first.
+    series = encoding_case.series.copy()
+    first, second = strokes.iloc[0], strokes.iloc[1]
+    shift = series["time"].iloc[second["row_start"]] - series["time"].iloc[first["row_stop"] - 1] - 0.001
+    rows = np.arange(second["row_start"], second["row_stop"])
+    series.loc[rows, "time"] = series.loc[rows, "time"] - shift
+    joined = _rebuild(encoding_case, series=series)
+    assert joined.run_start[second["row_start"]] == first["row_start"]
+    design = bin_design(joined, 20)
+    assert len(design.excluded_bin_index) == 4 * (len(strokes) - 1)
+    lagged_rows = second["row_start"] + np.arange(4) * 5 + 2 - 20           # rows of the first stroke
+    assert (lagged_rows < second["row_start"]).all()
+    assert not joined.contact[lagged_rows].any()                            # its trailing padding: no contact
+    assert set(second["bin_start"] + np.arange(4)) <= set(design.off_bin_index)
+
+
+def test_zero_area_on_a_tracked_row_and_single_stroke_group_raise(encoding_case):
+    series = encoding_case.series.copy()
+    row = np.flatnonzero((series["contact_detected"] == 1).to_numpy())[50]
+    series.loc[row, "contact_area"] = 0.0
+    with pytest.raises(ValueError, match="contact area <= 0"):
+        _rebuild(encoding_case, series=series)
+    lonely = encoding_case.series.copy()
+    hand = lonely["contact_area_metadata"] == "whole hand"
+    keys = lonely.loc[hand, ["block_order_id", "trial_id", "single_touch_id"]].drop_duplicates().iloc[1:]
+    drop = lonely.merge(keys, on=["block_order_id", "trial_id", "single_touch_id"], how="left", indicator=True)["_merge"] == "both"
+    table = encoding_case.touch_table
+    with pytest.raises(ValueError, match="holds a single stroke"):
+        _rebuild(encoding_case, series=lonely.loc[~drop.to_numpy()].reset_index(drop=True), touch_table=table)
 
 
 @pytest.mark.parametrize("lag", [-5, 2.5, True, "10"])

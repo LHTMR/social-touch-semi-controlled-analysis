@@ -103,11 +103,14 @@ class Dispersion:
 
 def trial_dispersion(fit: EncodingFit, data: EncodingData) -> Dispersion:
     """Diagnostic E: over-dispersion of the spike totals of the trials."""
-    predicted = predicted_counts(fit.x, fit.layout, data, fit.lag_ms)
-    trial = data.covariates.trial[data.bin_stroke]
-    n_trials = int(trial.max()) + 1
+    design = data.design(fit.lag_ms)
+    used = np.ones(len(data.counts), dtype=bool)
+    used[design.excluded_bin_index] = False               # not in the likelihood: not in the residuals
+    predicted = predicted_counts(fit.x, fit.layout, data, fit.lag_ms)[used]
+    trial = data.covariates.trial[data.bin_stroke][used]
+    n_trials = int(data.covariates.trial.max()) + 1
     expected = np.bincount(trial, weights=predicted, minlength=n_trials)
-    observed = np.bincount(trial, weights=data.counts, minlength=n_trials)
+    observed = np.bincount(trial, weights=data.counts[used], minlength=n_trials)
     present = np.bincount(trial, minlength=n_trials) > 0
     expected, observed = expected[present], observed[present]
     if len(expected) < 2:
