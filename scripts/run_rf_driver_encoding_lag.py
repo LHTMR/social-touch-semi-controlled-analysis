@@ -447,7 +447,8 @@ def phase_finalise(args) -> None:
     table.to_csv(out_dir / "lag_table.csv", index=False)
 
     # -- adequacy: what may be written, given the measured power
-    pooled = planted.groupby("scenario").apply(lambda g: float((g["flag_rate"] * g["n"]).sum() / g["n"].sum()))
+    flagged = (planted["flag_rate"] * planted["n"]).groupby(planted["scenario"]).sum()
+    pooled = flagged / planted.groupby("scenario")["n"].sum()
     false_flag = float(pooled["G-null"])
     detection = {name: float(rate) for name, rate in pooled.items() if name != "G-null"}
     if "test_outcome" not in adequacy.columns:
@@ -461,13 +462,12 @@ def phase_finalise(args) -> None:
 
     # -- metadata: caveats measured in the validation, lost frames per session
     shape_free = validation.loc[validation["scenario"].isin(["single_hill", "two_hotspots", "edge_cut"])
-                                & validation["range_coverage"].notna() & (validation["n_with_range"] >= 20)]
-    supported = set(table.loc[table["supported"] == SupportLevel.SUPPORTED_WITH_BLOCK_RANGE.value, "neuron"])
+                                & validation["range_coverage"].notna() & (validation["n_with_range"] >= 15)]
     coverage = {}
-    for kind, group in shape_free.groupby("range_kind"):
-        used = group.loc[group["session_id"].isin(supported) & (group["scenario"] != "edge_cut")]
+    for kind, used in shape_free.groupby("range_kind"):
         coverage[kind] = {
-            "range_over_supported_sessions": [float(used["range_coverage"].min()), float(used["range_coverage"].max())],
+            "scenarios": "single hill, two hotspots, field cut by the coverage edge; cells with at least 15 ranges",
+            "range_over_sessions": [float(used["range_coverage"].min()), float(used["range_coverage"].max())],
             "by_session": {s: [float(g["range_coverage"].min()), float(g["range_coverage"].max())]
                            for s, g in used.groupby("session_id")}}
     offset = validation.loc[(validation["scenario"] == "direction_offset") & validation["lag_bias_ms"].notna()]
