@@ -422,3 +422,78 @@ def constant_time_lag(frames: StrokeFrames, settings: EncodingConfig) -> tuple[L
     estimate = LagEstimate(LagStatus.OK, float("nan"), tau, float(usable["drop"].min()),
                            pd.DataFrame({"lag_ms": [], "criterion": []}), n_spikes, n_strokes)
     return estimate, kappa
+
+
+# ---------------------------------------------------------------------------
+# What a reader may do with a latency, and with an adequacy outcome
+# ---------------------------------------------------------------------------
+
+class SupportLevel(Enum):
+    """How far the validation on planted data supports a latency estimate."""
+
+    SUPPORTED_WITH_BLOCK_RANGE = "supported_with_block_range"
+    POINT_ONLY = "point_only"
+    WEAK = "weak"
+    NOT_SUPPORTED = "not_supported"
+    #: The method has no validation of its own on that session (direction and level splits,
+    #: constant-time intercept, model profile).
+    NOT_VALIDATED = "not_validated"
+
+
+def support_level(status: LagStatus, range_status: RangeStatus, validation_sd_ms: float,
+                  validation_ok_share: float, *, max_sd_supported_ms: float, max_sd_weak_ms: float,
+                  min_ok_share: float) -> tuple[SupportLevel, str]:
+    """Support of one estimate, from its own status and the session's validation on a planted single hill.
+
+    ``NOT_SUPPORTED`` when the estimate is not ``OK``, when fewer than *min_ok_share* of the planted
+    replicates gave an estimate, or when their SD exceeds *max_sd_weak_ms*; ``WEAK`` when the SD lies
+    between the two limits; otherwise ``SUPPORTED_WITH_BLOCK_RANGE`` if a block range exists, else
+    ``POINT_ONLY``. Returns the level and the reason in words.
+    """
+    if not 0 < max_sd_supported_ms < max_sd_weak_ms or not 0 < min_ok_share <= 1:
+        raise ValueError("Need 0 < max_sd_supported_ms < max_sd_weak_ms and 0 < min_ok_share <= 1.")
+    if status is not LagStatus.OK:
+        return SupportLevel.NOT_SUPPORTED, f"no estimate: {status.value}"
+    if not np.isfinite(validation_ok_share) or not np.isfinite(validation_sd_ms):
+        raise ValueError("The validation of the session is missing or not finite.")
+    if validation_ok_share < min_ok_share:
+        return SupportLevel.NOT_SUPPORTED, (
+            f"planted lag gave an estimate in {validation_ok_share:.2f} of the replicates (< {min_ok_share})")
+    if validation_sd_ms > max_sd_weak_ms:
+        return SupportLevel.NOT_SUPPORTED, f"planted-lag SD {validation_sd_ms:.1f} ms (> {max_sd_weak_ms:g})"
+    if validation_sd_ms > max_sd_supported_ms:
+        return SupportLevel.WEAK, f"planted-lag SD {validation_sd_ms:.1f} ms (> {max_sd_supported_ms:g})"
+    if range_status is RangeStatus.OK:
+        return SupportLevel.SUPPORTED_WITH_BLOCK_RANGE, f"planted-lag SD {validation_sd_ms:.1f} ms; block range given"
+    return SupportLevel.POINT_ONLY, f"planted-lag SD {validation_sd_ms:.1f} ms; no block range ({range_status.value})"
+
+
+class ReportedAdequacy(Enum):
+    """The verdict that may be written for a neuron, given the measured power of the test."""
+
+    ADEQUATE = "single_hill_adequate"
+    NOT_ADEQUATE = "single_hill_not_adequate"
+    NOT_TESTABLE = "not_testable_too_few_trials"
+    #: The test did not flag the neuron, but it flags planted two-hill fields too rarely for
+    #: that to mean anything.
+    NOT_ASSESSABLE_LOW_POWER = "not_assessable_low_power"
+
+
+def reported_adequacy(outcome: AdequacyVerdict, detection_rates: dict, min_detection_rate: float
+                      ) -> ReportedAdequacy:
+    """Verdict to report. An unflagged neuron is ``ADEQUATE`` only if the test detects planted misfit.
+
+    *detection_rates* maps a planted misfit to the rate at which the test flagged it; all of them
+    must reach *min_detection_rate* for "not flagged" to be read as "adequate".
+    """
+    if not detection_rates:
+        raise ValueError("reported_adequacy needs the measured detection rates of the test.")
+    if not all(0.0 <= rate <= 1.0 for rate in detection_rates.values()) or not 0 < min_detection_rate <= 1:
+        raise ValueError("Detection rates and min_detection_rate must be rates.")
+    if outcome is AdequacyVerdict.NOT_TESTABLE:
+        return ReportedAdequacy.NOT_TESTABLE
+    if outcome is AdequacyVerdict.NOT_ADEQUATE:
+        return ReportedAdequacy.NOT_ADEQUATE
+    if min(detection_rates.values()) < min_detection_rate:
+        return ReportedAdequacy.NOT_ASSESSABLE_LOW_POWER
+    return ReportedAdequacy.ADEQUATE

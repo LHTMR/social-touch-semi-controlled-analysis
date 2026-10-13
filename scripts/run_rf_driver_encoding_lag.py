@@ -7,7 +7,11 @@ Phases (frame tables must exist: ``run_rf_driver_encoding_gate.py frames``):
                coverage edge. Bias, spread and coverage of the block range.
     adequacy   held-out hill-against-map test on planted data: G-null (false flags), G-shape,
                and G-shape with the hotspots further apart.
-    real       the lag table of the real neurons, the adequacy verdict of their fits, one figure each.
+    real       the lag table of the real neurons, the adequacy outcome of their fits, one figure each.
+    finalise   adds to the tables what a reader may do with them: the ``supported`` column (closed enum,
+               from each row's status and the session's validation), the reported adequacy verdict
+               (from the measured power of the test), the validation caveats and the lost-frame counts
+               in the metadata, and the manifest. Reads the files of the three phases above.
 
 Everything is written under ``<output_analysed_dir>/encoding_lag/``.
 
@@ -25,10 +29,13 @@ for _variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", 
 os.environ["MPLBACKEND"] = "Agg"
 
 import argparse
+import hashlib
 import json
 import logging
 import pickle
+import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -36,7 +43,7 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 
-from analysis.rf_drivers.interpreter_guard import require_own_checkout
+from analysis.rf_drivers.interpreter_guard import REPO_ROOT, require_own_checkout
 
 require_own_checkout()
 
@@ -46,6 +53,11 @@ from analysis.rf_drivers.encoding_gate import Scenario, draw_replicate, plant, r
 from analysis.rf_drivers.encoding_lag import (
     AdequacyVerdict,
     LagStatus,
+    RangeStatus,
+    ReportedAdequacy,
+    SupportLevel,
+    reported_adequacy,
+    support_level,
     block_range,
     constant_time_lag,
     hill_adequacy,
@@ -397,6 +409,124 @@ def phase_real(args) -> None:
     logger.info("real: %d rows -> %s", len(table), out_dir)
 
 
+# ------------------------------------------------------------------ finalise
+def phase_finalise(args) -> None:
+    config, settings = load_config(args.config), load_encoding_config(args.encoding_config)
+    out_dir = config.output_dir(OUT_DIRNAME)
+    commit = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain"], check=True,
+                           capture_output=True, text=True).stdout.strip()
+    if dirty:
+        raise ValueError("The working tree is not clean: commit before finalising result tables.")
+    table = pd.read_csv(out_dir / "lag_table.csv")
+    validation = pd.read_csv(out_dir / "validation_summary.csv")
+    planted = pd.read_csv(out_dir / "adequacy_planted_summary.csv")
+    adequacy = pd.read_csv(out_dir / "adequacy_real.csv")
+
+    # -- supported: only the pooled model-free latency has a validation of its own
+    single = validation.loc[validation["scenario"] == "single_hill"].set_index("session_id")
+    levels, reasons = [], []
+    for _, row in table.iterrows():
+        if row["method"] != "map_pooled":
+            levels.append(SupportLevel.NOT_VALIDATED.value)
+            reasons.append("no validation of this method on planted data for this session"
+                           if row["method"] != "map_constant_time_tau" else
+                           "validated and found wanting: a planted constant displacement is not separated")
+            continue
+        if row["neuron"] not in single.index:
+            raise ValueError(f"No single-hill validation for {row['neuron']}.")
+        check = single.loc[row["neuron"]]
+        level, reason = support_level(
+            LagStatus(row["status"]), RangeStatus(row["range_status"]), float(check["lag_sd_ms"]),
+            float(check["ok_share"]), max_sd_supported_ms=args.max_sd_supported_ms,
+            max_sd_weak_ms=args.max_sd_weak_ms, min_ok_share=args.min_ok_share)
+        levels.append(level.value)
+        reasons.append(reason)
+    table["supported"], table["supported_reason"] = levels, reasons
+    table.to_csv(out_dir / "lag_table.csv", index=False)
+
+    # -- adequacy: what may be written, given the measured power
+    pooled = planted.groupby("scenario").apply(lambda g: float((g["flag_rate"] * g["n"]).sum() / g["n"].sum()))
+    false_flag = float(pooled["G-null"])
+    detection = {name: float(rate) for name, rate in pooled.items() if name != "G-null"}
+    if "test_outcome" not in adequacy.columns:
+        adequacy["test_outcome"] = adequacy["verdict"]
+    adequacy["verdict"] = [reported_adequacy(AdequacyVerdict(outcome), detection, args.min_detection_rate).value
+                           for outcome in adequacy["test_outcome"]]
+    for name, rate in detection.items():
+        adequacy[f"detection_rate_{name}"] = rate
+    adequacy["false_flag_rate_single_hill"] = false_flag
+    adequacy.to_csv(out_dir / "adequacy_real.csv", index=False)
+
+    # -- metadata: caveats measured in the validation, lost frames per session
+    shape_free = validation.loc[validation["scenario"].isin(["single_hill", "two_hotspots", "edge_cut"])
+                                & validation["range_coverage"].notna() & (validation["n_with_range"] >= 20)]
+    supported = set(table.loc[table["supported"] == SupportLevel.SUPPORTED_WITH_BLOCK_RANGE.value, "neuron"])
+    coverage = {}
+    for kind, group in shape_free.groupby("range_kind"):
+        used = group.loc[group["session_id"].isin(supported) & (group["scenario"] != "edge_cut")]
+        coverage[kind] = {
+            "range_over_supported_sessions": [float(used["range_coverage"].min()), float(used["range_coverage"].max())],
+            "by_session": {s: [float(g["range_coverage"].min()), float(g["range_coverage"].max())]
+                           for s, g in used.groupby("session_id")}}
+    offset = validation.loc[(validation["scenario"] == "direction_offset") & validation["lag_bias_ms"].notna()]
+    frames = {s: _frames(config, s, None) for s in config.session_ids}
+    with open(out_dir / "lag_metadata.json", "r", encoding="utf-8") as handle:
+        metadata = json.load(handle)
+    metadata.update({
+        "supported_column": {
+            "values": [level.value for level in SupportLevel],
+            "rule": "map_pooled rows: status ok, planted single-hill validation of the session (ok share >= "
+                    f"{args.min_ok_share}, SD <= {args.max_sd_weak_ms} ms else not_supported; SD > "
+                    f"{args.max_sd_supported_ms} ms weak), then block range or point only. Every other method: "
+                    "not_validated.",
+            "thresholds": {"max_sd_supported_ms": args.max_sd_supported_ms, "max_sd_weak_ms": args.max_sd_weak_ms,
+                           "min_ok_share": args.min_ok_share}},
+        "validation_caveats": {
+            "block_range_coverage_of_the_planted_latency": coverage,
+            "note_on_ranges": "a leave-one-block-out range is a range, not a confidence interval; the bootstrap "
+                              "interval under-covers where the estimate has a bias of 1.5 to 3 ms and a narrow spread",
+            "constant_displacement_not_separated": {
+                "planted_displacement_mm": float(offset["planted_kappa_mm"].iloc[0]),
+                "pooled_latency_inflation_ms": [float(offset["lag_bias_ms"].min()), float(offset["lag_bias_ms"].max())],
+                "statement": "a constant displacement of the response along the motion lengthens the effective "
+                             "latency by displacement / speed; latency and displacement are not separated, and the "
+                             "split over speed levels (map_constant_time_tau) does not separate them"},
+            "replicates_per_session_and_scenario": int(validation["n_replicates"].iloc[0])},
+        "adequacy_test": {
+            "reported_values": [v.value for v in ReportedAdequacy],
+            "false_flag_rate_on_a_planted_single_hill": false_flag, "detection_rates": detection,
+            "min_detection_rate_to_report_adequate": args.min_detection_rate,
+            "statement": "the held-out hill-against-map test flags planted two-hill fields no more often than "
+                         "single hills: an unflagged neuron is not_assessable_low_power"},
+        "lost_tracker_frames": {
+            "rule": f"a dropout of at most {settings.frames.max_bridged_dropout_ms} ms with a tracked row on each "
+                    f"side is bridged by linear interpolation; any other is '{settings.frames.unbridgeable_dropout}'",
+            "per_session": {s: {"n_bridged_frames": f.n_bridged_runs, "n_bridged_rows": f.n_bridged_rows,
+                                "bridged_spike_share": f.bridged_spike_share,
+                                "n_unbridged_dropouts_excluded": f.n_unbridged_runs,
+                                "n_unbridged_rows_excluded": f.n_unbridged_rows} for s, f in frames.items()}},
+    })
+    with open(out_dir / "lag_metadata.json", "w", encoding="utf-8") as handle:
+        json.dump(metadata, handle, indent=2)
+    manifest = {
+        "label": "PRELIMINARY", "finalised_at_commit": commit, "worktree_clean": True,
+        "computed_at_commits": {"validate": args.validate_commit, "adequacy": args.adequacy_commit,
+                                "real": args.real_commit},
+        "note": "the numbers were computed at the commits listed (clean trees); the later commits up to "
+                "finalised_at_commit change no fitted number: they add the lost-frame counts, the supported "
+                "column, the reported adequacy verdict and this manifest",
+        "repo_root": str(REPO_ROOT), "written": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "config_sha256": hashlib.sha256(Path(args.config).read_bytes()).hexdigest(),
+        "encoding_config_sha256": hashlib.sha256(Path(args.encoding_config).read_bytes()).hexdigest(),
+        "files": sorted(path.name for path in out_dir.iterdir() if path.is_file()),
+    }
+    with open(out_dir / "run_manifest.json", "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+    logger.info("finalise: %s", table.loc[table["method"] == "map_pooled", ["neuron", "supported"]].values.tolist())
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
@@ -413,9 +543,18 @@ def main(argv=None) -> None:
     adequacy.add_argument("--chunk", type=int, required=True)
     adequacy.add_argument("--far-separation", type=float, required=True)
     phases.add_parser("real")
+    finalise = phases.add_parser("finalise")
+    finalise.add_argument("--max-sd-supported-ms", type=float, required=True)
+    finalise.add_argument("--max-sd-weak-ms", type=float, required=True)
+    finalise.add_argument("--min-ok-share", type=float, required=True)
+    finalise.add_argument("--min-detection-rate", type=float, required=True)
+    finalise.add_argument("--validate-commit", required=True)
+    finalise.add_argument("--adequacy-commit", required=True)
+    finalise.add_argument("--real-commit", required=True)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stdout)
-    {"validate": phase_validate, "adequacy": phase_adequacy, "real": phase_real}[args.phase](args)
+    {"validate": phase_validate, "adequacy": phase_adequacy, "real": phase_real,
+     "finalise": phase_finalise}[args.phase](args)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,10 @@ from analysis.rf_drivers import encoding_lag
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, load_encoding_config
 from analysis.rf_drivers.encoding_inference import IntervalKind
 from analysis.rf_drivers.encoding_lag import (
+    ReportedAdequacy,
+    SupportLevel,
+    reported_adequacy,
+    support_level,
     AdequacyVerdict,
     LagEstimate,
     LagStatus,
@@ -332,6 +336,53 @@ def test_hill_adequacy_is_not_testable_when_a_fold_would_empty_a_cell(encoding_c
 def planted_centre(case):
     box = case.data.position_box
     return 0.5 * (box[0] + box[1]) + 1.5
+
+
+# ----------------------------------------------------------------- support and reported adequacy
+@pytest.mark.parametrize("status, range_status, sd, share, level", [
+    (LagStatus.OK, RangeStatus.OK, 2.5, 1.0, SupportLevel.SUPPORTED_WITH_BLOCK_RANGE),
+    (LagStatus.OK, RangeStatus.TOO_FEW_BLOCKS, 2.2, 1.0, SupportLevel.POINT_ONLY),
+    (LagStatus.OK, RangeStatus.TOO_FEW_USABLE, 2.2, 1.0, SupportLevel.POINT_ONLY),
+    (LagStatus.OK, RangeStatus.OK, 10.4, 0.98, SupportLevel.WEAK),
+    (LagStatus.OK, RangeStatus.OK, 15.6, 0.78, SupportLevel.NOT_SUPPORTED),
+    (LagStatus.OK, RangeStatus.OK, 3.0, 0.68, SupportLevel.NOT_SUPPORTED),
+    (LagStatus.AT_GRID_EDGE, RangeStatus.OK, 2.0, 1.0, SupportLevel.NOT_SUPPORTED),
+    (LagStatus.FLAT, RangeStatus.OK, float("nan"), float("nan"), SupportLevel.NOT_SUPPORTED),
+])
+def test_support_level_encodes_status_and_validation(status, range_status, sd, share, level):
+    found, reason = support_level(status, range_status, sd, share, max_sd_supported_ms=6.0, max_sd_weak_ms=15.0,
+                                  min_ok_share=0.7)
+    assert found is level and isinstance(reason, str) and reason
+
+
+def test_support_level_is_a_closed_enum_and_validates_its_inputs():
+    assert {level.value for level in SupportLevel} == {
+        "supported_with_block_range", "point_only", "weak", "not_supported", "not_validated"}
+    with pytest.raises(ValueError, match="max_sd_supported_ms"):
+        support_level(LagStatus.OK, RangeStatus.OK, 1.0, 1.0, max_sd_supported_ms=20.0, max_sd_weak_ms=15.0,
+                      min_ok_share=0.7)
+    with pytest.raises(ValueError, match="validation of the session"):
+        support_level(LagStatus.OK, RangeStatus.OK, float("nan"), 1.0, max_sd_supported_ms=6.0,
+                      max_sd_weak_ms=15.0, min_ok_share=0.7)
+
+
+def test_an_unflagged_neuron_is_not_called_adequate_by_a_test_without_power():
+    measured = {"two hills 12 mm": 0.044, "two hills 20 mm": 0.100}
+    assert reported_adequacy(AdequacyVerdict.ADEQUATE, measured, 0.5) is ReportedAdequacy.NOT_ASSESSABLE_LOW_POWER
+    assert reported_adequacy(AdequacyVerdict.NOT_ADEQUATE, measured, 0.5) is ReportedAdequacy.NOT_ADEQUATE
+    assert reported_adequacy(AdequacyVerdict.NOT_TESTABLE, measured, 0.5) is ReportedAdequacy.NOT_TESTABLE
+    powered = {"two hills 12 mm": 0.9, "two hills 20 mm": 0.95}
+    assert reported_adequacy(AdequacyVerdict.ADEQUATE, powered, 0.5) is ReportedAdequacy.ADEQUATE
+    # One undetected misfit is enough to withhold 'adequate'.
+    assert reported_adequacy(AdequacyVerdict.ADEQUATE, {**powered, "merged": 0.1}, 0.5) is (
+        ReportedAdequacy.NOT_ASSESSABLE_LOW_POWER)
+    assert {v.value for v in ReportedAdequacy} == {
+        "single_hill_adequate", "single_hill_not_adequate", "not_testable_too_few_trials",
+        "not_assessable_low_power"}
+    with pytest.raises(ValueError, match="measured detection rates"):
+        reported_adequacy(AdequacyVerdict.ADEQUATE, {}, 0.5)
+    with pytest.raises(ValueError, match="must be rates"):
+        reported_adequacy(AdequacyVerdict.ADEQUATE, {"x": 1.5}, 0.5)
 
 
 # ----------------------------------------------------------------- independent 1 kHz generator
