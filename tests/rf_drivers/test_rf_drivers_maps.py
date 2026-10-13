@@ -223,6 +223,12 @@ def test_peak_region_of_a_map_without_contrast_is_undefined_not_empty():
         assert record.censor_kind is CensorKind.UNDEFINED and record.reason is Reason.NO_CONTRAST
     assert description.above_floor_mask is None and description.satellite_mask is None
     assert description.centroid_vertex is None
+    # A flat map and a map with a field list the same descriptors in the same order, so that a surrogate
+    # map without contrast can still be paired with the contact map of its cell.
+    _, with_field = describe_both(geometry, gaussian(geometry.chart_mm, 5.0, (0.0, 0.0)))
+    assert description.names == with_field.names
+    rows = pair_rows(description, with_field)
+    assert {row["descriptor"]: row["difference_kind"] for row in rows}["area_0.5"] == "undefined"
 
 
 def test_components_on_the_mesh_graph():

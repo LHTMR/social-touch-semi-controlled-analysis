@@ -758,13 +758,14 @@ def _describe(
             tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated,
             None, None)
     defined("n_satellites", count_parts(satellites, edges), "count", CensorKind.NONE, Reason.VALID)
-    defined("larger_mass_component_elsewhere", float(larger_mass_elsewhere), "count", CensorKind.NONE, Reason.VALID)
-    defined("peak_quantile_hz", peak_quantile_value, "Hz", CensorKind.NONE, Reason.VALID)
     defined("satellite_area_mm2", area[satellites].sum(), "mm2", CensorKind.NONE, Reason.VALID)
     region_ids = np.flatnonzero(above_floor)
     snap = np.linalg.norm(positions[region_ids] - centroid, axis=1)
     nearest = int(np.argmin(snap))
     defined("centroid_snap_mm", snap[nearest], "mm", shape_kind, shape_reason, *shares)
+    # Same order as the undefined records of a map without contrast: two descriptions must pair up.
+    defined("larger_mass_component_elsewhere", float(larger_mass_elsewhere), "count", CensorKind.NONE, Reason.VALID)
+    defined("peak_quantile_hz", peak_quantile_value, "Hz", CensorKind.NONE, Reason.VALID)
     return MapDescription(
         tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated,
         satellites, int(region_ids[nearest]))
