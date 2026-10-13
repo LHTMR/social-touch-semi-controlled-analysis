@@ -97,6 +97,14 @@ from analysis.rf_drivers.synthetic_surfaces import make_patch
 
 SURFACE_KINDS: tuple[str, ...] = ("plane", "cylinder", "saddle")
 IFF_MODES: tuple[str, ...] = ("rate", "spikes")
+#: What the firing rate follows beside the position of the contactor.
+#: ``contact_locked``: scaled by the depth of the press (background outside contact);
+#: ``stationary``: the field value at the contactor position whatever the contact (for an untuned
+#: field: homogeneous firing); ``onset_burst``: contact-locked, times ``1 + 3 exp(-t / 30 ms)`` from
+#: the onset of contact (a burst that adapts, with no spatial meaning).
+RATE_DYNAMICS: tuple[str, ...] = ("contact_locked", "stationary", "onset_burst")
+ONSET_BURST_GAIN = 3.0
+ONSET_BURST_TAU_MS = 30.0
 
 MERGED_ROOT = "3_merged"
 UNIT_TYPE_CSV_RELPATH = "1_primary/nerve/semicontrol_unit-name_to_unit-type.csv"
@@ -217,6 +225,7 @@ class SessionSpec:
     response_lag_ms: float
     depth_weight_alpha: float
     iff_mode: str                       # 'rate' or 'spikes'
+    rate_dynamics: str                  # one of RATE_DYNAMICS
     depth_dropout_fraction: float       # share of contact samples whose depth / area the tracker drops
     seed: int
 
@@ -235,6 +244,7 @@ class SessionSpec:
         _require(float(self.response_lag_ms) == round(self.response_lag_ms),
                  "response_lag_ms must be a whole number of 1 kHz samples.")
         _require(self.iff_mode in IFF_MODES, f"iff_mode must be one of {IFF_MODES}.")
+        _require(self.rate_dynamics in RATE_DYNAMICS, f"rate_dynamics must be one of {RATE_DYNAMICS}.")
         _require(0 <= self.depth_dropout_fraction < 1, "depth_dropout_fraction must be in [0, 1).")
         _require(len(self.trials) > 0, "A session needs at least one trial.")
         _require(len(self.site.strip()) > 0 and len(self.site_afferents_sheet.strip()) > 0,
@@ -387,6 +397,11 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
             t_all = np.arange(-_PADDING_FRAMES, n_contact + lag + _PADDING_FRAMES, dtype=np.float64)
             in_contact = (t_all >= 0) & (t_all < n_contact) & has_contact
             drive = depth(t_all - lag) / trial.max_depth_mm if has_contact else np.zeros(len(t_all))
+            if spec.rate_dynamics == "stationary":
+                drive = np.ones(len(t_all))
+            elif spec.rate_dynamics == "onset_burst":
+                since_onset = np.maximum(t_all - lag, 0.0)
+                drive = drive * (1.0 + ONSET_BURST_GAIN * np.exp(-since_onset / ONSET_BURST_TAU_MS))
             rate = spec.rf.background_hz + (spec.rf.rate(position(t_all - lag)) - spec.rf.background_hz) * drive
             spikes, iff = _spike_train(rate, spec.iff_mode, rng)
 
@@ -731,7 +746,7 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         "descriptive_maps": section(template.descriptive_maps),
         "iff_statistics": {**section(template.iff_statistics), "sessions_read_from_depth_field": []},
         "descriptor_sensitivity": section(template.descriptor_sensitivity),
-        "surrogate_null": section(template.surrogate_null),
+        "stationarity_null": section(template.stationarity_null),
         "session_touch_counts": counts,
     }
     config_path = root / CONFIG_FILENAME

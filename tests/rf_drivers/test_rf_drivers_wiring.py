@@ -10,7 +10,7 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NODE = "cross_rf_drivers"
-STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures",
+STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "stationarity", "figures",
           "sensitivity", "predictor_outcome")
 
 

@@ -657,7 +657,8 @@ def load_surrogate_table(null: pd.DataFrame, cells: pd.DataFrame) -> SurrogateTa
     for table, what in ((null, "surrogate table"), (cells, "surrogate cell table")):
         if table["is_primary_domain"].dtype != bool:
             raise ValueError(f"is_primary_domain of the {what} is not boolean.")
-    if null["inside_band"].dtype != bool:
+    read = null.loc[null["quantity"] == "neural_value", "inside_band"]
+    if not read.map(lambda value: isinstance(value, (bool, np.bool_))).all():
         raise ValueError("inside_band of the surrogate table is not boolean.")
     primary_cells = cells[cells["is_primary_domain"]]
     if primary_cells.duplicated(["session_id", "contactor", "subset"]).any():

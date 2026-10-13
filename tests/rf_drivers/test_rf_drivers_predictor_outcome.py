@@ -679,7 +679,7 @@ def _write_inputs(config, *, skip=()):
 def test_stage_writes_tables_summary_figures_and_manifest_in_its_own_folder(stage):
     config, settings_path = stage
     _write_inputs(config, skip=(SURROGATE_TABLE,))
-    with pytest.raises(FileNotFoundError, match="run the stage 'surrogate' first"):
+    with pytest.raises(FileNotFoundError, match="run the stage 'stationarity' first"):
         run_predictor_outcome(config, settings_path, overwrite=False)
     _write_inputs(config)
     before = {path for path in config.data_root.rglob("*") if path.is_file()}

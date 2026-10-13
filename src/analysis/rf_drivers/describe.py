@@ -77,6 +77,8 @@ INTERVAL_BOOTSTRAP = "block_bootstrap_percentile"
 INTERVAL_LEAVE_ONE_OUT = "leave_one_block_out_range"
 INTERVAL_NONE = "none_too_few_blocks"
 INTERVAL_NOT_REQUESTED = "not_computed_for_this_family"
+INTERVAL_STATUS_OK = "ok_conditional_on_uncensored_replicates"
+INTERVAL_TOO_FEW_DEFINED = "too_few_uncensored_replicates"
 _INTERVAL_FIELDS: tuple[str, ...] = ("neural_value", "contact_value", "difference", "log_ratio")
 
 
@@ -313,8 +315,11 @@ def block_interval(
     ``interval_share_censored`` (share of the valued replicates whose neural
     value is censored). Only replicates in which the field is a plain value
     (censor kind ``none``) enter the bounds, and ``<field>_n_defined`` counts
-    them; a bound is ``None`` with fewer than two. The leave-one-out range
-    includes the estimate from all blocks.
+    them. A bootstrap interval needs ``interval_min_defined_replicates`` of
+    them and a leave-one-out range every replicate and the estimate from all
+    blocks; otherwise the bounds are ``None`` and ``<field>_interval_status``
+    says so. An interval that exists is conditional on the replicates whose
+    value is uncensored.
     """
     blocks = cell.blocks
     n_blocks = len(blocks)
@@ -359,12 +364,17 @@ def block_interval(
                       if rows is not None and rows[name][field] is not None
                       and rows[name][_KIND_OF_FIELD[field]] == "none"]
             columns[f"{field}_n_defined"] = len(values)
-            if len(values) < 2:
-                low = high = None
-            elif kind == INTERVAL_BOOTSTRAP:
-                low, high = (float(q) for q in np.quantile(values, [tail, 1.0 - tail]))
+            needed = config.interval_min_defined_replicates if kind == INTERVAL_BOOTSTRAP else len(sources)
+            low = high = None
+            if len(values) < max(needed, 2):
+                # Too few plain replicates: what is left is a selected subset, not a spread of the estimate.
+                columns[f"{field}_interval_status"] = INTERVAL_TOO_FEW_DEFINED
             else:
-                low, high = float(min(values)), float(max(values))
+                columns[f"{field}_interval_status"] = INTERVAL_STATUS_OK
+                if kind == INTERVAL_BOOTSTRAP:
+                    low, high = (float(q) for q in np.quantile(values, [tail, 1.0 - tail]))
+                else:
+                    low, high = float(min(values)), float(max(values))
             columns[f"{field}_low"], columns[f"{field}_high"] = low, high
         out[name] = columns
     return kind, len(draws), out
@@ -372,7 +382,8 @@ def block_interval(
 
 def _empty_interval_columns() -> dict[str, None]:
     return {"interval_n_undefined": None, "interval_share_censored": None,
-            **{f"{field}_{suffix}": None for field in _INTERVAL_FIELDS for suffix in ("low", "high", "n_defined")}}
+            **{f"{field}_{suffix}": None for field in _INTERVAL_FIELDS
+               for suffix in ("low", "high", "n_defined", "interval_status")}}
 
 
 def describe_session(

@@ -106,7 +106,7 @@ def test_untuned_neuron_with_poisson_spikes_stays_near_the_contact_map_without_m
 
     Its region is then close to the contact region but not equal to it (here within a factor of two), and
     nothing in the comparison alone says whether a departure is noise: that is what the surrogate null
-    (``analysis.rf_drivers.surrogate``) is for.
+    (``analysis.rf_drivers.stationarity_null``) is for.
     """
     _, rows, _ = described(FLAT_SPIKES)
     table = primary(rows, FINGERTIP, "stroke")
@@ -256,12 +256,18 @@ def test_block_resampling_follows_the_number_of_blocks(dataset, inputs):
         geometry.vertex_area_mm2.sum())
 
     # The same cell with the bootstrap allowed from four blocks: a percentile interval, reproducible.
-    bootstrap = dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20)
+    bootstrap = dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20, interval_min_defined_replicates=2)
     kind, n, first = run(cells[(FINGERTIP, "stroke")], bootstrap)
     assert (kind, n) == (INTERVAL_BOOTSTRAP, 20)
     assert first == run(cells[(FINGERTIP, "stroke")], bootstrap)[2]
     assert first != run(cells[(FINGERTIP, "stroke")], bootstrap, seed=2)[2]
-    assert first["area_0.5"]["neural_value_low"] <= first["area_0.5"]["neural_value_high"]
+    assert first["support_area_mm2"]["neural_value_low"] <= first["support_area_mm2"]["neural_value_high"]
+    assert first["support_area_mm2"]["neural_value_interval_status"] == "ok_conditional_on_uncensored_replicates"
+    # The shipped minimum (100 uncensored replicates) cannot be met by 20 replicates: a status, no interval.
+    starved = run(cells[(FINGERTIP, "stroke")], dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20))[2]
+    assert starved["support_area_mm2"]["neural_value_low"] is None
+    assert starved["support_area_mm2"]["neural_value_interval_status"] == "too_few_uncensored_replicates"
+    assert starved["support_area_mm2"]["neural_value_n_defined"] == 20
 
     # One block: nothing, and it says so.
     assert run(cells[(WHOLE_HAND, "stroke")], layer) == (INTERVAL_NONE, 0, {})
@@ -295,7 +301,8 @@ def test_describe_session_refuses_inputs_that_do_not_belong_together(dataset, in
     (dict(cell_families="gesture"), "must be a list of family names"),
     (dict(leave_one_out_min_blocks=2), "3 <= leave_one_out_min_blocks"),
     (dict(bootstrap_min_blocks=2), "3 <= leave_one_out_min_blocks"),
-    (dict(n_bootstrap=5), "n_bootstrap must be >= 20"),
+    (dict(n_bootstrap=5, interval_min_defined_replicates=2), "n_bootstrap must be >= 20"),
+    (dict(interval_min_defined_replicates=500), "interval_min_defined_replicates must be between"),
     (dict(interval_level=1.5), "interval_level"),
     (dict(floor_fraction=0.0), "floor_fraction"),
 ])
@@ -554,7 +561,7 @@ def test_interval_excludes_censored_replicates_counts_them_and_holds_the_estimat
     assert censored["support_area_mm2"]["neural_value_low"] is not None        # never censored: still has a range
 
     # Bootstrap: a block drawn several times does not lower the floor of distinct touches.
-    bootstrap = dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20)
+    bootstrap = dataclasses.replace(layer, bootstrap_min_blocks=4, n_bootstrap=20, interval_min_defined_replicates=2)
     kind, n, drawn = run(settings, bootstrap)
     assert (kind, n) == (INTERVAL_BOOTSTRAP, 20)
     assert drawn["area_0.5"]["interval_n_undefined"] + drawn["area_0.5"]["neural_value_n_defined"] <= 20

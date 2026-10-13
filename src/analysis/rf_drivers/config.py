@@ -393,6 +393,8 @@ class DescriptiveMapConfig:
     bootstrap_min_blocks: int
     leave_one_out_min_blocks: int
     n_bootstrap: int
+    #: A bootstrap interval is written only when at least this many replicates hold the plain value.
+    interval_min_defined_replicates: int
     interval_level: float
     seed: int
     #: Contactor and gesture subset whose map gives a neuron its row of the across-neuron table.
@@ -404,7 +406,8 @@ class DescriptiveMapConfig:
         "near_floor_margin_touches", "peak_quantile", "smoothing_sigma_mm",
         "smoothing_sigma_sensitivity_mm", "smoothing_truncate", "max_clean_to_raw_mm", "floor_fraction",
         "cell_min_touches", "cell_min_trials", "cell_families", "sensitivity_families", "interval_families",
-        "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_level", "seed",
+        "bootstrap_min_blocks", "leave_one_out_min_blocks", "n_bootstrap", "interval_min_defined_replicates",
+        "interval_level", "seed",
         "table_contactor", "table_subset",
     )
     FAMILIES = ("gesture", "direction", "speed", "direction_speed")
@@ -466,6 +469,7 @@ class DescriptiveMapConfig:
             bootstrap_min_blocks=positive_int("bootstrap_min_blocks"),
             leave_one_out_min_blocks=positive_int("leave_one_out_min_blocks"),
             n_bootstrap=positive_int("n_bootstrap"),
+            interval_min_defined_replicates=positive_int("interval_min_defined_replicates"),
             interval_level=_require_fraction(mapping["interval_level"], f"{where}.interval_level"),
             seed=_require_int(mapping["seed"], f"{where}.seed"),
             table_contactor=_require_str(mapping["table_contactor"], f"{where}.table_contactor"),
@@ -492,6 +496,10 @@ class DescriptiveMapConfig:
             raise ValueError(
                 f"{where}: need 3 <= leave_one_out_min_blocks <= bootstrap_min_blocks, got "
                 f"{config.leave_one_out_min_blocks}, {config.bootstrap_min_blocks}.")
+        if not 2 <= config.interval_min_defined_replicates <= config.n_bootstrap:
+            raise ValueError(
+                f"{where}.interval_min_defined_replicates must be between 2 and n_bootstrap, got "
+                f"{config.interval_min_defined_replicates}.")
         if config.n_bootstrap < 20:
             raise ValueError(f"{where}.n_bootstrap must be >= 20, got {config.n_bootstrap}.")
         return config
@@ -593,12 +601,18 @@ class SensitivitySettings:
 
 @dataclass(frozen=True)
 class SurrogateSettings:
-    """Settings of the surrogate null (``analysis.rf_drivers.surrogate``)."""
+    """Settings of the surrogate nulls (``analysis.rf_drivers.stationarity_null``)."""
 
     n_surrogates: int
     #: Smallest rotation of the neural trace inside a block's shift domain, in ms (1 kHz frames).
     min_shift_ms: int
-    shift_domain: str               # primary domain: 'contact_frames', 'all_frames' or 'touch_contact_frames'
+    shift_domain: str               # primary domain, one of DOMAINS
+    #: Surrogates built and described at once (memory bound; no result depends on it).
+    batch_size: int
+    #: Trace exchange: touches of a stratum with fewer touches are left unexchanged ...
+    exchange_min_stratum_touches: int
+    #: ... and a cell with more than this share of such touches gets a status instead of a p.
+    exchange_max_unchanged_share: float
     #: Further domains run beside the primary one and written to the same table.
     shift_domains_also: tuple[str, ...]
     families: tuple[str, ...]       # cell families given a surrogate reference
@@ -607,9 +621,10 @@ class SurrogateSettings:
     zero_shift_tolerance_hz: float
     seed: int
 
-    _KEYS = ("n_surrogates", "min_shift_ms", "shift_domain", "shift_domains_also", "families", "band_level",
+    _KEYS = ("n_surrogates", "batch_size", "min_shift_ms", "shift_domain", "shift_domains_also",
+             "exchange_min_stratum_touches", "exchange_max_unchanged_share", "families", "band_level",
              "zero_shift_tolerance_hz", "seed")
-    DOMAINS = ("contact_frames", "all_frames", "touch_contact_frames")
+    DOMAINS = ("touch_contact_frames", "trace_exchange", "contact_frames", "all_frames")
 
     @classmethod
     def from_mapping(cls, mapping: object, where: str) -> "SurrogateSettings":
@@ -618,6 +633,10 @@ class SurrogateSettings:
         n_surrogates = _require_int(mapping["n_surrogates"], f"{where}.n_surrogates")
         if n_surrogates < 20:
             raise ValueError(f"{where}.n_surrogates must be >= 20, got {n_surrogates}.")
+        batch = _require_int(mapping["batch_size"], f"{where}.batch_size")
+        stratum = _require_int(mapping["exchange_min_stratum_touches"], f"{where}.exchange_min_stratum_touches")
+        if batch < 1 or stratum < 2:
+            raise ValueError(f"{where}: batch_size must be >= 1 and exchange_min_stratum_touches >= 2.")
         min_shift = _require_int(mapping["min_shift_ms"], f"{where}.min_shift_ms")
         if min_shift < 1:
             raise ValueError(f"{where}.min_shift_ms must be >= 1, got {min_shift}.")
@@ -641,6 +660,9 @@ class SurrogateSettings:
             raise ValueError(f"{where}.families: unknown or repeated family in {families}.")
         return cls(
             n_surrogates=n_surrogates, min_shift_ms=min_shift, shift_domain=domain, shift_domains_also=also,
+            batch_size=batch, exchange_min_stratum_touches=stratum,
+            exchange_max_unchanged_share=_require_non_negative(
+                mapping["exchange_max_unchanged_share"], f"{where}.exchange_max_unchanged_share"),
             families=families,
             band_level=_require_fraction(mapping["band_level"], f"{where}.band_level"),
             zero_shift_tolerance_hz=_require_positive(
@@ -673,7 +695,7 @@ class RFDriverConfig:
     descriptive_maps: DescriptiveMapConfig
     iff_statistics: IFFStatisticSettings
     descriptor_sensitivity: SensitivitySettings
-    surrogate_null: SurrogateSettings
+    stationarity_null: SurrogateSettings
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -684,7 +706,7 @@ class RFDriverConfig:
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
         "plausible_ranges", "curvature", "descriptors", "location", "descriptive_maps",
-        "iff_statistics", "descriptor_sensitivity", "surrogate_null", "session_touch_counts",
+        "iff_statistics", "descriptor_sensitivity", "stationarity_null", "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -766,13 +788,13 @@ class RFDriverConfig:
                 mapping["iff_statistics"], f"{where}.iff_statistics"),
             descriptor_sensitivity=SensitivitySettings.from_mapping(
                 mapping["descriptor_sensitivity"], f"{where}.descriptor_sensitivity"),
-            surrogate_null=SurrogateSettings.from_mapping(mapping["surrogate_null"], f"{where}.surrogate_null"),
+            stationarity_null=SurrogateSettings.from_mapping(mapping["stationarity_null"], f"{where}.stationarity_null"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)
-        absent = [n for n in config.surrogate_null.families if n not in config.descriptive_maps.cell_families]
+        absent = [n for n in config.stationarity_null.families if n not in config.descriptive_maps.cell_families]
         if absent:
-            raise ValueError(f"{where}.surrogate_null.families names families that are not built: {absent}.")
+            raise ValueError(f"{where}.stationarity_null.families names families that are not built: {absent}.")
         unknown = sorted(set(config.iff_statistics.sessions_read_from_depth_field) - set(counts))
         if unknown:
             raise ValueError(f"{where}.iff_statistics.sessions_read_from_depth_field names unknown session(s) {unknown}.")

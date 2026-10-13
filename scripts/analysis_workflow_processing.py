@@ -1833,7 +1833,7 @@ def cross_render_cluster_rf_flow(
 
 #: Stages of the RF driver analysis, in the order they depend on each other.
 RF_DRIVER_STAGES: Tuple[str, ...] = (
-    "location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures", "sensitivity",
+    "location", "descriptors", "descriptive", "neurons", "iff_statistics", "stationarity", "figures", "sensitivity",
     "predictor_outcome")
 
 
@@ -1896,8 +1896,8 @@ def cross_rf_drivers_flow(
         elif stage == "iff_statistics":
             written += list(rf_driver_flows.run_iff_statistics(
                 config, overwrite=force_processing, n_workers=int(workers)))
-        elif stage == "surrogate":
-            written += list(rf_driver_flows.run_surrogate_null(
+        elif stage == "stationarity":
+            written += list(rf_driver_flows.run_stationarity_null(
                 config, overwrite=force_processing, n_workers=int(workers)))
         elif stage == "figures":
             written += rf_driver_flows.run_figures(config, overwrite=force_processing)

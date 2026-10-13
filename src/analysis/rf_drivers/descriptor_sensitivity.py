@@ -74,7 +74,7 @@ def sensitivity_spec(n_stroke_touches: int, n_tap_touches: int, *, iff_mode: str
         rf=GroundTruthRF(background_hz=4.0, peak_hz=40.0, centre_ab=(0.0, 0.0), sd_major_mm=6.0, sd_minor_mm=4.0,
                          angle_deg=90.0),
         trials=trials, touch_position_sd_mm=5.0, response_lag_ms=0.0, depth_weight_alpha=1.0, iff_mode=iff_mode,
-        depth_dropout_fraction=0.0, seed=seed,
+        rate_dynamics="contact_locked", depth_dropout_fraction=0.0, seed=seed,
     )
 
 

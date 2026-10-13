@@ -287,8 +287,9 @@ def surrogate_figure(rows: pd.DataFrame, *, title: str) -> Figure:
     """Observed value of each quantity against its surrogate band, one panel per quantity, one position per cell.
 
     ``rows`` are the surrogate-table rows of one session. The bar is the
-    surrogate band, the tick its median, the marker the observed value (filled
-    when it lies outside the band); the rank p is written beside it.
+    central 95 % of the surrogates and the tick their median, as a picture of
+    the distribution; the marker is the observed value and the only decision
+    quantity, the equal-tailed rank p, is written beside it.
     """
     if len(rows) == 0 or rows["session_id"].nunique() != 1:
         raise ValueError("surrogate_figure needs the rows of exactly one session.")
@@ -313,10 +314,9 @@ def surrogate_figure(rows: pd.DataFrame, *, title: str) -> Figure:
             axis.plot([position - 0.2, position + 0.2], [row["surrogate_median"]] * 2, color="0.2", lw=1.2)
             if pd.isna(row["observed"]):
                 continue
-            outside = not bool(row["inside_band"])
-            axis.plot([position], [row["observed"]], marker="D", ms=6, color="crimson",
-                      mfc="crimson" if outside else "none", ls="none")
-            axis.annotate(f"p={row['p_rank']:.3f}", (position, row["observed"]), fontsize=6, xytext=(6, 0),
+            axis.plot([position], [row["observed"]], marker="D", ms=6, color="crimson", mfc="none", ls="none")
+            label = f"p={row['p_rank']:.3f}" if not pd.isna(row["p_rank"]) else "no p"
+            axis.annotate(label, (position, row["observed"]), fontsize=6, xytext=(6, 0),
                           textcoords="offset points")
         axis.set_xticks(range(len(cells)))
         axis.set_xticklabels([f"{contactor}\n{subset}" for contactor, subset in cells], fontsize=6, rotation=30)
@@ -325,11 +325,11 @@ def surrogate_figure(rows: pd.DataFrame, *, title: str) -> Figure:
         if field == "log_ratio":
             axis.axhline(0.0, color="0.8", lw=0.8)
     figure.legend(handles=[
-        Line2D([], [], color="0.55", lw=5, alpha=0.6, label="surrogate band"),
+        Line2D([], [], color="0.55", lw=5, alpha=0.6, label="surrogates, central 95 %"),
         Line2D([], [], color="0.2", lw=1.2, label="surrogate median"),
-        Line2D([], [], color="crimson", marker="D", mfc="crimson", ls="none", label="observed, outside the band"),
-        Line2D([], [], color="crimson", marker="D", mfc="none", ls="none", label="observed, inside the band"),
-    ], loc="lower center", ncol=4, fontsize=7, frameon=False)
+        Line2D([], [], color="crimson", marker="D", mfc="none", ls="none",
+               label="observed, with its equal-tailed rank p (no p: observed ratio indeterminate)"),
+    ], loc="lower center", ncol=3, fontsize=7, frameon=False)
     figure.suptitle(title, fontsize=10)
     figure.subplots_adjust(hspace=0.75, wspace=0.3, bottom=0.14, top=0.9)
     return figure

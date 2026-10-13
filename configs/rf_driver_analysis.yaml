@@ -124,6 +124,8 @@ descriptive_maps:
   bootstrap_min_blocks: 7
   leave_one_out_min_blocks: 3
   n_bootstrap: 200
+  # A bootstrap interval needs this many replicates holding the plain (uncensored) value.
+  interval_min_defined_replicates: 100
   interval_level: 0.95
   seed: 20261012
   # Across-neuron table: the cell that gives a neuron its row (never pooled over contactors).
@@ -159,21 +161,25 @@ descriptor_sensitivity:
   n_reference_touches: 2560
   seed: 2026
 
-# Surrogate null of the neural-against-contact comparison: the neural trace is
-# rotated in time (contact trajectories kept), mapped and described as the
-# observed one. Domains: touch_contact_frames (each touch rotated on its own
-# inside its contact frames: the firing keeps its touch and loses when, along
-# the path, it occurred), contact_frames (the whole block rotated inside its
-# contact frames by at least min_shift_ms) and all_frames. A block whose domain
-# is shorter than 2 x min_shift_ms + 1 ms gives its cells a status, not a number
-# (block-level domains only). Touches are near-identical repeats, so a
-# block-level rotation displaces the hot spot instead of dissolving it: measured
-# on synthetic sessions it detects a tuned field in 0 to 3 % of cases.
-surrogate_null:
-  n_surrogates: 100
+# Surrogate nulls of a neural map (src/analysis/rf_drivers/stationarity_null.py). The
+# contact trajectories are kept; the recorded firing is re-paired with them.
+# touch_contact_frames: WITHIN-TOUCH STATIONARITY null (each touch's trace rotated inside
+#   its own contact frames). It tests whether firing is locked to anything that varies
+#   within a touch; it is not a test of spatial tuning.
+# trace_exchange: each touch receives the trace of another touch of the same block,
+#   trial and direction, at the same normalised time in contact. It keeps the
+#   time-in-touch profile and breaks only the link to where that touch went.
+# contact_frames / all_frames: block rotations, labelled not valid under touch-locked
+#   dynamics (measured false-positive rate 0.74 with an onset burst); not run by default.
+# One criterion: the equal-tailed two-sided rank p with the +1 correction.
+stationarity_null:
+  n_surrogates: 999
+  batch_size: 111
   min_shift_ms: 10000
   shift_domain: touch_contact_frames
-  shift_domains_also: [contact_frames]
+  shift_domains_also: [trace_exchange]
+  exchange_min_stratum_touches: 3
+  exchange_max_unchanged_share: 0.10
   families: [gesture]
   band_level: 0.95
   zero_shift_tolerance_hz: 1.0e-6

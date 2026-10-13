@@ -17,7 +17,7 @@ plain mean and spike-count rate recomputed from the frames, gated on parity
 with the stored values, mapped and described on one support), ``figures`` (PNG
 and PDF figures of the three stages before it; no window is opened),
 ``sensitivity`` (bias and spread of the descriptors against noise and touch
-count, on synthetic sessions only), ``surrogate`` (each neural-against-contact
+count, on synthetic sessions only), ``stationarity`` (each neural-against-contact
 descriptor placed in its distribution under firing rotated in time, with one
 figure per neuron), ``predictor_outcome`` (each RF descriptor against neuron
 type, site, participant and skin curvature with censoring-honest statistics,
@@ -44,14 +44,14 @@ require_own_checkout()
 from analysis.rf_drivers.config import load_config  # noqa: E402
 from analysis.rf_drivers.flows import (  # noqa: E402
     require_clean_checkout,
-    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_surrogate_null, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
+    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_stationarity_null, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
 )
 
 from analysis.rf_drivers.predictor_outcome_flow import run_predictor_outcome  # noqa: E402
 
-STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity", "surrogate",
+STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity", "stationarity",
           "predictor_outcome")
-PARALLEL_STAGES = ("descriptive", "iff_statistics", "surrogate")
+PARALLEL_STAGES = ("descriptive", "iff_statistics", "stationarity")
 
 
 def main() -> None:
@@ -84,8 +84,8 @@ def main() -> None:
         written = (run_map_descriptors(config, overwrite=arguments.overwrite),)
     elif arguments.stage == "neurons":
         written = (run_neuron_table(config, overwrite=arguments.overwrite),)
-    elif arguments.stage == "surrogate":
-        written = run_surrogate_null(config, overwrite=arguments.overwrite, n_workers=arguments.workers)
+    elif arguments.stage == "stationarity":
+        written = run_stationarity_null(config, overwrite=arguments.overwrite, n_workers=arguments.workers)
     elif arguments.stage == "sensitivity":
         written = run_descriptor_sensitivity(config, overwrite=arguments.overwrite)
     elif arguments.stage == "figures":

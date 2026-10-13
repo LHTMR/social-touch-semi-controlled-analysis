@@ -9,7 +9,7 @@
   stored values, then mapped and described on one support.
 * :func:`run_descriptor_sensitivity`: how much noise and the number of touches
   move each descriptor, on synthetic sessions (no experimental data is read).
-* :func:`run_surrogate_null`: the neural-against-contact comparison of every
+* :func:`run_stationarity_null`: the neural-against-contact comparison of every
   cell placed in the distribution it has when the firing is rotated in time.
 * :func:`run_figures`: the figures of the three stages above, PNG and PDF.
 * :func:`run_descriptive_maps`: the descriptive layer, the smoothed neural and
@@ -64,8 +64,9 @@ from analysis.rf_drivers.location_predictors import (
 )
 from analysis.rf_drivers.maps import contact_exposure_values
 from analysis.rf_drivers.summary import load_descriptive_maps, neuron_row
-from analysis.rf_drivers.surrogate import (
-    SurrogateStatus, cell_surrogate_rows, shifted_traces, surrogate_entry_values,
+from analysis.rf_drivers.stationarity_null import (
+    EXCHANGE_DOMAIN, NULL_VALIDITY, SurrogateStatus, add_surrogates, cell_null_rows, entry_operator,
+    exchanged_traces, observe_cell, shifted_traces, stratum_path_spread,
 )
 from analysis.rf_drivers.touch_vertex_stats import (
     STATISTICS, compare_with_stored, compute_touch_vertex_stats, spike_iff_consistency,
@@ -92,9 +93,9 @@ IFF_DESCRIPTOR_TABLE = "iff_statistic_descriptors.csv"
 IFF_AGREEMENT_TABLE = "iff_statistic_agreement.csv"
 IFF_MAP_CORRELATION_TABLE = "iff_statistic_map_correlation.csv"
 FIGURE_DIRNAME = "60_figures"
-SURROGATE_DIRNAME = "80_surrogate_null"
-SURROGATE_TABLE = "surrogate_null.csv"
-SURROGATE_CELLS_TABLE = "surrogate_cells.csv"
+SURROGATE_DIRNAME = "80_stationarity_null"
+SURROGATE_TABLE = "stationarity_null.csv"
+SURROGATE_CELLS_TABLE = "stationarity_cells.csv"
 SURROGATE_FIGURES_DIRNAME = "figures"
 SENSITIVITY_DIRNAME = "70_descriptor_sensitivity"
 SENSITIVITY_NOISE_TABLE = "sensitivity_additive_noise.csv"
@@ -821,71 +822,108 @@ def run_descriptor_sensitivity(config: RFDriverConfig, *, overwrite: bool) -> tu
 # Surrogate null
 # ---------------------------------------------------------------------------
 
+def touch_strata(frames: TouchFrames, touch_table: pd.DataFrame) -> ndarray:
+    """One integer per touch of the frame table: its block, trial and direction label (the exchange stratum)."""
+    label = {(int(r.block_order_id), int(r.trial_id), int(r.single_touch_id)): (
+        int(r.block_order_id), int(r.trial_id), str(r.gesture_type)) for r in touch_table.itertuples()}
+    keys = [tuple(key) for key in frames.touch_keys.tolist()]
+    absent = [key for key in keys if key not in label]
+    if absent:
+        raise ValueError(f"{frames.session_id}: {len(absent)} touch(es) of the frame table are not in the touch table.")
+    codes: dict = {}
+    return np.array([codes.setdefault(label[key], len(codes)) for key in keys], dtype=np.int64)
+
+
 def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list[dict], list[dict]]:
-    """Cell rows (status, counts) and quantity rows of one session, for every configured shift domain."""
+    """Cell rows (status, counts) and quantity rows of one session, for every configured domain."""
     config, session_id = arguments
-    settings, layer = config.surrogate_null, config.descriptive_maps
+    settings, layer = config.stationarity_null, config.descriptive_maps
     source = frame_source(config, session_id)
     maps, mesh, touch_table = load_touch_inputs(config, session_id)
     geometry = mesh_geometry(mesh)
     cells = build_cells(touch_table, maps, settings.families)
     frames = session_touch_frames(config, session_id, maps.n_vertices)
+    domains = (settings.shift_domain, *settings.shift_domains_also)
+    strata = touch_strata(frames, touch_table)
+    frame_touch = {tuple(key): k for k, key in enumerate(frames.touch_keys.tolist())}
+    spread = stratum_path_spread(frames, strata, mesh.raw_vertices)
+
+    def base(position: int, domain: str) -> dict:
+        return {"session_id": session_id, "frame_source": source, "shift_domain": domain,
+                "null_validity": NULL_VALIDITY[domain], "is_primary_domain": position == 0,
+                "min_shift_ms": settings.min_shift_ms, "n_surrogates": settings.n_surrogates}
+
+    def cell_row(position, domain, cell, status: str, **more) -> dict:
+        touches = np.array([frame_touch[tuple(key)] for key in maps.touch_keys[cell.touch_rows].tolist()])
+        with_spread = spread[touches][np.isfinite(spread[touches])]
+        return {**base(position, domain), "contactor": cell.contactor, "subset": cell.subset, "family": cell.family,
+                "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), "surrogate_status": status,
+                "shortest_block_domain_ms": None, "n_touches_left_unchanged": None, "share_touches_unchanged": None,
+                "stratum_path_spread_median_mm": float(np.median(with_spread)) if len(with_spread) else None,
+                **more}
+
+    if not np.all(np.isfinite(frames.frame_iff_hz)):
+        return session_id, [cell_row(p, d, cell, SurrogateStatus.MISSING_FREQUENCY.value)
+                            for p, d in enumerate(domains) for cell in cells], []
+    operator = entry_operator(frames, maps, config.expected_depth_weight_alpha,
+                              max_entries_per_chunk=config.iff_statistics.max_entries_per_chunk,
+                              zero_shift_tolerance_hz=settings.zero_shift_tolerance_hz)
     contact_values = contact_exposure_values(maps)
     axis = session_stroke_axis(touch_table, maps, geometry).axis_chart
-    map_settings = variants(layer)[0].settings
-    descriptor_settings = descriptive_settings(config)
-    cell_rows, rows = [], []
-    domains = (settings.shift_domain, *settings.shift_domains_also)
-    finite = bool(np.all(np.isfinite(frames.frame_iff_hz)))
-    all_traces, all_values = {}, None
-    if finite:
-        # Every domain in one pass over the frames: the traces side by side, the values split afterwards.
+    tail = (geometry, axis, variants(layer)[0].settings, descriptive_settings(config))
+    observed = {index: (observe_cell(maps, contact_values, cell, *tail)
+                        if cell_status(cell, layer) is CellStatus.OK else None)
+                for index, cell in enumerate(cells)}
+    states: dict = {}
+    cell_rows: dict = {}
+    for start in range(0, settings.n_surrogates, settings.batch_size):
+        n = min(settings.batch_size, settings.n_surrogates - start)
         for position, domain in enumerate(domains):
-            rng = np.random.default_rng([settings.seed, config.session_ids.index(session_id), position])
-            all_traces[domain] = shifted_traces(
-                frames, domain=domain, min_shift_frames=settings.min_shift_ms,
-                n_surrogates=settings.n_surrogates, rng=rng)
-        all_values = surrogate_entry_values(
-            frames, maps, np.hstack([all_traces[domain].iff_hz for domain in domains]),
-            config.expected_depth_weight_alpha,
-            max_entries_per_chunk=config.iff_statistics.max_entries_per_chunk,
-            zero_shift_tolerance_hz=settings.zero_shift_tolerance_hz)
-    for position, domain in enumerate(domains):
-        base = {"session_id": session_id, "frame_source": source, "shift_domain": domain,
-                "is_primary_domain": position == 0, "min_shift_ms": settings.min_shift_ms,
-                "n_surrogates": settings.n_surrogates}
+            rng = np.random.default_rng([settings.seed, config.session_ids.index(session_id), position, start])
+            if domain == EXCHANGE_DOMAIN:
+                traces = exchanged_traces(frames, strata, min_stratum_touches=settings.exchange_min_stratum_touches,
+                                          n_surrogates=n, rng=rng)
+            else:
+                traces = shifted_traces(frames, domain=domain, min_shift_frames=settings.min_shift_ms,
+                                        n_surrogates=n, rng=rng)
+            values = operator.apply(traces.iff_hz)
+            for index, cell in enumerate(cells):
+                key = (position, index)
+                if start == 0:
+                    touches = np.array([frame_touch[tuple(k)] for k in maps.touch_keys[cell.touch_rows].tolist()])
+                    unchanged = int(traces.touches_left_unchanged[touches].sum())
+                    more = {"shortest_block_domain_ms": min(traces.domain_frames[int(b)] for b in cell.blocks),
+                            "n_touches_left_unchanged": unchanged,
+                            "share_touches_unchanged": unchanged / len(touches)}
+                    if observed[index] is None:
+                        status = SurrogateStatus.CELL_NOT_DESCRIBED
+                    elif np.isin(cell.blocks, np.asarray(traces.short_blocks, dtype=np.int64)).any():
+                        status = SurrogateStatus.BLOCK_TOO_SHORT
+                    elif domain == EXCHANGE_DOMAIN and (
+                            more["share_touches_unchanged"] > settings.exchange_max_unchanged_share):
+                        status = SurrogateStatus.STRATUM_TOO_SMALL
+                    else:
+                        status = SurrogateStatus.OK
+                        states[key] = dataclasses.replace(
+                            observed[index], collected={q: [] for q in observed[index].collected}, n_surrogates=0)
+                    cell_rows[key] = cell_row(position, domain, cell, status.value, **more)
+                if key in states:
+                    add_surrogates(states[key], maps, values, *tail)
+            del traces, values
+        logger.info("[RF drivers] %s: %d of %d surrogates.", session_id, start + n, settings.n_surrogates)
+    rows = []
+    for (position, index), state in states.items():
+        cell = cells[index]
+        rows.extend({**base(position, domains[position]), "contactor": cell.contactor, "subset": cell.subset,
+                     "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), **row}
+                    for row in cell_null_rows(state, level=settings.band_level))
+    return session_id, [cell_rows[key] for key in sorted(cell_rows)], rows
 
-        def cell_row(cell, status: str, _base=base, **more) -> dict:
-            return {**_base, "contactor": cell.contactor, "subset": cell.subset, "family": cell.family,
-                    "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), "surrogate_status": status,
-                    "shortest_block_domain_ms": None, "n_touches_left_unshifted": None, **more}
 
-        if not finite:
-            cell_rows.extend(cell_row(cell, SurrogateStatus.MISSING_FREQUENCY.value) for cell in cells)
-            continue
-        traces = all_traces[domain]
-        values = all_values[:, position * settings.n_surrogates:(position + 1) * settings.n_surrogates]
-        for cell in cells:
-            more = {"shortest_block_domain_ms": min(traces.domain_frames[int(block)] for block in cell.blocks),
-                    "n_touches_left_unshifted": traces.n_touches_left_unshifted}
-            if cell_status(cell, layer) is not CellStatus.OK:
-                cell_rows.append(cell_row(cell, SurrogateStatus.CELL_NOT_DESCRIBED.value, **more))
-                continue
-            status, quantity_rows = cell_surrogate_rows(
-                maps, contact_values, values, traces.short_blocks, cell, geometry, axis, map_settings,
-                descriptor_settings, level=settings.band_level)
-            cell_rows.append(cell_row(cell, status.value, **more))
-            rows.extend({**base, "contactor": cell.contactor, "subset": cell.subset, "n_touches": cell.n_touches,
-                         "n_blocks": len(cell.blocks), **row} for row in quantity_rows)
-            logger.info("[RF drivers] %s: surrogate null (%s) of %s / %s: %s.", session_id, domain,
-                        cell.contactor, cell.subset, status.value)
-    return session_id, cell_rows, rows
-
-
-def run_surrogate_null(config: RFDriverConfig, *, overwrite: bool, n_workers: int) -> tuple[Path, Path, Path]:
+def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers: int) -> tuple[Path, Path, Path]:
     """Write the surrogate table, the cell status table and one figure per neuron.
 
-    Returns ``(surrogate_null.csv, surrogate_cells.csv, figures folder)``. The
+    Returns ``(stationarity_null.csv, stationarity_cells.csv, figures folder)``. The
     frames come from the source the config names for the session; with no shift
     they must reproduce the stored per-touch values, or the run stops.
     """
@@ -903,20 +941,20 @@ def run_surrogate_null(config: RFDriverConfig, *, overwrite: bool, n_workers: in
     for session_id, session_cells, session_rows in results:
         cell_rows.extend(session_cells)
         rows.extend(session_rows)
-        logger.info("[RF drivers] %s: surrogate null written for %d cell(s).", session_id,
+        logger.info("[RF drivers] %s: surrogate nulls written for %d cell(s).", session_id,
                     sum(1 for cell in session_cells if cell["surrogate_status"] == SurrogateStatus.OK.value))
     pd.DataFrame(cell_rows).to_csv(cells_path, index=False)
     table = pd.DataFrame(rows)
     table.to_csv(table_path, index=False)
     for session_id in config.session_ids:
-        for domain in (config.surrogate_null.shift_domain, *config.surrogate_null.shift_domains_also):
+        for domain in (config.stationarity_null.shift_domain, *config.stationarity_null.shift_domains_also):
             mine = table[(table["session_id"] == session_id) & (table["shift_domain"] == domain)] if len(
                 table) else table
             if len(mine) == 0:
                 continue
-            figure = surrogate_figure(mine, title=f"{session_id}: observed against the rotated-firing surrogates "
-                                                  f"({domain}, {config.surrogate_null.n_surrogates} surrogates)")
-            save_figure(figure, figure_dir, f"{session_id}_surrogate_null_{domain}", overwrite=overwrite)
+            figure = surrogate_figure(mine, title=f"{session_id}: observed against the {NULL_VALIDITY[domain]} "
+                                                  f"null ({config.stationarity_null.n_surrogates} surrogates)")
+            save_figure(figure, figure_dir, f"{session_id}_stationarity_null_{domain}", overwrite=overwrite)
     write_manifest(table_path.parent, config,
                    {sid: descriptive_inputs(config, sid) + frame_inputs(config, sid) for sid in config.session_ids},
                    {"stage": SURROGATE_DIRNAME})

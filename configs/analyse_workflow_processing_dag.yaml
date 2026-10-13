@@ -1105,7 +1105,7 @@ tasks:
   # Output: <data_root>/4_analysed - rf_drivers/{10_location_predictors,
   #   20_map_descriptors, 30_descriptive_maps,
   #   40_neuron_table, 50_iff_statistics, 60_figures, 70_descriptor_sensitivity,
-  #   80_surrogate_null, 90_predictor_outcome}/
+  #   80_stationarity_null, 90_predictor_outcome}/
   cross_rf_drivers:
     category: cross_domain
     enabled: false
@@ -1113,7 +1113,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/rf_driver_analysis.yaml
-      stages: [location, descriptors, descriptive, neurons, iff_statistics, surrogate, figures,
+      stages: [location, descriptors, descriptive, neurons, iff_statistics, stationarity, figures,
         sensitivity, predictor_outcome]
       # Block-resampling spread of every descriptor (stage descriptive).
       block_intervals: true

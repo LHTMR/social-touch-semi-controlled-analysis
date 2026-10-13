@@ -78,8 +78,8 @@ def run_predictor_outcome(config: RFDriverConfig, settings_path: Path, *, overwr
         "cells": (descriptive / DESCRIPTIVE_CELLS_TABLE, "descriptive"),
         "descriptors": (descriptive / DESCRIPTIVE_TABLE, "descriptive"),
         "neurons": (config.output_dir(NEURON_DIRNAME) / NEURON_TABLE, "neurons"),
-        "surrogate": (config.output_dir(SURROGATE_DIRNAME) / SURROGATE_TABLE, "surrogate"),
-        "surrogate_cells": (config.output_dir(SURROGATE_DIRNAME) / SURROGATE_CELLS_TABLE, "surrogate"),
+        "stationarity": (config.output_dir(SURROGATE_DIRNAME) / SURROGATE_TABLE, "stationarity"),
+        "surrogate_cells": (config.output_dir(SURROGATE_DIRNAME) / SURROGATE_CELLS_TABLE, "stationarity"),
     }
     tables = {name: _required_table(path, stage) for name, (path, stage) in inputs.items()}
     neurons = tables["neurons"]
@@ -98,7 +98,7 @@ def run_predictor_outcome(config: RFDriverConfig, settings_path: Path, *, overwr
     predictors = build_predictors(neurons, settings, primary_radius_mm=primary_radius,
                                   sensitivity_radii_mm=config.curvature.sensitivity_radii_mm)
     cell_values = load_cell_values(tables["cells"], tables["descriptors"], list(settings.outcomes))
-    surrogate = load_surrogate_table(tables["surrogate"], tables["surrogate_cells"])
+    surrogate = load_surrogate_table(tables["stationarity"], tables["surrogate_cells"])
     across, levels, values = across_neuron_rows(neurons, cell_values, predictors, settings)
     contrasts = within_neuron_contrasts(neurons, cell_values, surrogate, settings)
     table = predictor_outcome_table(across, within_neuron_rows(contrasts, settings))

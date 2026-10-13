@@ -31,10 +31,11 @@ Two fitting methods are written side by side. The configured one (``jet``, a
 polynomial height fit) is stable on any skin, flat included, but reads a
 curved surface too curved as radius x curvature grows: measured on cylinders
 with 0.1 mm scan noise, +4 % at 0.5, +22 % at 1.0, +65 % at 1.5. The implicit
-quadric is unbiased there (0.99 to 1.00) and about twice as noisy at low
-curvature, and it cannot be fitted on flat skin at all (its normalisation is
-singular on a plane: status ``ill_conditioned_fit``). The jet therefore stays
-the primary column, ``rf_r_times_k1_median_<r>`` says how biased each value
+quadric is unbiased there (0.99 to 1.00) but unstable under noise at radius x
+curvature of 0.4 and below (within-region SD 0.15 to 6 /mm on the recordings,
+against 0.001 to 0.008 for the jet), cannot be fitted on flat skin, and its
+region summary fails as soon as one vertex of the region fails. The jet
+therefore stays the primary column, ``rf_r_times_k1_median_<r>`` says how biased each value
 can be, and the ``_quadric`` columns give the unbiased reading where it exists.
 The ratio of k1 across radii is not written: with a biased fit it reads the
 bias, not a dependence on scale.
@@ -175,6 +176,12 @@ def curvature_columns(
     median_k1 = columns[f"rf_k1_median_{tag}"]
     columns[f"rf_r_times_k1_median_{tag}"] = (
         None if median_k1 is None else float(curvature.primary_radius_mm * median_k1))
+    # Indicative only: the factor by which a jet fit over-reads a CYLINDER of that curvature,
+    # 1 + (3/16)(r k)^2. The skin is not a cylinder (k1 at 12 mm over k1 at 6 mm is 0.34 to 1.06 in
+    # the recordings, against 1.02 to 1.32 for cylinders), so this is not a correction.
+    columns[f"rf_jet_cylinder_truncation_factor_{tag}_indicative"] = (
+        None if median_k1 is None
+        else float(1.0 + (3.0 / 16.0) * (curvature.primary_radius_mm * median_k1) ** 2))
     # The other fitting method at the primary radius, beside the configured one.
     other_method = "quadric" if curvature.method == "jet" else "jet"
     other = dataclasses.replace(curvature, method=other_method)
@@ -241,7 +248,12 @@ def descriptor_columns(descriptor_table: pd.DataFrame, session_id: str, contacto
         for field in ("neural_value", "log_ratio"):
             columns[f"{key}_{field}_low"] = number(row[f"{field}_low"])
             columns[f"{key}_{field}_high"] = number(row[f"{field}_high"])
+            columns[f"{key}_{field}_n_defined"] = number(row[f"{field}_n_defined"])
+            columns[f"{key}_{field}_interval_status"] = row[f"{field}_interval_status"]
+        columns[f"{key}_interval_share_censored"] = number(row["interval_share_censored"])
     columns[f"{subset}_interval_kind"] = cell["interval_kind"].iloc[0]
+    # Every interval of this row is over the replicates whose value is uncensored, and only those.
+    columns[f"{subset}_intervals_conditional_on_uncensored_replicates"] = True
     # How well the regions are sampled (constant over the descriptors of a cell).
     first = cell.iloc[0]
     columns[f"{subset}_floor_touches"] = number(first["floor_touches"])
