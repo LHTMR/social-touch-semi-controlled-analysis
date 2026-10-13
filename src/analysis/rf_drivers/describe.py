@@ -391,6 +391,12 @@ def describe_session(
                     if primary:
                         cell_row["cell_status"] = CellStatus.EMPTY_SUPPORT.value
                     continue
+                if variant.name == PRIMARY_VARIANT and not primary:
+                    # The other statistics on the same support: map and region, for the comparison figures.
+                    arrays[f"{cell.contactor}|{cell.subset}|neural_{code}"] = result.neural.smoothed
+                    if result.neural_description.above_floor_mask is not None:
+                        arrays[f"{cell.contactor}|{cell.subset}|neural_{code}_region"] = (
+                            result.neural_description.above_floor_mask)
                 interval_kind, n_replicates, intervals = INTERVAL_NOT_REQUESTED, 0, {}
                 if primary and with_intervals and cell.family in config.interval_families:
                     interval_kind, n_replicates, intervals = block_interval(

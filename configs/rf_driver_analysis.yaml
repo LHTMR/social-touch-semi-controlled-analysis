@@ -120,6 +120,27 @@ descriptive_maps:
   table_contactor: "one finger tip"
   table_subset: all
 
+# IFF-statistic axis (11_analysis_design_v2.md section 7): the settled estimator
+# W, max IFF X, plain mean IFF U and spike-count rate S, recomputed per touch
+# and vertex from the frame table and gated on parity with the stored W and X.
+iff_statistics:
+  parity_tolerance_hz: 1.0e-9
+  max_entries_per_chunk: 20000000
+  # No <sid>_prepared_playback_cache.npz exists for these sessions.
+  sessions_without_frame_table: ["2022-06-22_ST18-01", "2022-06-22_ST18-04"]
+
+# Synthetic sensitivity of the descriptors (no experimental data is read): bias
+# and spread against added noise and against the number of touches behind a map,
+# with and without the smoothing of the descriptive layer.
+descriptor_sensitivity:
+  noise_sd_hz: [1.0, 2.0, 4.0, 8.0]
+  n_noise_replicates: 200
+  noise_reference_touches: 640
+  n_touches: [20, 80, 320]
+  n_touch_replicates: 30
+  n_reference_touches: 2560
+  seed: 2026
+
 # Sessions and the number of touches each must hold.
 session_touch_counts:
   2022-06-14_ST13-01: 576

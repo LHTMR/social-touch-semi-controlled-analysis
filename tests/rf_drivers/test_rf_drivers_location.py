@@ -324,3 +324,73 @@ def test_real_scan_cloud_and_mesh_index_relationships(real_data_config, session_
     assert np.mean(inputs.mesh.clean_to_raw_distance_mm == 0) > 0.99
     chart = inputs.mesh.chart()
     assert 0.98 < chart.mm_per_uv_unit < 1.02 and 0.85 < chart.edge_ratio_p05 < chart.edge_ratio_p95 < 1.2
+
+
+# ------------------------------------------------------------------ fit failures and interior statuses
+def single_bump_case(centre, sd_mm, half_width=35.0):
+    """A flat disc with one bump; mesh, scan, map and support as ``location_predictor_rows`` takes them."""
+    patch = make_patch("plane", np.random.default_rng(2), half_width=half_width, pitch=1.4)
+    points, chart = patch.points, patch.chart_ab
+    mesh = SessionMesh(
+        session_id="2030-01-04_ST94-02", surface=Surface(points, patch.faces), uv=chart, mesh_method="bpa",
+        ply_hash="0" * 64, raw_vertices=points, clean_to_raw=np.arange(len(points)),
+        clean_to_raw_distance_mm=np.zeros(len(points)))
+    camera = np.array([0.0, 0.0, 400.0])
+    scan = ScanCloud(session_id=mesh.session_id, points=points, camera_frame_points=points - camera,
+                     rotation=np.eye(3), translation=camera, rigid_residual_mm=0.0, ply_hash="0" * 64)
+    values = 1.0 + 30.0 * np.exp(-0.5 * (np.hypot(chart[:, 0] - centre[0], chart[:, 1] - centre[1]) / sd_mm) ** 2)
+    return mesh, scan, values, np.ones(len(points), dtype=bool)
+
+
+def _rows(case, **overrides):
+    settings = dict(descriptor_config=SHIPPED.descriptors, curvature=SHIPPED.curvature, location=SHIPPED.location)
+    settings.update(overrides)
+    return location_predictor_rows(*case, **settings)[0]
+
+
+def test_region_summary_statuses_region_too_small_interior_too_small_and_fit_failed():
+    # A bump narrower than the mesh pitch: the region above half of the contrast is one vertex.
+    spike = _rows(single_bump_case((0.0, 0.0), 0.5))[0]
+    assert spike["region_n_vertices"] < 3
+    assert spike["rf_interior_status"] == InteriorStatus.REGION_TOO_SMALL.value
+    assert spike["rf_k1_median_r8"] is None and spike["rf_interior_fit_failure"] is None
+    assert spike["skin_fit_status_r8"] == FIT_OK                     # the centroid fit does not need a region
+
+    # A bump 4 mm from the scan edge: a region exists, none of it lies 8 mm inside.
+    rim = _rows(single_bump_case((31.0, 0.0), 2.0))[0]
+    assert rim["region_n_vertices"] >= 3 and rim["rf_interior_n_vertices"] < 3
+    assert rim["rf_interior_status"] == InteriorStatus.INTERIOR_TOO_SMALL.value
+    assert rim["rf_k1_median_r8"] is None and rim["rf_interior_fit_failure"] is None
+
+    # A region well inside the scan whose vertices cannot be fitted: the reason is carried, no number.
+    starved = dataclasses.replace(SHIPPED.curvature, min_points=10 ** 6)
+    failed = _rows(single_bump_case((0.0, 0.0), 5.0), curvature=starved)[0]
+    assert failed["rf_interior_n_vertices"] >= 3
+    assert failed["rf_interior_status"] == InteriorStatus.FIT_FAILED.value
+    assert failed["rf_interior_fit_failure"] == FitFailure.TOO_FEW_POINTS.value
+    assert failed["rf_k1_median_r8"] is None
+    assert failed["skin_fit_status_r8"] == FitFailure.TOO_FEW_POINTS.value
+
+    # The same region with the shipped settings: a value, on a plane zero.
+    ok = _rows(single_bump_case((0.0, 0.0), 5.0))[0]
+    assert ok["rf_interior_status"] == InteriorStatus.OK.value
+    assert ok["rf_k1_median_r8"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_ill_conditioned_fit_and_empty_outer_annulus_carry_their_reason():
+    mesh, _, _, _ = single_bump_case((0.0, 0.0), 5.0)
+    surface, hint = mesh.surface, np.array([0.0, 0.0, 1.0])
+    centre = surface.points[int(np.argmin(np.linalg.norm(mesh.uv, axis=1)))]
+    arguments = dict(method="jet", degree=2, neighbourhood="euclidean", max_snap_mm=1.0, min_points=20)
+    assert estimate_curvature(surface, centre, 8.0, hint, **arguments).k1 == pytest.approx(0.0, abs=1e-6)
+    # No design matrix has a condition number below 1: the limit refuses every fit.
+    with pytest.raises(CurvatureFitError) as caught:
+        estimate_curvature(surface, centre, 8.0, hint, max_condition=1.0, **arguments)
+    assert caught.value.reason is FitFailure.ILL_CONDITIONED
+    # No sample lies beyond the radius of its own ball: the outer annulus is empty.
+    with pytest.raises(CurvatureFitError) as caught:
+        estimate_curvature(surface, centre, 8.0, hint, outer_annulus_fraction=1.0, **arguments)
+    assert caught.value.reason is FitFailure.EMPTY_OUTER_ANNULUS
+    # Both reach the predictor table as a status of the radius, not as a crash.
+    row = _rows(single_bump_case((0.0, 0.0), 5.0))[0]
+    assert row["skin_fit_status_r8"] == FIT_OK

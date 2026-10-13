@@ -22,6 +22,7 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_MAP_SINGLE_TOUCH,
     SPATIAL_PRECOMPUTE_SLIM_UV,
     TOUCH_COMPUTE_SERIES,
+    TOUCH_PREPARE_SESSIONS,
 )
 from analysis.pipeline.shared_constants import (
     IFF_METRICS,
@@ -454,6 +455,84 @@ class DescriptiveMapConfig:
 
 
 @dataclass(frozen=True)
+class IFFStatisticSettings:
+    """Settings of the IFF-statistic axis (frame-level recomputation and its parity gate)."""
+
+    #: Largest difference tolerated between a recomputed and a stored per-touch value (Hz; weight sums alike).
+    parity_tolerance_hz: float
+    #: Contact entries processed at once (memory bound; no result depends on it).
+    max_entries_per_chunk: int
+    #: Sessions whose frame table is not on disk. They are recorded as such; a
+    #: session missing its table without being listed here stops the run.
+    sessions_without_frame_table: tuple[str, ...]
+
+    _KEYS = ("parity_tolerance_hz", "max_entries_per_chunk", "sessions_without_frame_table")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "IFFStatisticSettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        listed = mapping["sessions_without_frame_table"]
+        if isinstance(listed, (str, bytes)) or not isinstance(listed, Sequence):
+            raise ValueError(f"{where}.sessions_without_frame_table must be a list of session ids.")
+        sessions = tuple(_require_str(v, f"{where}.sessions_without_frame_table[{i}]") for i, v in enumerate(listed))
+        if len(set(sessions)) != len(sessions):
+            raise ValueError(f"{where}.sessions_without_frame_table repeats a session: {sessions}.")
+        chunk = _require_int(mapping["max_entries_per_chunk"], f"{where}.max_entries_per_chunk")
+        if chunk < 1:
+            raise ValueError(f"{where}.max_entries_per_chunk must be >= 1, got {chunk}.")
+        return cls(
+            parity_tolerance_hz=_require_positive(mapping["parity_tolerance_hz"], f"{where}.parity_tolerance_hz"),
+            max_entries_per_chunk=chunk, sessions_without_frame_table=sessions)
+
+
+@dataclass(frozen=True)
+class SensitivitySettings:
+    """Settings of the synthetic noise- and touch-count-sensitivity tables of the descriptors."""
+
+    noise_sd_hz: tuple[float, ...]          # SD of the noise added to a noise-free map
+    n_noise_replicates: int
+    noise_reference_touches: int            # touches of the noise-free reference session (even)
+    n_touches: tuple[int, ...]              # touches behind a map (even: half strokes, half taps)
+    n_touch_replicates: int
+    n_reference_touches: int                # touches of the large-sample reference (even)
+    seed: int
+
+    _KEYS = ("noise_sd_hz", "n_noise_replicates", "noise_reference_touches", "n_touches", "n_touch_replicates",
+             "n_reference_touches", "seed")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "SensitivitySettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+
+        def even(value: object, key: str) -> int:
+            number = _require_int(value, f"{where}.{key}")
+            if number < 2 or number % 2:
+                raise ValueError(f"{where}.{key} must be an even number >= 2, got {number}.")
+            return number
+
+        def at_least_two(key: str) -> int:
+            number = _require_int(mapping[key], f"{where}.{key}")
+            if number < 2:
+                raise ValueError(f"{where}.{key} must be >= 2, got {number}.")
+            return number
+
+        touches = _require_number_list(mapping["n_touches"], f"{where}.n_touches")
+        if any(v != round(v) for v in touches):
+            raise ValueError(f"{where}.n_touches must hold integers, got {touches}.")
+        return cls(
+            noise_sd_hz=_require_number_list(mapping["noise_sd_hz"], f"{where}.noise_sd_hz"),
+            n_noise_replicates=at_least_two("n_noise_replicates"),
+            noise_reference_touches=even(mapping["noise_reference_touches"], "noise_reference_touches"),
+            n_touches=tuple(even(int(v), f"n_touches[{i}]") for i, v in enumerate(touches)),
+            n_touch_replicates=at_least_two("n_touch_replicates"),
+            n_reference_touches=even(mapping["n_reference_touches"], "n_reference_touches"),
+            seed=_require_int(mapping["seed"], f"{where}.seed"),
+        )
+
+
+@dataclass(frozen=True)
 class RFDriverConfig:
     """Everything the package needs to find and validate its inputs."""
 
@@ -476,6 +555,8 @@ class RFDriverConfig:
     descriptors: DescriptorConfig
     location: LocationSettings
     descriptive_maps: DescriptiveMapConfig
+    iff_statistics: IFFStatisticSettings
+    descriptor_sensitivity: SensitivitySettings
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -486,7 +567,7 @@ class RFDriverConfig:
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
         "plausible_ranges", "curvature", "descriptors", "location", "descriptive_maps",
-        "session_touch_counts",
+        "iff_statistics", "descriptor_sensitivity", "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -564,9 +645,16 @@ class RFDriverConfig:
             location=LocationSettings.from_mapping(mapping["location"], f"{where}.location"),
             descriptive_maps=DescriptiveMapConfig.from_mapping(
                 mapping["descriptive_maps"], f"{where}.descriptive_maps"),
+            iff_statistics=IFFStatisticSettings.from_mapping(
+                mapping["iff_statistics"], f"{where}.iff_statistics"),
+            descriptor_sensitivity=SensitivitySettings.from_mapping(
+                mapping["descriptor_sensitivity"], f"{where}.descriptor_sensitivity"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)
+        unknown = sorted(set(config.iff_statistics.sessions_without_frame_table) - set(counts))
+        if unknown:
+            raise ValueError(f"{where}.iff_statistics.sessions_without_frame_table names unknown session(s) {unknown}.")
         return config
 
     def _require_output_outside_inputs(self, where: str) -> None:
@@ -620,6 +708,20 @@ class RFDriverConfig:
         self.expected_n_touches(session_id)
         return (self.input_analysed_dir / TOUCH_COMPUTE_SERIES
                 / f"{session_id}_series_augmented.csv")
+
+    def single_touch_maps_npz_of(self, session_id: str, iff_metric: str) -> Path:
+        """The per-touch file of one metric (``mean`` or ``max``)."""
+        self.expected_n_touches(session_id)
+        if iff_metric not in IFF_METRICS:
+            raise ValueError(f"iff_metric must be one of {IFF_METRICS}, got {iff_metric!r}.")
+        return (self.input_analysed_dir / SPATIAL_MAP_SINGLE_TOUCH / session_id
+                / single_touch_npz_filename(iff_metric))
+
+    def frame_table_npz(self, session_id: str) -> Path:
+        """The frame-level contact table the pipeline built for the session (read-only)."""
+        self.expected_n_touches(session_id)
+        return (self.input_analysed_dir / TOUCH_PREPARE_SESSIONS
+                / f"{session_id}_prepared_playback_cache.npz")
 
     def raw_vertices_npy(self, session_id: str) -> Path:
         self.expected_n_touches(session_id)

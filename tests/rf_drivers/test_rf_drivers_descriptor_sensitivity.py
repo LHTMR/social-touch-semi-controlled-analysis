@@ -8,6 +8,7 @@ intensity-weighted size and width, unless the map is smoothed first.
 import dataclasses
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
@@ -159,3 +160,49 @@ def test_sensitivity_spec_is_a_valid_plane_session():
     assert dataclasses.replace(spec, seed=2).seed == 2
     with pytest.raises(ValueError, match="at least one stroke and one tap"):
         sensitivity_spec(0, 2, iff_mode="rate", seed=1)
+
+
+def test_sensitivity_run_writes_both_tables_from_synthetic_sessions_only(tmp_path):
+    import dataclasses
+
+    from analysis.rf_drivers.config import SensitivitySettings
+    from analysis.rf_drivers.flows import (
+        MANIFEST_FILENAME, SENSITIVITY_DIRNAME, SENSITIVITY_NOISE_TABLE, SENSITIVITY_TOUCH_TABLE,
+        run_descriptor_sensitivity,
+    )
+
+    shipped = load_config(DEFAULT_CONFIG_PATH)
+    small = SensitivitySettings(noise_sd_hz=(2.0,), n_noise_replicates=2, noise_reference_touches=40,
+                                n_touches=(20,), n_touch_replicates=2, n_reference_touches=40, seed=3)
+    # A data root that holds nothing: the run may not need any experimental file.
+    config = dataclasses.replace(shipped, data_root=tmp_path, input_analysed_dir=tmp_path / "4_analysed",
+                                 merged_dir=tmp_path / "3_merged", output_analysed_dir=tmp_path / "out",
+                                 descriptor_sensitivity=small)
+    noise_path, touch_path = run_descriptor_sensitivity(config, overwrite=False)
+    folder = tmp_path / "out" / SENSITIVITY_DIRNAME
+    assert (noise_path, touch_path) == (folder / SENSITIVITY_NOISE_TABLE, folder / SENSITIVITY_TOUCH_TABLE)
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == sorted(
+        [SENSITIVITY_NOISE_TABLE, SENSITIVITY_TOUCH_TABLE, MANIFEST_FILENAME])
+    noise, touches = pd.read_csv(noise_path), pd.read_csv(touch_path)
+    assert set(noise["smoothing"]) == {"none", "gaussian_2mm"} and set(noise["noise_sd_hz"]) == {2.0}
+    assert set(touches["support"]) == {"stored", "min_overlap_25pct"} and set(touches["n_touches"]) == {20}
+    assert {"area_0.5", "sigma_major", "elongation"} <= set(noise["descriptor"])
+    with pytest.raises(FileExistsError):
+        run_descriptor_sensitivity(config, overwrite=False)
+
+
+@pytest.mark.parametrize("changes, message", [
+    (dict(n_touches=[21]), "even number"),
+    (dict(n_reference_touches=1), "even number"),
+    (dict(n_noise_replicates=1), "must be >= 2"),
+    (dict(noise_sd_hz=[]), "non-empty list"),
+])
+def test_sensitivity_settings_refuse_invalid_values(changes, message):
+    from analysis.rf_drivers.config import SensitivitySettings
+
+    mapping = dict(noise_sd_hz=[1.0], n_noise_replicates=2, noise_reference_touches=40, n_touches=[20],
+                   n_touch_replicates=2, n_reference_touches=40, seed=1)
+    SensitivitySettings.from_mapping(dict(mapping), "descriptor_sensitivity")
+    mapping.update(changes)
+    with pytest.raises(ValueError, match=message):
+        SensitivitySettings.from_mapping(mapping, "descriptor_sensitivity")

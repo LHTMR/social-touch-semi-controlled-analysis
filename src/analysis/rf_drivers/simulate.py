@@ -29,6 +29,13 @@ Model
 * **Per-touch maps**: the settled estimator, per touch and vertex,
   ``sum_frames(w * IFF) / n_pen`` with ``w = (p / max_u p) ** alpha``, and the
   maximum IFF over the same frames; written with their frame counts and weights.
+* **Frame table**: every 1 kHz sample of every touch with the contact entries
+  it was computed from (raw vertex id, ``signed_depth_mm`` = minus the
+  penetration), in the layout of the pipeline's playback cache. Beside the
+  pressed-in vertices a frame lists the vertices of a thin ring just outside
+  the contactor as grazing entries (positive signed depth), and its deepest
+  vertex a second time at half its depth: the reduction to one entry per
+  pressed-in vertex is the reader's job, as in the recordings.
 * **Scan clouds**: the raw scan as a PLY in the session's frame and the same
   points in the frame of a depth camera placed ``CAMERA_DISTANCE_MM`` outside
   the skin (camera at the origin, looking along +z), as the merged folders hold.
@@ -58,6 +65,7 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_MAP_SINGLE_TOUCH,
     SPATIAL_PRECOMPUTE_SLIM_UV,
     TOUCH_COMPUTE_SERIES,
+    TOUCH_PREPARE_SESSIONS,
 )
 from analysis.pipeline.shared_constants import (
     IFF_METRICS,
@@ -66,6 +74,7 @@ from analysis.pipeline.shared_constants import (
 )
 from analysis.rf_drivers.config import SINGLE_TOUCH_SUMMARY_FILENAME, RFDriverConfig
 from analysis.rf_drivers.curvature import Surface
+from analysis.rf_drivers.io.frames import FRAME_CACHE_SCHEMA_VERSION
 from analysis.rf_drivers.io.neuron_table import (
     AFFERENTS_SHEET,
     NEURON_SUMMARY_SHEET,
@@ -255,6 +264,7 @@ class SyntheticSession:
     rf_weight_sum: dict
     rf_n_eff: dict
     response_fields: dict               # arrays of <sid>_response_fields.npz
+    frame_table: dict                   # arrays of <sid>_prepared_playback_cache.npz (io.frames layout)
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +337,8 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
     lag = int(round(spec.response_lag_ms))
 
     touch_rows, series_parts = [], []
+    frame_parts = {name: [] for name in ("block", "trial_touch", "n_frames", "iff", "spikes", "counts",
+                                          "vertex", "depth")}
     touch_id_map: dict = {}
     rf_data = {metric: {} for metric in IFF_METRICS}
     rf_n_pen: dict = {}
@@ -378,6 +390,8 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
 
             contact_depth = np.full(len(t_all), np.nan)
             contact_area = np.full(len(t_all), np.nan)
+            entry_counts = np.zeros(len(t_all), dtype=np.int64)
+            entry_vertex, entry_depth = [], []
             pairs = {name: [] for name in ("mean", "max", "n_pen", "weight_sum", "n_eff")}
             if has_contact:
                 centres = position(tau)
@@ -411,12 +425,34 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
                 for name, column in columns.items():
                     cast = int if name == "n_pen" else float
                     pairs[name] = [(int(raw_ids[i]), cast(column[i])) for i in order]
+                # Frame table: pressed-in entries, a grazing ring, and the deepest vertex listed twice.
+                grazing = (distance >= trial.contactor_radius_mm) & (distance < 1.1 * trial.contactor_radius_mm)
+                raw_candidates = raw_of_clean[candidates]
+                listed = pressed | grazing
+                frame_of_entry, candidate = np.nonzero(listed)             # frame by frame
+                top = np.argmax(penetration, axis=1)                       # deepest vertex of each frame
+                every_frame = np.arange(n_contact)
+                frame_of_entry = np.concatenate([frame_of_entry, every_frame])
+                signed_depth = np.concatenate([
+                    np.where(pressed[listed], -penetration[listed], 0.05), -0.5 * penetration[every_frame, top]])
+                in_frame_order = np.argsort(frame_of_entry, kind="stable")
+                entry_vertex.append(raw_candidates[np.concatenate([candidate, top])][in_frame_order])
+                entry_depth.append(signed_depth[in_frame_order])
+                entry_counts[in_contact] = listed.sum(axis=1) + 1
                 contact_depth[in_contact] = deepest
                 contact_area[in_contact] = (pressed * surface.vertex_area[candidates][None, :]).sum(axis=1)
                 dropped = in_contact & (rng.random(len(t_all)) < spec.depth_dropout_fraction)
                 contact_depth[dropped] = np.nan
                 contact_area[dropped] = np.nan
 
+            frame_parts["block"].append(f"{trial.block_order_id:02d}")
+            frame_parts["trial_touch"].append((trial_id, touch_number))
+            frame_parts["n_frames"].append(len(t_all))
+            frame_parts["iff"].append(iff)
+            frame_parts["spikes"].append(spikes.astype(bool))
+            frame_parts["counts"].append(entry_counts)
+            frame_parts["vertex"].extend(entry_vertex)
+            frame_parts["depth"].extend(entry_depth)
             touch_id_map[(f"{trial.block_order_id:02d}", trial_id, touch_number)] = row
             rf_data["mean"][row], rf_data["max"][row] = pairs["mean"], pairs["max"]
             rf_n_pen[row], rf_weight_sum[row], rf_n_eff[row] = pairs["n_pen"], pairs["weight_sum"], pairs["n_eff"]
@@ -459,6 +495,19 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
         true_rate_hz=spec.rf.rate(chart), touches=touches, series=pd.concat(series_parts, ignore_index=True),
         touch_id_map=touch_id_map, rf_data=rf_data, rf_n_penetrating_frames=rf_n_pen,
         rf_weight_sum=rf_weight_sum, rf_n_eff=rf_n_eff, response_fields=response_fields,
+        frame_table={
+            "cache_schema_version": np.array(FRAME_CACHE_SCHEMA_VERSION, dtype=np.int64),
+            "touch_keys": np.array(frame_parts["trial_touch"], dtype=np.int64).reshape(-1, 2),
+            "touch_block_ids": np.array(frame_parts["block"], dtype=str),
+            "frame_spikes_counts": np.array(frame_parts["n_frames"], dtype=np.int64),
+            "frame_spikes_data": np.concatenate(frame_parts["spikes"]),
+            "frame_iff_data": np.concatenate(frame_parts["iff"]).astype(np.float64),
+            "cp_counts": np.concatenate(frame_parts["counts"]),
+            "cp_vtx": (np.concatenate(frame_parts["vertex"]).astype(np.int32) if frame_parts["vertex"]
+                       else np.empty(0, dtype=np.int32)),
+            "cp_depth": (np.concatenate(frame_parts["depth"]).astype(np.float64) if frame_parts["depth"]
+                         else np.empty(0, dtype=np.float64)),
+        },
     )
 
 
@@ -583,6 +632,10 @@ def _write_session(session: SyntheticSession, data_root: Path) -> None:
     fields.mkdir(parents=True)
     np.savez(fields / f"{sid}_response_fields.npz", **session.response_fields)
 
+    prepared_dir = analysed / TOUCH_PREPARE_SESSIONS
+    prepared_dir.mkdir(parents=True, exist_ok=True)
+    np.savez(prepared_dir / f"{sid}_prepared_playback_cache.npz", **session.frame_table)
+
     series_dir = analysed / TOUCH_COMPUTE_SERIES
     series_dir.mkdir(parents=True, exist_ok=True)
     session.series.to_csv(series_dir / f"{sid}_series_augmented.csv", index=False)
@@ -674,6 +727,8 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         "descriptors": section(template.descriptors),
         "location": section(template.location),
         "descriptive_maps": section(template.descriptive_maps),
+        "iff_statistics": {**section(template.iff_statistics), "sessions_without_frame_table": []},
+        "descriptor_sensitivity": section(template.descriptor_sensitivity),
         "session_touch_counts": counts,
     }
     config_path = root / CONFIG_FILENAME
