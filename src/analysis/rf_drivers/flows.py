@@ -64,8 +64,11 @@ from analysis.rf_drivers.location_predictors import (
 )
 from analysis.rf_drivers.maps import contact_exposure_values
 from analysis.rf_drivers.summary import load_descriptive_maps, neuron_row
+from analysis.rf_drivers.null_calibration import (
+    DEPTH_FOLLOWING_CONDITIONS, calibration_table, depth_following_validation,
+)
 from analysis.rf_drivers.stationarity_null import (
-    EXCHANGE_DOMAIN, NULL_VALIDITY, SurrogateStatus, add_surrogates, cell_null_rows, entry_operator,
+    CALIBRATION_NULL, EXCHANGE_DOMAIN, NULL_VALIDITY, SurrogateStatus, add_surrogates, cell_null_rows, entry_operator,
     exchanged_traces, observe_cell, shifted_traces, stratum_path_spread,
 )
 from analysis.rf_drivers.touch_vertex_stats import (
@@ -96,6 +99,7 @@ FIGURE_DIRNAME = "60_figures"
 SURROGATE_DIRNAME = "80_stationarity_null"
 SURROGATE_TABLE = "stationarity_null.csv"
 SURROGATE_CELLS_TABLE = "stationarity_cells.csv"
+SURROGATE_CALIBRATION_TABLE = "null_calibration.csv"
 SURROGATE_FIGURES_DIRNAME = "figures"
 SENSITIVITY_DIRNAME = "70_descriptor_sensitivity"
 SENSITIVITY_NOISE_TABLE = "sensitivity_additive_noise.csv"
@@ -858,6 +862,7 @@ def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list
         with_spread = spread[touches][np.isfinite(spread[touches])]
         return {**base(position, domain), "contactor": cell.contactor, "subset": cell.subset, "family": cell.family,
                 "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), "surrogate_status": status,
+                "depth_following_validation": depth_following_validation(CALIBRATION_NULL[domain], cell.subset).value,
                 "shortest_block_domain_ms": None, "n_touches_left_unchanged": None, "share_touches_unchanged": None,
                 "stratum_path_spread_median_mm": float(np.median(with_spread)) if len(with_spread) else None,
                 **more}
@@ -914,25 +919,34 @@ def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list
     rows = []
     for (position, index), state in states.items():
         cell = cells[index]
+        validation = depth_following_validation(CALIBRATION_NULL[domains[position]], cell.subset).value
         rows.extend({**base(position, domains[position]), "contactor": cell.contactor, "subset": cell.subset,
-                     "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), **row}
+                     "n_touches": cell.n_touches, "n_blocks": len(cell.blocks),
+                     "depth_following_validation": validation, **row}
                     for row in cell_null_rows(state, level=settings.band_level))
     return session_id, [cell_rows[key] for key in sorted(cell_rows)], rows
 
 
-def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers: int) -> tuple[Path, Path, Path]:
-    """Write the surrogate table, the cell status table and one figure per neuron.
+def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers: int
+                          ) -> tuple[Path, Path, Path, Path]:
+    """Write the surrogate table, the cell status table, the calibration table and one figure per neuron.
 
-    Returns ``(stationarity_null.csv, stationarity_cells.csv, figures folder)``. The
-    frames come from the source the config names for the session; with no shift
-    they must reproduce the stored per-touch values, or the run stops.
+    Returns ``(stationarity_null.csv, stationarity_cells.csv, null_calibration.csv,
+    figures folder)``. The frames come from the source the config names for the
+    session; with no shift they must reproduce the stored per-touch values, or
+    the run stops. ``null_calibration.csv`` holds the measured share of
+    synthetic sessions flagged by each null (false-positive rate without
+    spatial tuning, power with it); every result row carries
+    ``depth_following_validation``, the status that table gives its null and
+    gesture subset.
     """
     from analysis.rf_drivers.figures import save_figure, surrogate_figure
 
     if n_workers < 1:
         raise ValueError(f"n_workers must be >= 1, got {n_workers}.")
-    table_path, cells_path, _ = _output_paths(
-        config, SURROGATE_DIRNAME, (SURROGATE_TABLE, SURROGATE_CELLS_TABLE, MANIFEST_FILENAME), overwrite)
+    table_path, cells_path, calibration_path, _ = _output_paths(
+        config, SURROGATE_DIRNAME,
+        (SURROGATE_TABLE, SURROGATE_CELLS_TABLE, SURROGATE_CALIBRATION_TABLE, MANIFEST_FILENAME), overwrite)
     figure_dir = table_path.parent / SURROGATE_FIGURES_DIRNAME
     figure_dir.mkdir(exist_ok=True)
     jobs = [(config, session_id) for session_id in config.session_ids]
@@ -946,6 +960,21 @@ def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers:
     pd.DataFrame(cell_rows).to_csv(cells_path, index=False)
     table = pd.DataFrame(rows)
     table.to_csv(table_path, index=False)
+    calibration = calibration_table()
+    calibration.to_csv(calibration_path, index=False)
+    untuned = calibration[calibration["condition"].isin(DEPTH_FOLLOWING_CONDITIONS)]
+    caveats = {
+        "what": "share of synthetic sessions WITHOUT spatial tuning, firing following the depth of the press, "
+                "in which the null flags the descriptor at rank p <= 0.05 (nominal 0.05); 200 sessions, "
+                "99 surrogates; +- is the Monte-Carlo standard error",
+        "rule": "a null is not_validated_under_depth_following for a subset when one such share minus two "
+                "standard errors exceeds 0.05; otherwise no excess was measured (an excess below about 0.04 "
+                "would not be seen with 200 sessions)",
+        "status": {f"{null} / {subset}": depth_following_validation(null, subset).value
+                   for null in sorted(set(untuned["null"])) for subset in sorted(set(untuned["subset"]))},
+        "measured": [f"{r.null} / {r.subset} / {r.descriptor} / {r.condition}: "
+                     f"{r.share_p_le_05:.3f} +- {r.monte_carlo_se:.3f}" for r in untuned.itertuples()],
+    }
     for session_id in config.session_ids:
         for domain in (config.stationarity_null.shift_domain, *config.stationarity_null.shift_domains_also):
             mine = table[(table["session_id"] == session_id) & (table["shift_domain"] == domain)] if len(
@@ -957,5 +986,5 @@ def run_stationarity_null(config: RFDriverConfig, *, overwrite: bool, n_workers:
             save_figure(figure, figure_dir, f"{session_id}_stationarity_null_{domain}", overwrite=overwrite)
     write_manifest(table_path.parent, config,
                    {sid: descriptive_inputs(config, sid) + frame_inputs(config, sid) for sid in config.session_ids},
-                   {"stage": SURROGATE_DIRNAME})
-    return table_path, cells_path, figure_dir
+                   {"stage": SURROGATE_DIRNAME, "null_calibration_under_depth_following": caveats})
+    return table_path, cells_path, calibration_path, figure_dir

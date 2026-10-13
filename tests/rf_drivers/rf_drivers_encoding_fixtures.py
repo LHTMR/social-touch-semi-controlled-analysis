@@ -58,7 +58,8 @@ def encoding_spec(**overrides):
         rf=GroundTruthRF(background_hz=0.5, peak_hz=250.0, centre_ab=(0.0, 0.0),
                          sd_major_mm=GENERATOR_SD_ALONG_MM, sd_minor_mm=GENERATOR_SD_ACROSS_MM, angle_deg=90.0),
         trials=encoding_trials(), touch_position_sd_mm=4.0, response_lag_ms=GENERATOR_LAG_MS,
-        depth_weight_alpha=1.0, iff_mode="spikes", depth_dropout_fraction=0.0, seed=21,
+        depth_weight_alpha=1.0, iff_mode="spikes", rate_dynamics="contact_locked", footprint="fixed_radius",
+        touch_depth_log_sd=0.0, depth_dropout_fraction=0.0, seed=21,
     )
     fields.update(overrides)
     return SessionSpec(**fields)

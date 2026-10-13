@@ -37,6 +37,7 @@ from scipy.spatial import Delaunay
 from analysis.rf_drivers.curvature import Surface, boundary_distance_mm
 from analysis.rf_drivers.descriptors import (
     CensorKind, Descriptor, DescriptorSettings, Reason, area_weighted_quantile, count_hotspots, describe_map,
+    describe_peak_region,
 )
 from analysis.rf_drivers.simulate import simulate_session
 from analysis.rf_drivers.synthetic_surfaces import make_patch
@@ -638,3 +639,119 @@ def test_area_weighted_quantile():
         area_weighted_quantile(values, np.zeros(4), 0.5)
     with pytest.raises(ValueError, match="finite"):
         area_weighted_quantile(np.array([1.0, np.nan]), np.ones(2), 0.5)
+
+
+# ---------------------------------------------------- region and peak rule of the descriptive layer
+# The four demonstrations of the fix verification (a square grid, 0.5 mm pitch, 60 mm wide), under
+# the settings of the descriptive layer: floor at half contrast, background = 10 % quantile, the
+# 0.98 quantile written beside the peak, a peak within 2 mm (one smoothing SD) of the support edge
+# counted as on it.
+DESCRIPTIVE_LAYER = DescriptorSettings(
+    level_fractions=(0.25, 0.5, 0.75), floor_fraction=0.5, peak_quantile=0.98, peak_edge_margin_mm=2.0,
+    background_rule="area_weighted_quantile", background_value_hz=None, background_quantile=0.10,
+    censor_edge_share=0.10, scan_edge_contact_mm=0.0, scan_edge_band_mm=5.0, scan_truncated_area_fraction=0.20,
+    max_floor_area_fraction=0.5, orientation_min_elongation=1.1, hotspot_persistence_fraction=0.2,
+    hotspot_min_basin_area_mm2=20.0,
+)
+CONTRAST_RELATIVE = ("area_0.25", "area_0.5", "area_0.75", "area_eff", "integrated_hz_mm2", "sigma_major",
+                     "sigma_minor", "centroid_x_mm", "centroid_y_mm", "elongation")
+
+
+def square_grid(half=30.0, pitch=0.5):
+    """(positions, edges, vertex areas, distance to the scan edge) of a square grid far from any scan edge."""
+    x, y = np.meshgrid(np.arange(-half, half + 0.01, pitch), np.arange(-half, half + 0.01, pitch))
+    positions = np.column_stack([x.ravel(), y.ravel()])
+    index = np.arange(len(positions)).reshape(x.shape)
+    edges = np.vstack([np.column_stack([index[:, :-1].ravel(), index[:, 1:].ravel()]),
+                       np.column_stack([index[:-1, :].ravel(), index[1:, :].ravel()])])
+    return positions, edges, np.full(len(positions), pitch * pitch), np.full(len(positions), 100.0)
+
+
+def describe_on_grid(values, grid, observed=None, settings=DESCRIPTIVE_LAYER):
+    positions, edges, area, far = grid
+    observed = np.ones(len(positions), dtype=bool) if observed is None else observed
+    return describe_peak_region(values, observed, area, positions, edges, far, None, settings)
+
+
+@pytest.mark.parametrize("sd_mm", [1.0, 2.0, 4.0])
+def test_field_smaller_than_two_percent_of_the_support_keeps_its_peak_and_area(sd_mm):
+    """A quantile peak would clip a field that covers less than 1 - quantile of the support."""
+    grid = square_grid()
+    positions, _, area, _ = grid
+    values = 5.0 + 100.0 * np.exp(-(positions ** 2).sum(axis=1) / (2.0 * sd_mm ** 2))
+    true_area = np.pi * (sd_mm * np.sqrt(2.0 * np.log(2.0))) ** 2
+    assert true_area < 0.02 * area.sum()
+    description = describe_on_grid(values, grid)
+    assert description.peak_hz == pytest.approx(105.0)
+    assert description.get("peak_hz").censor_kind is CensorKind.NONE
+    # 0.5 mm pitch: the level set of a 1 mm field holds some twenty vertices.
+    assert description.value("area_0.5") == pytest.approx(true_area, rel=0.25 if sd_mm == 1.0 else 0.05)
+    assert description.get("area_0.5").censor_kind is CensorKind.NONE
+    assert description.value("peak_quantile_hz") < 105.0        # the quantile is a side value, not the peak
+
+
+@pytest.mark.parametrize("plateau_hz, plateau_half_mm", [(20.0, 8.0), (30.0, 10.0), (40.0, 6.0), (10.0, 12.0)])
+def test_sharp_field_beside_a_broad_low_plateau_is_the_region(plateau_hz, plateau_half_mm):
+    """The region is the part holding the maximum, not the part carrying the most mass."""
+    grid = square_grid()
+    positions = grid[0]
+    field_sd = 2.0
+    field = 100.0 * np.exp(-((positions[:, 0] + 15.0) ** 2 + positions[:, 1] ** 2) / (2.0 * field_sd ** 2))
+    outside = np.maximum(np.maximum(np.abs(positions[:, 0] - 12.0) - plateau_half_mm,
+                                    np.abs(positions[:, 1]) - plateau_half_mm), 0.0)
+    values = field + plateau_hz * np.exp(-0.5 * (outside / 1.5) ** 2)
+    description = describe_on_grid(values, grid)
+    field_centre = int(np.argmin((positions[:, 0] + 15.0) ** 2 + positions[:, 1] ** 2))
+    assert description.peak_vertex == field_centre
+    assert description.peak_hz == pytest.approx(values.max())
+    assert description.above_floor_mask[field_centre]
+    assert not description.above_floor_mask[positions[:, 0] > 0].any()       # nothing of the plateau
+    assert description.value("centroid_x_mm") == pytest.approx(-15.0, abs=0.3)
+    # Background (10 % quantile) is close to 0: the half-contrast area is that of the field alone.
+    assert description.value("area_0.5") == pytest.approx(np.pi * (field_sd * 1.1774) ** 2, rel=0.10)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_level_areas_are_nested(seed):
+    """area_0.75 <= area_0.5 <= area_0.25, as sets, on rough maps with several islands."""
+    grid = square_grid(half=20.0)
+    positions = grid[0]
+    rng = np.random.default_rng(seed)
+    values = np.zeros(len(positions))
+    for _ in range(6):
+        centre, sd, height = rng.uniform(-14.0, 14.0, size=2), rng.uniform(1.5, 5.0), rng.uniform(20.0, 100.0)
+        values += height * np.exp(-((positions - centre) ** 2).sum(axis=1) / (2.0 * sd ** 2))
+    values += rng.normal(0.0, 2.0, size=len(values))
+    description = describe_on_grid(values, grid)
+    low, mid, high = (description.level_masks[f] for f in (0.25, 0.5, 0.75))
+    assert high.any() and mid[high].all() and low[mid].all()
+    assert description.value("area_0.75") <= description.value("area_0.5") <= description.value("area_0.25")
+    assert high[description.peak_vertex]
+
+
+@pytest.mark.parametrize("inside_mm", [0.5, 1.0, 2.0])
+def test_peak_just_inside_the_support_edge_makes_contrast_relative_descriptors_indeterminate(inside_mm):
+    """A 100 Hz field hidden 3 mm beyond the coverage; noise puts the visible maximum just inside the edge.
+
+    Read as a lower bound, the half-contrast area would be some 88 mm2 against a true 5 mm2: it is
+    not a bound of anything, and must be labelled indeterminate.
+    """
+    grid = square_grid()
+    positions = grid[0]
+    r2 = (positions ** 2).sum(axis=1)
+    values = 100.0 * np.exp(-r2 / 2.0) + 20.0 * np.exp(-r2 / (2.0 * 64.0))
+    observed = positions[:, 0] >= 3.0
+    on_edge = int(np.argmin(np.linalg.norm(positions - np.array([3.0, 0.0]), axis=1)))
+    target = int(np.argmin(np.linalg.norm(positions - np.array([3.0 + inside_mm, 0.0]), axis=1)))
+    values[target] = values[on_edge] + 0.3
+    description = describe_on_grid(values, grid, observed)
+    assert description.peak_vertex == target
+    true_area = describe_on_grid(100.0 * np.exp(-r2 / 2.0) + 20.0 * np.exp(-r2 / (2.0 * 64.0)), grid).value("area_0.5")
+    assert description.value("area_0.5") > 5.0 * true_area
+    for name in CONTRAST_RELATIVE:
+        record = description.get(name)
+        assert record.censor_kind is CensorKind.INDETERMINATE, name
+        assert record.reason is Reason.PEAK_ON_SUPPORT_EDGE, name
+    # Without the margin the same map is read as a lower bound: the defect the margin removes.
+    unguarded = describe_on_grid(values, grid, observed, dataclasses.replace(DESCRIPTIVE_LAYER, peak_edge_margin_mm=0.0))
+    assert unguarded.get("area_0.5").censor_kind is CensorKind.RIGHT

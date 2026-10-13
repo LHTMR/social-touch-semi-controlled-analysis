@@ -18,12 +18,13 @@ with the stored values, mapped and described on one support), ``figures`` (PNG
 and PDF figures of the three stages before it; no window is opened),
 ``sensitivity`` (bias and spread of the descriptors against noise and touch
 count, on synthetic sessions only), ``stationarity`` (each neural-against-contact
-descriptor placed in its distribution under firing rotated in time, with one
-figure per neuron), ``predictor_outcome`` (each RF descriptor against neuron
+descriptor placed in its distribution under two nulls, firing rotated in time
+within each touch and firing exchanged between touches of a trial, with one
+figure per neuron and null and the measured calibration of both nulls), ``predictor_outcome`` (each RF descriptor against neuron
 type, site, participant and skin curvature with censoring-honest statistics,
 within-neuron contrasts between touch subsets, a confounding table, figures and
 a plain-word summary; needs ``--predictor-outcome-config`` and the outputs of
-``descriptive``, ``neurons`` and ``surrogate``).
+``descriptive``, ``neurons`` and ``stationarity``).
 
 Refuses to run when the checkout differs from its commit (modified or untracked
 files): every output folder gets a manifest naming the commit, the config hash

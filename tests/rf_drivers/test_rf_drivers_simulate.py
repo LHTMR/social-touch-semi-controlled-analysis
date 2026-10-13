@@ -239,6 +239,64 @@ def test_spike_mode_draws_poisson_spikes_and_writes_the_frequency_of_the_interva
     assert checked >= 10
 
 
+# ----------------------------------------------------------------- footprint and depth of a touch
+def _tap_contact_samples(session):
+    """Per tap: (contact_depth, contact_area, rate) over its contact samples (rate mode: the frequency is the rate)."""
+    out = []
+    taps = session.series[session.series.type_metadata == "tap"]
+    for _, touch in taps.groupby(["block_order_id", "trial_id", "single_touch_id"]):
+        contact = touch[touch.contact_detected == 1]
+        if len(contact):
+            out.append((contact.contact_depth.to_numpy(), contact.contact_area.to_numpy(),
+                        contact.Nerve_freq.to_numpy()))
+    return out
+
+
+def test_footprint_that_grows_with_depth_is_small_at_the_onset_of_a_tap_and_fixed_radius_is_not():
+    flat = GroundTruthRF(background_hz=5.0, peak_hz=30.0, centre_ab=(0.0, 0.0), sd_major_mm=1e5, sd_minor_mm=1e5,
+                         angle_deg=0.0)
+    common = dict(rf=flat, touch_position_sd_mm=0.0, depth_dropout_fraction=0.0, surface_pitch_mm=0.7)
+    fixed = _tap_contact_samples(simulate_session(make_spec(SID, "plane", **common)))
+    grows = _tap_contact_samples(simulate_session(make_spec(SID, "plane", footprint="grows_with_depth", **common)))
+    assert len(fixed) == len(grows) == 5
+    radius, nominal = 4.0, 5.0                                   # the tap trial of make_trials
+    for depth, area, rate in fixed:
+        assert area.max() / area.min() < 1.05                    # same disc at every depth
+        assert area.mean() == pytest.approx(np.pi * radius ** 2, rel=0.1)
+        assert depth.min() < 0.02 * nominal                      # half sine from zero
+    for depth, area, rate in grows:
+        # A rounded indenter: footprint area pi R^2 D / D_nominal, on a pedestal of 15 % of the depth.
+        # (contact_depth is the penetration of the deepest vertex, a little under the depth at the centre)
+        assert depth.min() == pytest.approx(0.15 * nominal, rel=0.08) and depth.max() == pytest.approx(nominal, rel=0.02)
+        np.testing.assert_allclose(area, np.pi * radius ** 2 * depth / nominal, rtol=0.25, atol=3.0)
+        assert area.max() / area.min() > 4.0
+        # No spatial tuning: the rate is the background plus 30 Hz times depth over nominal depth.
+        np.testing.assert_allclose(rate, 5.0 + 30.0 * depth / nominal, rtol=0.05)
+        assert rate.max() == pytest.approx(35.0, rel=1e-3) and rate.min() == pytest.approx(5.0 + 30.0 * 0.15, rel=2e-2)
+    # Strokes are pressed at one depth: the option changes nothing for them.
+    a = simulate_session(make_spec(SID, "plane", **common)).series
+    b = simulate_session(make_spec(SID, "plane", footprint="grows_with_depth", **common)).series
+    strokes = a.type_metadata == "stroke"
+    pd_equal = a.loc[strokes, ["contact_depth", "contact_area", "Nerve_freq"]].to_numpy()
+    np.testing.assert_array_equal(pd_equal, b.loc[strokes, ["contact_depth", "contact_area", "Nerve_freq"]].to_numpy())
+
+
+def test_depth_scatter_between_touches_scales_depth_rate_and_the_growing_footprint():
+    flat = GroundTruthRF(background_hz=5.0, peak_hz=30.0, centre_ab=(0.0, 0.0), sd_major_mm=1e5, sd_minor_mm=1e5,
+                         angle_deg=0.0)
+    common = dict(rf=flat, touch_position_sd_mm=0.0, depth_dropout_fraction=0.0, surface_pitch_mm=0.7,
+                  footprint="grows_with_depth")
+    same = _tap_contact_samples(simulate_session(make_spec(SID, "plane", **common)))
+    varying = _tap_contact_samples(simulate_session(make_spec(SID, "plane", touch_depth_log_sd=0.3, **common)))
+    assert np.ptp([depth.max() for depth, _, _ in same]) < 1e-9
+    peaks = np.array([depth.max() for depth, _, _ in varying])
+    assert np.ptp(np.log(peaks)) > 0.2
+    largest = np.array([area.max() for _, area, _ in varying])
+    top_rate = np.array([rate.max() for _, _, rate in varying])
+    np.testing.assert_allclose(top_rate, 5.0 + 30.0 * peaks / 5.0, rtol=0.02)        # deeper touch, higher rate
+    np.testing.assert_allclose(largest / largest[0], peaks / peaks[0], rtol=0.2)      # and wider footprint
+
+
 # ----------------------------------------------------------------- written data set
 def test_written_dataset_is_complete_and_never_overwritten(synthetic_dataset):
     config, specs = synthetic_dataset
@@ -316,6 +374,8 @@ def test_trial_spec_fails_fast(changes, match):
     ({"response_lag_ms": -1.0}, ">= 0"),
     ({"iff_mode": "burst"}, "iff_mode"),
     ({"depth_dropout_fraction": 1.0}, "depth_dropout_fraction"),
+    ({"footprint": "ellipse"}, "footprint must be one of"),
+    ({"touch_depth_log_sd": -0.1}, "touch_depth_log_sd"),
     ({"trials": ()}, "at least one trial"),
     ({"site": " "}, "non-empty"),
 ])

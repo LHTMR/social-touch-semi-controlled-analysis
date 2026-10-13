@@ -91,13 +91,17 @@ class SmallestPKind(str, Enum):
 
 
 class SurrogateSide(str, Enum):
-    """Where one side of a contrast stands against its surrogate null (firing rotated in time)."""
+    """Where one side of a contrast stands against the primary null of the stage ``80_stationarity_null``.
 
-    OUTSIDE = "outside_surrogate_band"
-    INSIDE = "inside_surrogate_band"
-    NO_DESCRIPTOR = "descriptor_not_in_the_surrogate_stage"
-    NO_CELL = "cell_not_in_the_surrogate_stage"
-    NOT_RUN = "surrogate_not_run_for_this_cell"
+    The criterion is the equal-tailed rank p of that stage against 0.05; which
+    null it is (and so what a small p means) is the ``null_name`` beside it.
+    """
+
+    OUTSIDE = "rank_p_le_05"
+    INSIDE = "rank_p_above_05"
+    NO_DESCRIPTOR = "descriptor_not_in_the_null_stage"
+    NO_CELL = "cell_not_in_the_null_stage"
+    NOT_RUN = "null_not_run_for_this_cell"
     SIDE_NOT_DESCRIBED = "side_has_no_described_cell"
 
 
@@ -413,7 +417,7 @@ _EMPTY_STATISTICS = dict(
     level_a=NOT_APPLICABLE, level_b=NOT_APPLICABLE, held_fixed=NOT_APPLICABLE, n_pairs_described=0, n_side_not_described=0,
     n_difference_plain=0, n_difference_lower_bound=0, n_difference_upper_bound=0, n_difference_two_lower_bounds=0,
     n_positive=0, n_negative=0, n_zero=0, n_sign_unknown=0, sign_tail_two_sided=math.nan,
-    n_sides_with_surrogate=0, n_sides_outside_surrogate_band=0,
+    null_name=NOT_APPLICABLE, n_sides_with_null_p=0, n_sides_rank_p_le_05=0,
 )
 TAU_INTERVAL_KIND = "exact_extremes_over_tie_free_completions_of_the_lower_bounds"
 
@@ -624,9 +628,10 @@ def contrast_definitions(settings: PredictorOutcomeSettings) -> list[Contrast]:
 
 @dataclass(frozen=True)
 class SurrogateTable:
-    """Primary-domain surrogate results of the neural descriptors."""
+    """Primary-domain results of the null stage for the neural descriptors."""
 
-    rows: Mapping[tuple[str, str, str, str], tuple[bool, float]]   # (session, contactor, subset, descriptor)
+    null_name: str                  # what the primary domain is a null of (``null_validity`` of the stage)
+    rows: Mapping[tuple[str, str, str, str], tuple[bool, float]]   # ... -> (rank p above 0.05, rank p)
     cell_status: Mapping[tuple[str, str, str], str]
     descriptors: frozenset
 
@@ -644,22 +649,22 @@ class SurrogateTable:
             return SurrogateSide.NO_DESCRIPTOR, math.nan
         if (*key, descriptor) not in self.rows:
             raise ValueError(f"The surrogate table marks cell {key} 'ok' but holds no neural row of {descriptor!r}.")
-        inside, p_rank = self.rows[(*key, descriptor)]
-        return (SurrogateSide.INSIDE if inside else SurrogateSide.OUTSIDE), p_rank
+        above, p_rank = self.rows[(*key, descriptor)]
+        return (SurrogateSide.INSIDE if above else SurrogateSide.OUTSIDE), p_rank
 
 
 def load_surrogate_table(null: pd.DataFrame, cells: pd.DataFrame) -> SurrogateTable:
     """The primary shift domain's rows of quantity ``neural_value`` (the descriptor itself, not its ratio)."""
     require_columns(null, ["session_id", "contactor", "subset", "descriptor", "quantity", "is_primary_domain",
-                           "inside_band", "p_rank"], "The surrogate table")
+                           "null_validity", "rank_p_above_05", "p_rank"], "The surrogate table")
     require_columns(cells, ["session_id", "contactor", "subset", "is_primary_domain", "surrogate_status"],
                     "The surrogate cell table")
     for table, what in ((null, "surrogate table"), (cells, "surrogate cell table")):
         if table["is_primary_domain"].dtype != bool:
             raise ValueError(f"is_primary_domain of the {what} is not boolean.")
-    read = null.loc[null["quantity"] == "neural_value", "inside_band"]
+    read = null.loc[null["quantity"] == "neural_value", "rank_p_above_05"]
     if not read.map(lambda value: isinstance(value, (bool, np.bool_))).all():
-        raise ValueError("inside_band of the surrogate table is not boolean.")
+        raise ValueError("rank_p_above_05 of the surrogate table is not boolean.")
     primary_cells = cells[cells["is_primary_domain"]]
     if primary_cells.duplicated(["session_id", "contactor", "subset"]).any():
         raise ValueError("The surrogate cell table repeats a primary-domain cell.")
@@ -670,8 +675,14 @@ def load_surrogate_table(null: pd.DataFrame, cells: pd.DataFrame) -> SurrogateTa
         raise ValueError("The surrogate table repeats a primary-domain neural row.")
     if primary["p_rank"].isna().any():
         raise ValueError("The surrogate table holds a primary-domain neural row without a rank p.")
+    if (primary["rank_p_above_05"].astype(bool) != (primary["p_rank"] > 0.05)).any():
+        raise ValueError("rank_p_above_05 of the surrogate table disagrees with its rank p.")
+    names = sorted(set(primary["null_validity"]))
+    if len(names) != 1:
+        raise ValueError(f"The primary-domain rows of the surrogate table name {len(names)} nulls: {names}.")
     return SurrogateTable(
-        rows={(r.session_id, r.contactor, r.subset, r.descriptor): (bool(r.inside_band), float(r.p_rank))
+        null_name=names[0],
+        rows={(r.session_id, r.contactor, r.subset, r.descriptor): (bool(r.rank_p_above_05), float(r.p_rank))
               for r in primary.itertuples()},
         cell_status={(r.session_id, r.contactor, r.subset): r.surrogate_status for r in primary_cells.itertuples()},
         descriptors=frozenset(primary["descriptor"]))
@@ -712,8 +723,9 @@ def within_neuron_contrasts(neurons: pd.DataFrame, cell_values: CellValues, surr
                     value_a=math.nan if a is None else a[0], censor_a="cell_not_described" if a is None else a[1],
                     value_b=math.nan if b is None else b[0], censor_b="cell_not_described" if b is None else b[1],
                     difference_b_minus_a=difference, difference_kind=kind.value, sign=sign.value,
-                    surrogate_a=surrogate_a.value, surrogate_p_a=p_a,
-                    surrogate_b=surrogate_b.value, surrogate_p_b=p_b))
+                    null_name=surrogate.null_name,
+                    null_side_a=surrogate_a.value, null_p_rank_a=p_a,
+                    null_side_b=surrogate_b.value, null_p_rank_b=p_b))
     return pd.DataFrame(rows)
 
 
@@ -731,7 +743,8 @@ def within_neuron_rows(contrasts: pd.DataFrame, settings: PredictorOutcomeSettin
     neurons lacking one of the two cells. The binomial tail of the sign count
     is a description: it treats neurons as independent, which they are not.
     """
-    require_columns(contrasts, [*_CONTRAST_KEYS, "unit", "difference_kind", "sign", "surrogate_a", "surrogate_b"],
+    require_columns(contrasts, [*_CONTRAST_KEYS, "unit", "difference_kind", "sign", "null_name", "null_side_a",
+                                "null_side_b"],
                     "The within-neuron contrast table")
     rows = []
     with_surrogate = (SurrogateSide.INSIDE.value, SurrogateSide.OUTSIDE.value)
@@ -750,7 +763,10 @@ def within_neuron_rows(contrasts: pd.DataFrame, settings: PredictorOutcomeSettin
             p_kind = SmallestPKind.UNANIMOUS_SIGN_COUNT
         else:
             tail, smallest, p_kind = math.nan, math.nan, SmallestPKind.NO_SIGNED_DIFFERENCE
-        sides = pd.concat([described["surrogate_a"], described["surrogate_b"]])
+        sides = pd.concat([described["null_side_a"], described["null_side_b"]])
+        null_names = sorted(set(group["null_name"]))
+        if len(null_names) != 1:
+            raise ValueError(f"The contrasts of one row name {len(null_names)} nulls: {null_names}.")
         verdict = (Verdict.WITHIN_NEURON if n_positive + n_negative >= settings.min_signed_contrasts
                    else Verdict.TOO_FEW_PLAIN)
         same_contactor = contactor_a == contactor_b
@@ -776,8 +792,8 @@ def within_neuron_rows(contrasts: pd.DataFrame, settings: PredictorOutcomeSettin
                    n_difference_two_lower_bounds=count(DifferenceKind.TWO_LOWER_BOUNDS),
                    n_positive=n_positive, n_negative=n_negative, n_zero=int(signs.get(Sign.ZERO.value, 0)),
                    n_sign_unknown=int(signs.get(Sign.UNKNOWN.value, 0)), sign_tail_two_sided=tail,
-                   n_sides_with_surrogate=int(sides.isin(with_surrogate).sum()),
-                   n_sides_outside_surrogate_band=int((sides == SurrogateSide.OUTSIDE.value).sum()),
+                   null_name=null_names[0], n_sides_with_null_p=int(sides.isin(with_surrogate).sum()),
+                   n_sides_rank_p_le_05=int((sides == SurrogateSide.OUTSIDE.value).sum()),
                    smallest_attainable_p=smallest, smallest_attainable_p_kind=p_kind.value, verdict=verdict.value)})
     return rows
 
@@ -832,8 +848,8 @@ def summary_line(row: Mapping) -> str:
                          f"(descriptive; smallest attainable with this many signs {_p_text(row['smallest_attainable_p'])})")
         else:
             parts.append("no sign count")
-        parts.append(f"{int(row['n_sides_outside_surrogate_band'])} of {int(row['n_sides_with_surrogate'])} sides "
-                     f"with a surrogate null lie outside its band")
+        parts.append(f"{int(row['n_sides_rank_p_le_05'])} of {int(row['n_sides_with_null_p'])} sides with a rank p "
+                     f"under the {row['null_name'].replace('_', ' ')} null have p <= 0.05 (the others p > 0.05)")
     else:
         head = f"{row['outcome_label']} vs {row['predictor_label']} ({cell})"
         counts = (f"{_plural(int(row['n_plain']), 'plain value')}, {_plural(int(row['n_lower_bound']), 'lower bound')}, "
@@ -901,6 +917,11 @@ _HOW_TO_READ = """\
 - Within-neuron lines: the difference is the second level minus the first. A lower bound minus a plain value is a
   lower bound of the difference, a plain value minus a lower bound an upper bound; two lower bounds leave it
   indeterminate. The binomial tail treats neurons as independent, which they are not.
+- "Sides with a rank p under the ... null": each side of a contrast is one cell of one neuron; its descriptor is
+  ranked among the surrogates of the named null of the stage `80_stationarity_null` (equal-tailed two-sided rank p,
+  criterion p <= 0.05). The within-touch stationarity null is not a test of spatial tuning: a neuron without any
+  spatial tuning whose firing follows the depth of the press departs from it (see `null_calibration.csv` and the
+  column `depth_following_validation` written by that stage).
 """
 
 

@@ -104,6 +104,14 @@ IFF_MODES: tuple[str, ...] = ("rate", "spikes")
 #: the onset of contact (a burst that adapts, with no spatial meaning).
 RATE_DYNAMICS: tuple[str, ...] = ("contact_locked", "stationary", "onset_burst")
 ONSET_BURST_GAIN = 3.0
+#: How the contact footprint depends on the depth of the press.
+#: ``fixed_radius``: a disc of the trial's radius whatever the depth (penetration scales with depth);
+#: ``grows_with_depth``: a rounded indenter, penetration ``D(t) - D_nominal (r / R)^2``: the footprint
+#: has radius ``R sqrt(D(t) / D_nominal)``, so it grows as the press deepens, and the centre is pressed
+#: longer than the rim. A tap then follows a half sine on a pedestal of ``TAP_DEPTH_PEDESTAL`` of its
+#: depth, so that its first and last samples still press a vertex.
+FOOTPRINTS: tuple[str, ...] = ("fixed_radius", "grows_with_depth")
+TAP_DEPTH_PEDESTAL = 0.15
 ONSET_BURST_TAU_MS = 30.0
 
 MERGED_ROOT = "3_merged"
@@ -226,6 +234,8 @@ class SessionSpec:
     depth_weight_alpha: float
     iff_mode: str                       # 'rate' or 'spikes'
     rate_dynamics: str                  # one of RATE_DYNAMICS
+    footprint: str                      # one of FOOTPRINTS
+    touch_depth_log_sd: float           # SD of ln(depth of a touch / depth of its trial); 0: every touch as deep
     depth_dropout_fraction: float       # share of contact samples whose depth / area the tracker drops
     seed: int
 
@@ -245,6 +255,8 @@ class SessionSpec:
                  "response_lag_ms must be a whole number of 1 kHz samples.")
         _require(self.iff_mode in IFF_MODES, f"iff_mode must be one of {IFF_MODES}.")
         _require(self.rate_dynamics in RATE_DYNAMICS, f"rate_dynamics must be one of {RATE_DYNAMICS}.")
+        _require(self.footprint in FOOTPRINTS, f"footprint must be one of {FOOTPRINTS}.")
+        _require(self.touch_depth_log_sd >= 0, "touch_depth_log_sd must be >= 0.")
         _require(0 <= self.depth_dropout_fraction < 1, "depth_dropout_fraction must be in [0, 1).")
         _require(len(self.trials) > 0, "A session needs at least one trial.")
         _require(len(self.site.strip()) > 0 and len(self.site_afferents_sheet.strip()) > 0,
@@ -368,6 +380,10 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
         for touch_number in range(1, trial.n_touches + trial.n_no_contact_touches + 1):
             has_contact = touch_number <= trial.n_touches
             centre = np.asarray(spec.rf.centre_ab) + rng.normal(0.0, spec.touch_position_sd_mm, size=2)
+            # Depth of this touch; the firing drive stays relative to the trial's nominal depth.
+            touch_depth = trial.max_depth_mm * (
+                float(np.exp(rng.normal(0.0, spec.touch_depth_log_sd))) if spec.touch_depth_log_sd > 0 else 1.0)
+            grows = spec.footprint == "grows_with_depth"
             tau = np.arange(n_contact, dtype=np.float64)                 # ms since contact onset
             if trial.gesture == "stroke":
                 direction = 1.0 if stroke_counter % 2 == 0 else -1.0
@@ -380,7 +396,7 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
                 def position(t_ms: ndarray, _c=centre, _s=start_b, _k=step) -> ndarray:
                     return np.stack([np.full(len(t_ms), _c[0]), _s + _k * t_ms], axis=1)
 
-                def depth(t_ms: ndarray, _n=n_contact, _d=trial.max_depth_mm) -> ndarray:
+                def depth(t_ms: ndarray, _n=n_contact, _d=touch_depth) -> ndarray:
                     return np.where((t_ms >= 0) & (t_ms < _n), _d, 0.0)
             else:
                 direction = 0.0
@@ -389,9 +405,10 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
                 def position(t_ms: ndarray, _c=centre) -> ndarray:
                     return np.tile(_c, (len(t_ms), 1))
 
-                def depth(t_ms: ndarray, _n=n_contact, _d=trial.max_depth_mm) -> ndarray:
+                def depth(t_ms: ndarray, _n=n_contact, _d=touch_depth,
+                          _p=TAP_DEPTH_PEDESTAL if grows else 0.0) -> ndarray:
                     inside = (t_ms >= 0) & (t_ms < _n)
-                    return np.where(inside, _d * np.sin(np.pi * (t_ms + 0.5) / _n), 0.0)
+                    return np.where(inside, _d * (_p + (1.0 - _p) * np.sin(np.pi * (t_ms + 0.5) / _n)), 0.0)
 
             # Samples of the touch: padding, contact, padding long enough for the lagged response.
             t_all = np.arange(-_PADDING_FRAMES, n_contact + lag + _PADDING_FRAMES, dtype=np.float64)
@@ -413,13 +430,16 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
             if has_contact:
                 centres = position(tau)
                 # Every vertex the contactor can reach lies within (radius + path length) of an end.
-                reach = trial.contactor_radius_mm + (
+                # Radius of the footprint at every contact sample.
+                radius = (trial.contactor_radius_mm * np.sqrt(depth(tau) / trial.max_depth_mm) if grows
+                          else np.full(n_contact, trial.contactor_radius_mm))[:, None]
+                reach = float(radius.max()) + (
                     trial.stroke_length_mm if trial.gesture == "stroke" else 0.0)
                 candidates = np.unique(np.concatenate(
                     chart_tree.query_ball_point(centres[[0, -1]], reach))).astype(np.int64)
                 distance = np.linalg.norm(chart[candidates][None, :, :] - centres[:, None, :], axis=2)
-                penetration = depth(tau)[:, None] * (1.0 - (distance / trial.contactor_radius_mm) ** 2)
-                pressed = (distance < trial.contactor_radius_mm) & (penetration > 0)
+                penetration = depth(tau)[:, None] * (1.0 - (distance / radius) ** 2)
+                pressed = (distance < radius) & (penetration > 0)
                 _require(bool(pressed.any(axis=1).all()),
                          f"{spec.session_id}: a contact sample of trial {trial_id} presses no vertex; "
                          f"the contactor left the mesh or is smaller than the mesh pitch.")
@@ -443,7 +463,7 @@ def simulate_session(spec: SessionSpec) -> SyntheticSession:
                     cast = int if name == "n_pen" else float
                     pairs[name] = [(int(raw_ids[i]), cast(column[i])) for i in order]
                 # Frame table: pressed-in entries, a grazing ring, and the deepest vertex listed twice.
-                grazing = (distance >= trial.contactor_radius_mm) & (distance < 1.1 * trial.contactor_radius_mm)
+                grazing = (distance >= radius) & (distance < 1.1 * radius)
                 raw_candidates = raw_of_clean[candidates]
                 listed = pressed | grazing
                 frame_of_entry, candidate = np.nonzero(listed)             # frame by frame

@@ -43,7 +43,8 @@ def make_spec(session_id, surface_kind, **overrides):
         rf=GroundTruthRF(background_hz=4.0, peak_hz=40.0, centre_ab=(0.0, 0.0), sd_major_mm=6.0,
                          sd_minor_mm=4.0, angle_deg=90.0),
         trials=make_trials(), touch_position_sd_mm=2.0, response_lag_ms=0.0, depth_weight_alpha=1.0,
-        iff_mode="rate", rate_dynamics="contact_locked", depth_dropout_fraction=0.05, seed=7,
+        iff_mode="rate", rate_dynamics="contact_locked", footprint="fixed_radius", touch_depth_log_sd=0.0,
+        depth_dropout_fraction=0.05, seed=7,
     )
     fields.update(overrides)
     return SessionSpec(**fields)

@@ -4,6 +4,7 @@ False-positive rates and power are measured quantities, obtained over hundreds o
 calibration script and reported with the results; the tests here hold the mechanics.
 """
 import dataclasses
+import json
 
 import numpy as np
 import pandas as pd
@@ -17,9 +18,12 @@ from analysis.rf_drivers.flows import (
 )
 from analysis.rf_drivers.io.frames import build_touch_frames, load_touch_frames
 from analysis.rf_drivers.maps import contact_exposure_values, descriptive_map
+from analysis.rf_drivers.null_calibration import (
+    DEPTH_FOLLOWING_CONDITIONS, DepthFollowingValidation, calibration_table, depth_following_validation,
+)
 from analysis.rf_drivers.simulate import GroundTruthRF, write_synthetic_dataset
 from analysis.rf_drivers.stationarity_null import (
-    NULL_VALIDITY, SURROGATE_QUANTITIES, PStatus, SurrogateStatus, block_domains, cell_surrogate_rows,
+    CALIBRATION_NULL, NULL_VALIDITY, SURROGATE_QUANTITIES, PStatus, SurrogateStatus, block_domains, cell_surrogate_rows,
     entry_operator, exchanged_traces, rank_p, rank_summary, shift_offsets, shifted_traces, stratum_path_spread,
     surrogate_entry_values, surrogate_smoothed_maps,
 )
@@ -152,7 +156,7 @@ def test_rank_p_is_equal_tailed_two_sided_with_the_plus_one_correction():
     assert rank_p(0.0, skewed) == 1.0 and rank_p(10.0, skewed) == pytest.approx(2 * 2 / 101)
     summary = rank_summary(5000.0, values.tolist(), 0.95, observed_indeterminate=False)
     assert summary["p_rank"] == pytest.approx(0.002) and summary["p_status"] == "ok"
-    assert summary["surrogate_median"] == 500.0 and "inside_band" not in summary
+    assert summary["surrogate_median"] == 500.0 and "rank_p_above_05" not in summary
     held = rank_summary(5000.0, values.tolist(), 0.95, observed_indeterminate=True)
     assert held["p_rank"] is None and held["p_status"] == PStatus.OBSERVED_INDETERMINATE.value
     assert held["surrogate_median"] == 500.0
@@ -227,12 +231,12 @@ def test_tuned_neuron_departs_from_both_nulls_and_fast_maps_equal_slow_ones(data
         peak = by_key[("peak_hz", "neural_value")]
         # A field of SD 3 mm firing up to 150 Hz: its peak is above every surrogate of either null.
         assert peak["n_surrogates_defined"] == 39 and peak["p_rank"] == pytest.approx(2 / 40)
-        assert peak["observed"] > peak["surrogate_high"] and peak["inside_band"] is False
+        assert peak["observed"] > peak["surrogate_high"] and peak["rank_p_above_05"] is False
         for row in rows:
             # One criterion: the flag is the rank p restated; no p for an indeterminate ratio.
-            assert (row["inside_band"] is None) == (row["p_rank"] is None)
+            assert (row["rank_p_above_05"] is None) == (row["p_rank"] is None)
             if row["p_rank"] is not None:
-                assert row["inside_band"] == (row["p_rank"] > 0.05)
+                assert row["rank_p_above_05"] == (row["p_rank"] > 0.05)
             if row["quantity"] == "log_ratio" and row["difference_kind"] == "indeterminate":
                 assert row["p_rank"] is None and row["p_status"] == PStatus.OBSERVED_INDETERMINATE.value
     # The fast construction of the surrogate maps equals the map built column by column.
@@ -250,7 +254,7 @@ def test_tuned_neuron_departs_from_both_nulls_and_fast_maps_equal_slow_ones(data
 
 def test_run_writes_both_nulls_with_their_names_statuses_and_figures(dataset):
     before = {p for p in dataset.data_root.rglob("*") if p.is_file()}
-    table_path, cells_path, figure_dir = run_stationarity_null(dataset, overwrite=False, n_workers=1)
+    table_path, cells_path, calibration_path, figure_dir = run_stationarity_null(dataset, overwrite=False, n_workers=1)
     folder = dataset.output_dir(SURROGATE_DIRNAME)
     assert folder.name == "80_stationarity_null"
     assert (table_path, cells_path) == (folder / SURROGATE_TABLE, folder / SURROGATE_CELLS_TABLE)
@@ -266,6 +270,21 @@ def test_run_writes_both_nulls_with_their_names_statuses_and_figures(dataset):
     assert len(ok) >= 8 and len(table) == len(ok) * len(SURROGATE_QUANTITIES)
     assert (table["n_surrogates"] == 40).all()                                     # two batches of 25 and 15
     assert (cells["stratum_path_spread_median_mm"].dropna() > 0).all()
+    # Every row says whether its null keeps its level when untuned firing follows the depth of the press,
+    # as measured in the calibration table written beside the results.
+    calibration = pd.read_csv(calibration_path)
+    assert calibration_path == folder / "null_calibration.csv"
+    statuses = {status.value for status in DepthFollowingValidation}
+    for frame in (cells, table):
+        assert set(frame["depth_following_validation"]) <= statuses - {"not_calibrated_for_this_null_or_subset"}
+        for (domain, subset), group in frame.groupby(["shift_domain", "subset"]):
+            assert group["depth_following_validation"].nunique() == 1
+            expected = depth_following_validation(CALIBRATION_NULL[domain], subset).value
+            assert group["depth_following_validation"].iloc[0] == expected
+    manifest = json.loads((folder / "run_manifest.json").read_text(encoding="utf-8"))
+    caveats = manifest["null_calibration_under_depth_following"]
+    assert len(caveats["status"]) == 6 and set(caveats["status"].values()) <= statuses
+    assert len(caveats["measured"]) == len(calibration[calibration["condition"].isin(DEPTH_FOLLOWING_CONDITIONS)])
     assert (ok["share_touches_unchanged"] <= 0.10).all()
     has_p = table["p_rank"].notna()
     assert table.loc[has_p, "p_rank"].between(2 / 41 - 1e-9, 1.0).all()
@@ -307,3 +326,24 @@ def test_null_settings_refuse_invalid_values(changes, message):
     mapping.update(changes)
     with pytest.raises(ValueError, match=message):
         SurrogateSettings.from_mapping(mapping, "stationarity_null")
+
+
+def test_calibration_table_is_complete_and_gives_one_status_per_null_and_subset():
+    table = calibration_table()
+    conditions = set(table["condition"])
+    assert set(DEPTH_FOLLOWING_CONDITIONS) < conditions and {"homogeneous", "tuned_3mm"} < conditions
+    assert len(table) == len(conditions) * 2 * 3 * 2             # nulls x subsets x (peak, area at half contrast)
+    assert set(table["null"]) == {"within_touch_stationarity", "trace_exchange"}
+    assert table["share_p_le_05"].between(0.0, 1.0).all() and (table["sessions_with_p"] >= 150).all()
+    assert not table.loc[table["condition"].isin(DEPTH_FOLLOWING_CONDITIONS), "has_spatial_tuning"].any()
+    # The rule, recomputed here: flagged share minus two standard errors above 0.05 in any depth-following row.
+    untuned = table[table["condition"].isin(DEPTH_FOLLOWING_CONDITIONS)]
+    for (null, subset), group in untuned.groupby(["null", "subset"]):
+        share = group["n_p_le_05"] / group["sessions_with_p"]
+        exceeds = (share - 2.0 * np.sqrt(share * (1.0 - share) / group["sessions_with_p"]) > 0.05).any()
+        expected = (DepthFollowingValidation.NOT_VALIDATED if exceeds else DepthFollowingValidation.NO_EXCESS)
+        assert depth_following_validation(null, subset) is expected
+    assert depth_following_validation("within_touch_stationarity", "stroke_speed_3") is (
+        DepthFollowingValidation.NOT_CALIBRATED)
+    assert depth_following_validation(CALIBRATION_NULL["contact_frames"], "tap") is (
+        DepthFollowingValidation.NOT_CALIBRATED)

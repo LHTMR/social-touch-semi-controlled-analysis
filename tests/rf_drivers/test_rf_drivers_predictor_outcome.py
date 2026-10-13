@@ -130,8 +130,9 @@ def surrogate_tables():
                 for quantity in ("neural_value", "log_ratio"):
                     rows.append(dict(session_id=session, contactor=FINGER, subset=subset, descriptor=descriptor,
                                      quantity=quantity, is_primary_domain=True,
-                                     inside_band=bool(index % 2) if quantity == "neural_value" else True,
-                                     p_rank=0.01 + 0.1 * index))
+                                     null_validity="within_touch_stationarity",
+                                     rank_p_above_05=bool(index % 2) if quantity == "neural_value" else True,
+                                     p_rank=0.01 + (0.1 if index % 2 else 0.005) * index))
     cells.append(dict(session_id=N6, contactor=FINGER, subset="tap", is_primary_domain=True,
                       surrogate_status="cell_not_described"))
     cells.append(dict(session_id=N6, contactor=FINGER, subset="stroke", is_primary_domain=True,
@@ -413,10 +414,13 @@ def test_surrogate_table_statuses_and_refusals(built):
             N1, FINGER, "tap", "peak_hz", True)
     for frame, message in ((null.drop(columns="p_rank"), r"no column\(s\) \['p_rank'\]"),
                            (null.assign(is_primary_domain="yes"), "surrogate table is not boolean"),
-                           (null.assign(inside_band=1.0), "inside_band of the surrogate table is not boolean"),
+                           (null.assign(rank_p_above_05=1.0), "rank_p_above_05 of the surrogate table is not boolean"),
                            (null[null["quantity"] != "neural_value"], "holds no primary-domain row"),
                            (pd.concat([null, null.iloc[:1]]), "repeats a primary-domain neural row"),
-                           (null.assign(p_rank=np.nan), "without a rank p")):
+                           (null.assign(p_rank=np.nan), "without a rank p"),
+                           (null.assign(p_rank=0.5), "disagrees with its rank p"),
+                           (null.assign(null_validity=np.where(null["subset"] == "tap", "trace_exchange", "other")),
+                            "name 2 nulls")):
         with pytest.raises(ValueError, match=message):
             po.load_surrogate_table(frame, cells)
     with pytest.raises(ValueError, match="surrogate cell table is not boolean"):
@@ -453,17 +457,17 @@ def test_within_neuron_differences_follow_the_censoring_logic(built):
                                          N5: "unknown", N6: "unknown"}
     assert gesture.loc[N6, "cell_status_a"] == "too_few_touches" and gesture.loc[N6, "censor_a"] == "cell_not_described"
     assert math.isnan(gesture.loc[N6, "value_a"]) and gesture.loc[N6, "value_b"] == 3.0
-    assert (gesture.loc[N1, "surrogate_a"], gesture.loc[N2, "surrogate_b"]) == ("outside_surrogate_band",
-                                                                                "inside_surrogate_band")
-    assert gesture.loc[N6, "surrogate_a"] == "side_has_no_described_cell"
-    assert gesture.loc[N6, "surrogate_b"] == "surrogate_not_run_for_this_cell"
+    assert (gesture.loc[N1, "null_side_a"], gesture.loc[N2, "null_side_b"]) == ("rank_p_le_05",
+                                                                                "rank_p_above_05")
+    assert gesture.loc[N6, "null_side_a"] == "side_has_no_described_cell"
+    assert gesture.loc[N6, "null_side_b"] == "null_not_run_for_this_cell"
     hand = contrasts[(contrasts["contrast_family"] == "gesture") & (contrasts["contactor_a"] == HAND)]
     assert set(hand["difference_kind"]) == {"a_side_has_no_described_cell"}
     assert set(hand["cell_status_a"]) == {"no_touch_of_this_cell"}
     undefined = contrasts[(contrasts["contrast_family"] == "direction") & (contrasts["outcome"] == "elongation")
                           & (contrasts["session_id"] == N1) & (contrasts["contactor_a"] == FINGER)].iloc[0]
     assert undefined["difference_kind"] == "undefined_a_side_is_undefined"
-    assert undefined["surrogate_a"] == "cell_not_in_the_surrogate_stage"
+    assert undefined["null_side_a"] == "cell_not_in_the_null_stage"
     assert len(contrasts) == 7 * 6 * len(OUTCOMES)
 
 
@@ -477,7 +481,7 @@ def test_within_neuron_rows_count_signs_and_state_the_tail_as_description(built)
     assert (gesture["n_plain"], gesture["n_lower_bound"], gesture["n_indeterminate"], gesture["n_undefined"]) == (1, 2, 2, 0)
     assert (gesture["n_positive"], gesture["n_negative"], gesture["n_zero"], gesture["n_sign_unknown"]) == (2, 1, 0, 2)
     assert gesture["sign_tail_two_sided"] == pytest.approx(1.0) and gesture["smallest_attainable_p"] == pytest.approx(0.25)
-    assert (gesture["n_sides_with_surrogate"], gesture["n_sides_outside_surrogate_band"]) == (10, 6)
+    assert (gesture["n_sides_with_null_p"], gesture["n_sides_rank_p_le_05"]) == (10, 6)
     assert gesture["verdict"] == Verdict.WITHIN_NEURON.value and gesture["subset"] == "tap vs stroke"
 
     direction = _row(table, "peak_hz", "direction", contactor=FINGER)       # two neurons, both positive
@@ -493,7 +497,7 @@ def test_within_neuron_rows_count_signs_and_state_the_tail_as_description(built)
     assert contactor["sign_tail_two_sided"] == pytest.approx(0.25)
     assert contactor["verdict"] == Verdict.WITHIN_NEURON.value
     undefined = _row(table, "elongation", "direction", contactor=FINGER)
-    assert undefined["n_undefined"] == 2 and undefined["n_sides_with_surrogate"] == 0
+    assert undefined["n_undefined"] == 2 and undefined["n_sides_with_null_p"] == 0
     with pytest.raises(ValueError, match=r"no column\(s\) \['sign'\]"):
         po.within_neuron_rows(built["contrasts"].drop(columns="sign"), po.load_settings(po.DEFAULT_SETTINGS_PATH))
 
@@ -541,7 +545,7 @@ def test_summary_has_one_line_per_row_written_from_the_row(built):
     assert "indeterminate in 2 (of which 1 are two lower bounds)" in gesture
     assert "sign certain in 3: 2 positive, 1 negative (0 zero, 2 unknown)" in gesture
     assert "two-sided binomial tail of that count 1 (descriptive; smallest attainable with this many signs 0.25)" in gesture
-    assert "6 of 10 sides with a surrogate null lie outside its band" in gesture
+    assert "6 of 10 sides with a rank p under the within touch stationarity null have p <= 0.05" in gesture
     assert "no sign count" in po.summary_line(_row(table, "peak_hz", "speed", contactor=FINGER))
     assert "no cell" not in text and "## Headline: main outcomes, contactor one finger tip, subset all" in text
     headline = text.split("## Headline", 1)[1].split("## All rows", 1)[0]

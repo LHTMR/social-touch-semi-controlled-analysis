@@ -14,8 +14,10 @@ What it tests is named by what it destroys: *when, within a touch, the neuron
 fired*. A neuron whose firing is locked to anything that varies within a touch
 (position, but also onset, depth, adaptation) departs from it. It is **not** a
 test of spatial tuning: measured on synthetic neurons without any spatial
-tuning, the peak is flagged in 6 % of stroke cells under homogeneous firing, in
-14 % with an onset burst and in 82 % of tap cells when the rate follows depth.
+tuning whose rate follows the depth of the press, the peak is flagged in
+82 % of tap cells when the contact footprint grows with depth (87 % when
+the depth also differs between touches), against 4 % with a fixed-radius
+footprint (:mod:`analysis.rf_drivers.null_calibration`).
 
 **Trace-exchange null** (domain ``trace_exchange``). The contact-frame trace of
 each touch is replaced by the trace of another touch of the same stratum (same
@@ -25,6 +27,12 @@ time-in-touch firing profile; only the link to *where that particular touch
 went* is broken. It addresses spatial tuning proper, and it has no power by
 construction when the touches of a stratum follow the same path: exchanging
 then changes nothing. :func:`stratum_path_spread` measures that per stratum.
+It is not valid either when touches of a stratum differ in depth and a deeper
+touch presses a wider footprint: the firing of a depth-following neuron is then
+tied to its own touch without any field. Measured without spatial tuning: peak
+flagged in 12 % of stroke cells, 13 % of "all" cells and 8 % of tap cells
+(nominal 5 %); 6 %, 9 % and 5 % when the touches are equally deep. Every
+result row carries ``depth_following_validation`` for this reason.
 Touches of a stratum with fewer than ``min_stratum_touches`` touches are left
 unexchanged and counted; a cell with too large a share of them gets a status.
 
@@ -74,6 +82,13 @@ NULL_VALIDITY: dict[str, str] = {
     EXCHANGE_DOMAIN: "trace_exchange_within_trial_and_direction",
     "contact_frames": "not_valid_under_touch_locked_dynamics",
     "all_frames": "not_valid_under_touch_locked_dynamics",
+}
+#: Name of each domain in the calibration table (:mod:`analysis.rf_drivers.null_calibration`).
+CALIBRATION_NULL: dict[str, str] = {
+    TOUCH_DOMAIN: "within_touch_stationarity",
+    EXCHANGE_DOMAIN: "trace_exchange",
+    "contact_frames": "block_rotation_not_calibrated",
+    "all_frames": "block_rotation_not_calibrated",
 }
 MIN_SURROGATES_FOR_P = 20
 #: (descriptor, field of the pair row) whose observed value is placed in the surrogate distribution.
@@ -492,11 +507,11 @@ def cell_null_rows(state: CellNull, *, level: float) -> list[dict]:
         indeterminate = field in ("log_ratio", "difference") and observed_row["difference_kind"] == "indeterminate"
         summary = rank_summary(None if value is None else float(value), state.collected[(name, field)], level,
                                observed_indeterminate=indeterminate)
-        # ``inside_band`` restates the one criterion for the stages that read a flag: rank p above 0.05.
+        # ``rank_p_above_05`` restates the one criterion for the stages that read a flag.
         out.append({"descriptor": name, "quantity": field, "n_surrogates": state.n_surrogates,
                     "observed_censor_kind": observed_row["neural_censor_kind"],
                     "difference_kind": observed_row["difference_kind"], **summary,
-                    "inside_band": None if summary["p_rank"] is None else bool(summary["p_rank"] > 0.05)})
+                    "rank_p_above_05": None if summary["p_rank"] is None else bool(summary["p_rank"] > 0.05)})
     return out
 
 
