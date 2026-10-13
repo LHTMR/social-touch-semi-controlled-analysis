@@ -94,15 +94,19 @@ def test_leave_one_block_out_refits_each_block_once(fitted):
     refits = leave_one_block_out(fitted["frames"], fitted["fit"], fitted["settings"], np.random.default_rng(3))
     assert refits["left_out_block"].tolist() == [1, 2, 3]
     assert set(REPORTED_PARAMETERS) <= set(refits.columns)
-    assert (refits["lag_ms"] == fitted["fit"].lag_ms).all()
+    # The lag is profiled again in every refit (a refit at the fit's lag gives the lag no interval).
+    assert (refits["n_lags_profiled"] == len(fitted["settings"].model.lag_grid_ms)).all()
+    assert {"at_bound", "lag_on_grid_edge"} <= set(refits.columns)
     converged = refits.loc[refits["status"] == FitStatus.CONVERGED.value]
     assert len(converged) >= 2
     assert (converged["s_u0_mm"].between(6.0, 10.0)).all()
-    summary = summarise_refits(refits, IntervalKind.LEAVE_ONE_BLOCK_OUT, 0.95).set_index("parameter")
-    assert summary.loc["s_u0_mm", "low"] == converged["s_u0_mm"].min()
-    assert summary.loc["s_u0_mm", "high"] == converged["s_u0_mm"].max()
-    assert summary.loc["gamma_u", "interval_kind"] == "leave_one_block_out_range"
-    assert summary.loc["gamma_u", "n_refits_used"] == len(converged)
+    summary = summarise_refits(refits, IntervalKind.LEAVE_ONE_BLOCK_OUT, 0.95, 0.8).set_index("parameter")
+    if len(converged) == 3 and not converged["at_bound"].str.contains("ln_su0").any():
+        assert summary.loc["s_u0_mm", "low"] == converged["s_u0_mm"].min()
+        assert summary.loc["s_u0_mm", "high"] == converged["s_u0_mm"].max()
+    else:
+        assert summary.loc["s_u0_mm", "interval_kind"] == "too_few_usable_refits"
+    assert summary.loc["gamma_u", "interval_kind"] == "not_calibrated"
 
 
 def test_block_bootstrap_needs_enough_blocks(fitted):
@@ -117,6 +121,7 @@ def test_block_bootstrap_is_deterministic_and_records_its_draws(fitted):
     second = block_bootstrap(fitted["frames"], fitted["fit"], settings, np.random.default_rng(4), 2)
     pd.testing.assert_frame_equal(first, second)
     assert len(first) == 2 and first["blocks"].str.count("/").eq(2).all()
+    assert (first["n_lags_profiled"] > 1).all()
     with pytest.raises(ValueError, match="n_replicates"):
         block_bootstrap(fitted["frames"], fitted["fit"], settings, np.random.default_rng(4), 0)
 
@@ -130,19 +135,63 @@ def test_refits_need_a_converged_fit(fitted):
             call()
 
 
+def _refit_table(n, overrides=None):
+    rows = [{"status": "converged", "at_bound": "", "lag_on_grid_edge": False,
+             **{name: float(k) for name in REPORTED_PARAMETERS}} for k in range(1, n + 1)]
+    for index, changes in (overrides or {}).items():
+        rows[index].update(changes)
+    return pd.DataFrame(rows)
+
+
 def test_summarise_refits_uses_converged_rows_only():
-    rows = [{"status": "converged", **{name: float(k) for name in REPORTED_PARAMETERS}} for k in range(1, 41)]
-    rows.append({"status": "optimiser_failed", **{name: 1e6 for name in REPORTED_PARAMETERS}})
-    table = pd.DataFrame(rows)
-    bootstrap = summarise_refits(table, IntervalKind.BLOCK_BOOTSTRAP, 0.95).set_index("parameter")
+    table = _refit_table(41, {40: {"status": "optimiser_failed", "s_u0_mm": 1e6, "lag_ms": 1e6}})
+    bootstrap = summarise_refits(table, IntervalKind.BLOCK_BOOTSTRAP, 0.95, 0.8).set_index("parameter")
     low, high = np.percentile(np.arange(1.0, 41.0), [2.5, 97.5])
-    assert bootstrap.loc["gamma_u", "low"] == pytest.approx(low)
-    assert bootstrap.loc["gamma_u", "high"] == pytest.approx(high)
-    assert bootstrap.loc["gamma_u", "n_refits"] == 41 and bootstrap.loc["gamma_u", "n_refits_used"] == 40
+    assert bootstrap.loc["s_u0_mm", "low"] == pytest.approx(low)
+    assert bootstrap.loc["s_u0_mm", "high"] == pytest.approx(high)
+    assert bootstrap.loc["s_u0_mm", "n_refits"] == 41 and bootstrap.loc["s_u0_mm", "n_refits_used"] == 40
     with pytest.raises(ValueError, match="IntervalKind.NONE"):
-        summarise_refits(table, IntervalKind.NONE, 0.95)
-    with pytest.raises(ValueError, match="converged"):
-        summarise_refits(table.iloc[[0, 40]], IntervalKind.BLOCK_BOOTSTRAP, 0.95)
+        summarise_refits(table, IntervalKind.NONE, 0.95, 0.8)
+    with pytest.raises(ValueError, match="no interval"):
+        summarise_refits(table.iloc[[0]], IntervalKind.BLOCK_BOOTSTRAP, 0.95, 0.8)
+    with pytest.raises(ValueError, match="lacks column"):
+        summarise_refits(table.drop(columns=["at_bound"]), IntervalKind.BLOCK_BOOTSTRAP, 0.95, 0.8)
+
+
+def test_no_interval_is_written_for_the_width_slopes():
+    summary = summarise_refits(_refit_table(40), IntervalKind.BLOCK_BOOTSTRAP, 0.95, 0.8).set_index("parameter")
+    for name in ("gamma_u", "gamma_v"):
+        assert summary.loc[name, "interval_kind"] == "not_calibrated"
+        assert np.isnan(summary.loc[name, "low"]) and np.isnan(summary.loc[name, "high"])
+        assert summary.loc[name, "n_refits_used"] == 0
+
+
+def test_a_value_on_a_bound_never_enters_an_interval():
+    on_bound = {k: {"at_bound": "ln_sv0/theta", "s_v0_mm": 60.0, "theta_deg": 45.0} for k in (0, 1, 2)}
+    edge = {5: {"lag_on_grid_edge": True, "lag_ms": 60.0}}
+    summary = summarise_refits(_refit_table(40, {**on_bound, **edge}), IntervalKind.BLOCK_BOOTSTRAP, 0.95,
+                               0.8).set_index("parameter")
+    assert summary.loc["s_v0_mm", "n_refits_used"] == 37 and summary.loc["s_v0_mm", "high"] < 60.0
+    assert summary.loc["theta_deg", "n_refits_used"] == 37 and summary.loc["theta_deg", "high"] < 45.0
+    assert summary.loc["s_u0_mm", "n_refits_used"] == 40                  # its own parameter is not on a bound
+    assert summary.loc["lag_ms", "n_refits_used"] == 39 and summary.loc["lag_ms", "high"] < 60.0
+
+
+def test_too_few_usable_refits_give_a_label_and_no_bounds():
+    # Bootstrap: 31 of 40 usable is below the 0.8 share (32 needed).
+    failed = {k: {"status": "not_converged_to_a_single_optimum"} for k in range(9)}
+    short = summarise_refits(_refit_table(40, failed), IntervalKind.BLOCK_BOOTSTRAP, 0.95, 0.8).set_index("parameter")
+    assert short.loc["s_u0_mm", "interval_kind"] == "too_few_usable_refits"
+    assert np.isnan(short.loc["s_u0_mm", "low"]) and short.loc["s_u0_mm", "n_refits_used"] == 31
+    enough = summarise_refits(_refit_table(40, {k: failed[k] for k in range(8)}), IntervalKind.BLOCK_BOOTSTRAP,
+                              0.95, 0.8).set_index("parameter")
+    assert enough.loc["s_u0_mm", "interval_kind"] == "block_bootstrap_percentile_interval"
+    # Leave-one-block-out: every refit is needed; a range from 3 of 4 values is not given.
+    loo = summarise_refits(_refit_table(4, {0: {"at_bound": "kappa"}}), IntervalKind.LEAVE_ONE_BLOCK_OUT, 0.95,
+                           0.8).set_index("parameter")
+    assert loo.loc["kappa_mm", "interval_kind"] == "too_few_usable_refits"
+    assert loo.loc["s_u0_mm", "interval_kind"] == "leave_one_block_out_range"
+    assert (loo.loc["s_u0_mm", "low"], loo.loc["s_u0_mm", "high"]) == (1.0, 4.0)
 
 
 # ----------------------------------------------------------------- reference distribution
@@ -275,9 +324,11 @@ def test_dispersion_is_zero_for_expected_counts_and_measures_a_trial_gain(fitted
     boosted[design.bin_index] += data.dt_s * driven_rate(fit.x, fit.layout, data.covariates, design,
                                                          stroke_log_gain=0.4 * sign)
     result = trial_dispersion(fit, data.with_counts(boosted))
-    bin_trial = trial[data.bin_stroke]
-    expected = np.bincount(bin_trial, weights=predicted_counts(fit.x, fit.layout, data, fit.lag_ms))
-    observed = np.bincount(bin_trial, weights=boosted)
+    used = np.ones(len(boosted), dtype=bool)
+    used[design.excluded_bin_index] = False
+    bin_trial = trial[data.bin_stroke][used]
+    expected = np.bincount(bin_trial, weights=predicted_counts(fit.x, fit.layout, data, fit.lag_ms)[used])
+    observed = np.bincount(bin_trial, weights=boosted[used])
     closed_form = np.sqrt(np.mean(((observed - expected) ** 2 - expected) / expected ** 2))
     assert result.trial_log_gain_sd == pytest.approx(closed_form, rel=1e-12)
     assert 0.3 < result.trial_log_gain_sd < 0.5

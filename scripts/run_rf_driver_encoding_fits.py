@@ -7,10 +7,10 @@ with an explicit status and no estimate. Writes under ``<output_analysed_dir>/en
 Gate rule per session (model variant without temporal smear, every anchor):
 
 * ``field``  : G-dir recovers the lag and the direction offset. Required for any estimate.
-* ``gamma_u``: G-null rejection rate within its limit for every anchor and G-rec median in range.
-  If G-block's rejection rate is above its limit the slope is kept with the label
-  ``not separable from within-block gain change``.
-* ``gamma_v`` is never reported: the gate shows no session in which it is recoverable.
+* ``gamma_u`` and ``gamma_v`` are never reported: the gate's verdict is ``speed-slope not
+  calibrated`` (the null rejection rate depends on the reference anchor and exceeds its pooled
+  limit), and the across-axis slope is not recoverable in any session. Both columns carry the
+  status ``not_calibrated`` and no number, in the parameter table and in the interval table.
 
 Per fitted session and variant: point estimates, fit status, Hessian verdicts, lag profile,
 residual-map diagnostic, trial dispersion, and the block-level uncertainty its block count
@@ -40,6 +40,7 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, load_encoding_config
 from analysis.rf_drivers.encoding_gate import fit_row, restored_fit
 from analysis.rf_drivers.encoding_inference import (
+    NOT_CALIBRATED_LABEL,
     IntervalKind,
     block_bootstrap,
     interval_kind,
@@ -68,16 +69,12 @@ def gate_verdicts(criteria: pd.DataFrame, sessions: list) -> pd.DataFrame:
     for session_id in sessions:
         if session_id not in set(criteria["session_id"]):
             rows.append({"session_id": session_id, "gate_field": False, "gate_gamma_u": False,
-                         "gamma_u_label": "", "gate_note": "excluded from the gate: not identifiable in the design pilot"})
+                         "gamma_u_label": NOT_CALIBRATED_LABEL,
+                         "gate_note": "excluded from the gate: not identifiable in the design pilot"})
             continue
         field = all_pass(session_id, ("direction_median_lag_error_ms", "direction_median_offset_error_mm"))
-        slope = field and all_pass(session_id, ("null_rejection_rate_gamma_u", "recovery_median_gamma_u"))
-        block = all_pass(session_id, ("block_rejection_rate_gamma_u",))
-        rows.append({
-            "session_id": session_id, "gate_field": field, "gate_gamma_u": slope,
-            "gamma_u_label": ("association with instructed speed level (ascending within block); not separable "
-                              "from a temporal smear" + ("" if block else "; not separable from within-block gain change"))
-            if slope else "", "gate_note": "" if field else "G-dir criteria failed"})
+        rows.append({"session_id": session_id, "gate_field": field, "gate_gamma_u": False,
+                     "gamma_u_label": NOT_CALIBRATED_LABEL, "gate_note": "" if field else "G-dir criteria failed"})
     return pd.DataFrame(rows)
 
 
@@ -165,11 +162,9 @@ def main(argv=None) -> None:
                                   if kind is IntervalKind.NONE else "fit_not_converged"})
             continue
         own = refits.loc[(refits["session_id"] == row["session_id"]) & (refits["smear"] == row["smear"])]
-        if (own["status"] == FitStatus.CONVERGED.value).sum() < 2:
-            interval_rows.append({**base, "parameter": "all", "interval_kind": "too_few_converged_refits",
-                                  "n_refits": len(own)})
-            continue
-        interval_rows += summarise_refits(own, kind, settings.inference.reference_central_mass).assign(**base).to_dict("records")
+        interval_rows += summarise_refits(
+            own, kind, settings.inference.reference_central_mass,
+            settings.inference.min_usable_refit_share).assign(**base).to_dict("records")
     intervals = pd.DataFrame(interval_rows)
     intervals.to_csv(out_dir / "block_intervals.csv", index=False)
 
@@ -188,14 +183,11 @@ def main(argv=None) -> None:
                       "status_detail": row["status_detail"], "at_bound": row["at_bound"]}
             if row["status"] == FitStatus.CONVERGED.value:
                 record.update({name: row[name] for name in estimate_columns})
-                record["gamma_v"] = np.nan
-                record["gamma_v_status"] = "not_identified_gate"
-                if not verdict["gate_gamma_u"]:
-                    record["gamma_u"] = np.nan
-                    record["gamma_u_status"] = "not_identified_gate"
-                else:
-                    record["gamma_u_status"] = verdict["gamma_u_label"]
-                record.update({key: row[key] for key in row.index if key.startswith(("verdict_", "se_", "residual_"))})
+                for name in ("gamma_u", "gamma_v"):
+                    record[name] = np.nan
+                    record[f"{name}_status"] = NOT_CALIBRATED_LABEL
+                record.update({key: row[key] for key in row.index
+                               if key.startswith(("verdict_", "se_", "residual_")) and "gamma" not in key})
                 record.update({"parametric_field_inadequate": row["parametric_field_inadequate"],
                                "trial_log_gain_sd": row["trial_log_gain_sd"], "log_likelihood": row["log_likelihood"],
                                "n_blocks": row["n_blocks"], "n_strokes": row["n_strokes"], "n_spikes": row["n_spikes"]})

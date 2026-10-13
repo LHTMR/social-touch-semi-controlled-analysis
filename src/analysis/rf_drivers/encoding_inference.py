@@ -10,8 +10,13 @@ session's own trajectories, with a trial gain noise, each refitted. The observed
 estimate is placed in that distribution. It is a calibration under the model's
 assumptions.
 
-A refit that does not converge is kept in the returned table with its status and
-left out of every interval; the number left out is part of the summary.
+Every block refit re-estimates the lag over the whole grid. A refit that does not
+converge is kept in the returned table with its status and left out of every
+interval. A value that sits on a bound (or a lag on the edge of its grid) is not
+an estimate and never enters an interval. An interval is given only when enough
+refits are usable (``inference.min_usable_refit_share``; every refit for a
+leave-one-block-out range). No interval is given for the two width slopes: the
+simulation gate found no calibrated statement on them (``not_calibrated``).
 """
 
 from __future__ import annotations
@@ -39,6 +44,17 @@ REPORTED_PARAMETERS: tuple[str, ...] = (
     "mu_u_mm", "mu_v_mm", "s_u0_mm", "s_v0_mm", "gamma_u", "gamma_v", "theta_deg", "baseline_hz",
     "kappa_mm", "lag_ms", "smear_ms",
 )
+
+
+#: Reported parameter -> the optimiser parameter whose bound makes it a non-estimate.
+BOUND_OF: dict = {
+    "mu_u_mm": "mu_u", "mu_v_mm": "mu_v", "s_u0_mm": "ln_su0", "s_v0_mm": "ln_sv0", "gamma_u": "gamma_u",
+    "gamma_v": "gamma_v", "theta_deg": "theta", "baseline_hz": "ln_b", "kappa_mm": "kappa", "smear_ms": "ln_T",
+}
+#: Parameters on which the gate allows no calibrated statement: no interval is written for them.
+NOT_CALIBRATED: tuple[str, ...] = ("gamma_u", "gamma_v")
+NOT_CALIBRATED_LABEL = "not_calibrated"
+INSUFFICIENT_LABEL = "too_few_usable_refits"
 
 
 class IntervalKind(Enum):
@@ -87,19 +103,23 @@ def select_blocks(frames: StrokeFrames, blocks: list) -> StrokeFrames:
 
 def _row(fit: EncodingFit, **extra) -> dict:
     parameters = fit.parameters
-    return {**extra, "status": fit.status.value, **{name: parameters[name] for name in REPORTED_PARAMETERS}}
+    lags = fit.lag_profile["lag_ms"].to_numpy()
+    return {**extra, "status": fit.status.value, **{name: parameters[name] for name in REPORTED_PARAMETERS},
+            "at_bound": "/".join(fit.at_bound), "n_lags_profiled": len(lags),
+            "lag_on_grid_edge": bool(len(lags) > 1 and fit.lag_ms in (lags.min(), lags.max()))}
 
 
 def _refit_blocks(frames: StrokeFrames, blocks: list, fit: EncodingFit, settings: EncodingConfig,
                   rng: np.random.Generator) -> EncodingFit:
     data = build_encoding_data(select_blocks(frames, blocks), tuple(settings.model.lag_grid_ms))
     held = {name: value for name, value in fit.fixed.items()}
-    return fit_encoding_model(data, settings, smear=fit.smear, rng=rng, fixed=held, fixed_lag_ms=fit.lag_ms)
+    # The lag is profiled again: a refit at the fit's lag would give the lag no interval.
+    return fit_encoding_model(data, settings, smear=fit.smear, rng=rng, fixed=held)
 
 
 def block_bootstrap(frames: StrokeFrames, fit: EncodingFit, settings: EncodingConfig,
                     rng: np.random.Generator, n_replicates: int) -> pd.DataFrame:
-    """Refits on blocks drawn with replacement, at the lag of *fit*. One row per replicate."""
+    """Refits on blocks drawn with replacement, the lag profiled again in each. One row per replicate."""
     fit.require_converged()
     blocks = sorted(frames.strokes["block_order_id"].unique())
     kind = interval_kind(len(blocks), settings.inference)
@@ -117,7 +137,7 @@ def block_bootstrap(frames: StrokeFrames, fit: EncodingFit, settings: EncodingCo
 
 def leave_one_block_out(frames: StrokeFrames, fit: EncodingFit, settings: EncodingConfig,
                         rng: np.random.Generator) -> pd.DataFrame:
-    """Refits with each block left out in turn, at the lag of *fit*. One row per left-out block."""
+    """Refits with each block left out in turn, the lag profiled again in each. One row per left-out block."""
     fit.require_converged()
     blocks = sorted(frames.strokes["block_order_id"].unique())
     if len(blocks) < 2:
@@ -129,27 +149,52 @@ def leave_one_block_out(frames: StrokeFrames, fit: EncodingFit, settings: Encodi
     return pd.DataFrame(rows)
 
 
-def summarise_refits(refits: pd.DataFrame, kind: IntervalKind, central_mass: float) -> pd.DataFrame:
+def summarise_refits(refits: pd.DataFrame, kind: IntervalKind, central_mass: float,
+                     min_usable_share: float) -> pd.DataFrame:
     """Per parameter: interval kind, bounds, and how many refits entered.
 
     Percentiles for the block bootstrap, minimum and maximum for the
-    leave-one-block-out range. Only converged refits enter.
+    leave-one-block-out range. A refit is usable for a parameter when it
+    converged and that parameter is not on a bound (for the lag: not on the edge
+    of its grid). The bootstrap needs at least *min_usable_share* of the refits,
+    the leave-one-block-out range every one of them; otherwise the row carries
+    ``too_few_usable_refits`` and no bounds. The width slopes carry
+    ``not_calibrated`` and no bounds.
     """
     if kind is IntervalKind.NONE:
         raise ValueError("No interval is defined for IntervalKind.NONE.")
-    usable = refits.loc[refits["status"] == FitStatus.CONVERGED.value]
-    if len(usable) < 2:
-        raise ValueError(f"Only {len(usable)} of {len(refits)} refits converged; no interval can be given.")
+    for column in ("status", "at_bound", "lag_on_grid_edge", *REPORTED_PARAMETERS):
+        if column not in refits.columns:
+            raise ValueError(f"Refit table lacks column {column!r}.")
+    if len(refits) < 2:
+        raise ValueError(f"{len(refits)} refit(s): no interval can be given.")
+    converged = (refits["status"] == FitStatus.CONVERGED.value).to_numpy()
+    on_bound = [set(str(names).split("/")) if isinstance(names, str) else set() for names in refits["at_bound"]]
+    needed = (len(refits) if kind is IntervalKind.LEAVE_ONE_BLOCK_OUT
+              else max(2, int(np.ceil(min_usable_share * len(refits)))))
     tail = 100.0 * (1.0 - central_mass) / 2.0
     rows = []
     for name in REPORTED_PARAMETERS:
-        values = usable[name].to_numpy(dtype=np.float64)
+        base = {"parameter": name, "n_refits": len(refits)}
+        if name in NOT_CALIBRATED:
+            rows.append({**base, "interval_kind": NOT_CALIBRATED_LABEL, "low": np.nan, "high": np.nan,
+                         "n_refits_used": 0})
+            continue
+        if name == "lag_ms":
+            usable = converged & ~refits["lag_on_grid_edge"].to_numpy(dtype=bool)
+        else:
+            usable = converged & np.array([BOUND_OF[name] not in names for names in on_bound])
+        values = refits.loc[usable, name].to_numpy(dtype=np.float64)
+        if len(values) < needed:
+            rows.append({**base, "interval_kind": INSUFFICIENT_LABEL, "low": np.nan, "high": np.nan,
+                         "n_refits_used": len(values)})
+            continue
         if kind is IntervalKind.BLOCK_BOOTSTRAP:
             low, high = np.percentile(values, [tail, 100.0 - tail])
         else:
             low, high = values.min(), values.max()
-        rows.append({"parameter": name, "interval_kind": kind.value, "low": float(low), "high": float(high),
-                     "n_refits": len(refits), "n_refits_used": len(usable)})
+        rows.append({**base, "interval_kind": kind.value, "low": float(low), "high": float(high),
+                     "n_refits_used": len(values)})
     return pd.DataFrame(rows)
 
 
