@@ -17,7 +17,17 @@ plain mean and spike-count rate recomputed from the frames, gated on parity
 with the stored values, mapped and described on one support), ``figures`` (PNG
 and PDF figures of the three stages before it; no window is opened),
 ``sensitivity`` (bias and spread of the descriptors against noise and touch
-count, on synthetic sessions only).
+count, on synthetic sessions only), ``surrogate`` (each neural-against-contact
+descriptor placed in its distribution under firing rotated in time, with one
+figure per neuron), ``predictor_outcome`` (each RF descriptor against neuron
+type, site, participant and skin curvature with censoring-honest statistics,
+within-neuron contrasts between touch subsets, a confounding table, figures and
+a plain-word summary; needs ``--predictor-outcome-config`` and the outputs of
+``descriptive``, ``neurons`` and ``surrogate``).
+
+Refuses to run when the checkout differs from its commit (modified or untracked
+files): every output folder gets a manifest naming the commit, the config hash
+and the hash of every input.
 
 Reads the pipeline outputs under the config's ``data_root`` and writes only
 under its ``output_analysed_dir``. ``--overwrite`` replaces existing tables.
@@ -33,11 +43,15 @@ require_own_checkout()
 
 from analysis.rf_drivers.config import load_config  # noqa: E402
 from analysis.rf_drivers.flows import (  # noqa: E402
-    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
+    require_clean_checkout,
+    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_surrogate_null, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
 )
 
-STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity")
-PARALLEL_STAGES = ("descriptive", "iff_statistics")
+from analysis.rf_drivers.predictor_outcome_flow import run_predictor_outcome  # noqa: E402
+
+STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity", "surrogate",
+          "predictor_outcome")
+PARALLEL_STAGES = ("descriptive", "iff_statistics", "surrogate")
 
 
 def main() -> None:
@@ -49,19 +63,29 @@ def main() -> None:
                         help="processes, one session each (stages 'descriptive' and 'iff_statistics')")
     parser.add_argument("--intervals", action="store_true",
                         help="block-resampling spread of every descriptor (stage 'descriptive')")
+    parser.add_argument("--predictor-outcome-config", type=Path, default=None,
+                        help="settings of the stage 'predictor_outcome' (configs/rf_driver_predictor_outcome.yaml)")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
+    commit = require_clean_checkout()
+    logging.info("[RF drivers] code commit %s", commit)
     config = load_config(arguments.config)
     if arguments.intervals and arguments.stage != "descriptive":
         parser.error("--intervals belongs to the stage 'descriptive'.")
     if (arguments.workers is not None) != (arguments.stage in PARALLEL_STAGES):
         parser.error(f"--workers is required for, and only for, the stages {PARALLEL_STAGES}.")
-    if arguments.stage == "location":
+    if (arguments.predictor_outcome_config is not None) != (arguments.stage == "predictor_outcome"):
+        parser.error("--predictor-outcome-config is required for, and only for, the stage 'predictor_outcome'.")
+    if arguments.stage == "predictor_outcome":
+        written = run_predictor_outcome(config, arguments.predictor_outcome_config, overwrite=arguments.overwrite)
+    elif arguments.stage == "location":
         written = run_location_predictors(config, overwrite=arguments.overwrite)
     elif arguments.stage == "descriptors":
         written = (run_map_descriptors(config, overwrite=arguments.overwrite),)
     elif arguments.stage == "neurons":
         written = (run_neuron_table(config, overwrite=arguments.overwrite),)
+    elif arguments.stage == "surrogate":
+        written = run_surrogate_null(config, overwrite=arguments.overwrite, n_workers=arguments.workers)
     elif arguments.stage == "sensitivity":
         written = run_descriptor_sensitivity(config, overwrite=arguments.overwrite)
     elif arguments.stage == "figures":

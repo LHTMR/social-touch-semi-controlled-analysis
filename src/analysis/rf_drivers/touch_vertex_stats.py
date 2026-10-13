@@ -293,3 +293,51 @@ def statistics_on_stored_entries(stats: TouchVertexStats, stored: SingleTouchMap
     position = np.empty(len(stored_keys), dtype=np.int64)
     position[order_stored] = order_mine
     return {code: stats.values[code][position] for code in STATISTICS}
+
+
+def spike_iff_consistency(frames: TouchFrames, sampling_rate_hz: float) -> dict:
+    """How far the spike train and the instantaneous-frequency trace of the frames agree.
+
+    The stored maps are gated on the frequency trace only; the spike-count
+    rate ``S`` reads the spike train, which no stored map checks. In the
+    recordings the frequency between two spikes is ``1 / interval`` of **those
+    two** spikes (times at their original resolution): it is written from the
+    frame after the first spike up to the frame of the second, so it does not
+    trail the firing.
+    Two properties follow, both counted inside touches (a touch boundary is a
+    jump in time):
+
+    * the frequency changes only at the frame after a spike frame
+      (``share_changes_after_spike``);
+    * at a spike that follows another spike of the same touch by ``d``
+      frames, the frequency lies between ``rate / (d + 1)`` and
+      ``rate / (d - 1)`` (any value for ``d = 1`` above ``rate / 2``): the
+      interval in frames is known to one frame (``share_intervals_consistent``).
+
+    Returns the counts and the two shares (``None`` when there is nothing to
+    count). Raises on a sampling rate that is not positive.
+    """
+    if not (np.isfinite(sampling_rate_hz) and sampling_rate_hz > 0):
+        raise ValueError(f"sampling_rate_hz must be finite and > 0, got {sampling_rate_hz}.")
+    iff, spikes = frames.frame_iff_hz, frames.frame_spikes
+    touch = np.repeat(np.arange(frames.n_touches, dtype=np.int64), frames.frame_counts)
+    same_touch = touch[1:] == touch[:-1]
+    with np.errstate(invalid="ignore"):
+        changed = same_touch & (iff[1:] != iff[:-1]) & ~(np.isnan(iff[1:]) & np.isnan(iff[:-1]))
+    n_changes = int(changed.sum())
+    n_after_spike = int(np.sum(changed & spikes[:-1]))          # change at frame k, spike at frame k - 1
+    at = np.flatnonzero(spikes)
+    usable = touch[at[1:]] == touch[at[:-1]] if len(at) > 1 else np.zeros(0, dtype=bool)
+    later, interval = at[1:][usable], (at[1:] - at[:-1])[usable].astype(np.float64)
+    value = iff[later] if len(later) else np.empty(0)
+    low = sampling_rate_hz / (interval + 1.0)
+    high = np.where(interval > 1, sampling_rate_hz / np.maximum(interval - 1.0, 1.0), np.inf)
+    with np.errstate(invalid="ignore"):
+        consistent = int(np.sum((value >= low * (1 - 1e-9)) & (value <= high * (1 + 1e-9))))
+    return {
+        "n_spikes": int(len(at)), "n_frequency_changes": n_changes,
+        "n_frequency_changes_after_spike": n_after_spike,
+        "share_changes_after_spike": (n_after_spike / n_changes) if n_changes else None,
+        "n_spike_intervals": int(len(later)), "n_spike_intervals_consistent": consistent,
+        "share_intervals_consistent": (consistent / len(later)) if len(later) else None,
+    }

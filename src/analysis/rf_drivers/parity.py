@@ -71,7 +71,7 @@ class ParityResult:
     n_defined_both: int
     n_defined_only_stored: int
     n_defined_only_rebuilt: int
-    definition_mismatch_fraction: float  # (only stored + only rebuilt) / n_vertices
+    definition_mismatch_fraction: float  # (only stored + only rebuilt) / vertices defined in either map
     max_abs_difference_hz: float         # over vertices defined in both
     vertex_of_max_difference: int        # cleaned-mesh vertex id of that difference
     max_clean_to_raw_distance_mm: float
@@ -174,7 +174,9 @@ def compare_all_map(
         n_defined_both=int(both.sum()),
         n_defined_only_stored=only_stored,
         n_defined_only_rebuilt=only_rebuilt,
-        definition_mismatch_fraction=(only_stored + only_rebuilt) / mesh.n_vertices,
+        # Relative to the vertices that hold a map, not to the whole scan: a field is a small part of it.
+        definition_mismatch_fraction=(only_stored + only_rebuilt) / max(
+            int(np.sum(both)) + only_stored + only_rebuilt, 1),
         max_abs_difference_hz=float(difference[worst]),
         vertex_of_max_difference=int(np.flatnonzero(both)[worst]),
         max_clean_to_raw_distance_mm=float(mesh.clean_to_raw_distance_mm.max()),

@@ -27,6 +27,18 @@ instead of a silent blank. The value at the centroid vertex (the region vertex
 nearest to the intensity-weighted centroid, hence always on the skin) and the
 other radii are kept as sensitivity columns.
 
+Two fitting methods are written side by side. The configured one (``jet``, a
+polynomial height fit) is stable on any skin, flat included, but reads a
+curved surface too curved as radius x curvature grows: measured on cylinders
+with 0.1 mm scan noise, +4 % at 0.5, +22 % at 1.0, +65 % at 1.5. The implicit
+quadric is unbiased there (0.99 to 1.00) and about twice as noisy at low
+curvature, and it cannot be fitted on flat skin at all (its normalisation is
+singular on a plane: status ``ill_conditioned_fit``). The jet therefore stays
+the primary column, ``rf_r_times_k1_median_<r>`` says how biased each value
+can be, and the ``_quadric`` columns give the unbiased reading where it exists.
+The ratio of k1 across radii is not written: with a biased fit it reads the
+bias, not a dependence on scale.
+
 Lower bounds
 ------------
 For every size and width descriptor ``<d>`` the row carries ``<d>`` (the
@@ -37,6 +49,7 @@ lower bound and must be plotted and read as one.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import Optional
@@ -157,11 +170,24 @@ def curvature_columns(
     tag = _tag(curvature.primary_radius_mm)
     columns[f"skin_mean_curv_{tag}"] = None if main is None else main.mean_curvature
     columns[f"skin_ball_incomplete_{tag}"] = None if main is None else bool(main.ball_incomplete)
-    over_radii = [fits[float(radius)][0] for radius in curvature.scale_ratio_radii_mm]
-    ratio_defined = all(fit is not None and fit.k1 > 0 for fit in over_radii)
-    columns["skin_k1_scale_ratio"] = (
-        max(fit.k1 for fit in over_radii) / min(fit.k1 for fit in over_radii) if ratio_defined else None)
-    columns["skin_k1_scale_ratio_defined"] = bool(ratio_defined)
+    # Radius x curvature of the primary predictor: the jet fit reads a cylinder 5 % too curved at 0.5,
+    # 23 % at 1.0 and 66 % at 1.5 (measured), so this product says how far a value can be trusted.
+    median_k1 = columns[f"rf_k1_median_{tag}"]
+    columns[f"rf_r_times_k1_median_{tag}"] = (
+        None if median_k1 is None else float(curvature.primary_radius_mm * median_k1))
+    # The other fitting method at the primary radius, beside the configured one.
+    other_method = "quadric" if curvature.method == "jet" else "jet"
+    other = dataclasses.replace(curvature, method=other_method)
+    for name, value in region_interior_curvature(surface, idx, camera_position_xyz, other,
+                                                 curvature.primary_radius_mm).items():
+        if name.startswith(("rf_interior_status", "rf_interior_fit_failure", "rf_k1_median", "rf_k2_median")):
+            columns[f"{name}_{other_method}"] = value
+    other_fit, other_status = fit_at_radii(surface, query, camera_position_xyz, other,
+                                           (curvature.primary_radius_mm,))[float(curvature.primary_radius_mm)]
+    columns[f"skin_fit_status_{tag}_{other_method}"] = other_status
+    columns[f"skin_k1_{tag}_{other_method}"] = None if other_fit is None else other_fit.k1
+    columns[f"skin_k2_{tag}_{other_method}"] = None if other_fit is None else other_fit.k2
+    columns["curvature_method"] = curvature.method
     edge_distance = boundary_distance_mm(surface, surface.points[idx])
     area = surface.vertex_area[idx]
     columns.update({
@@ -216,6 +242,13 @@ def descriptor_columns(descriptor_table: pd.DataFrame, session_id: str, contacto
             columns[f"{key}_{field}_low"] = number(row[f"{field}_low"])
             columns[f"{key}_{field}_high"] = number(row[f"{field}_high"])
     columns[f"{subset}_interval_kind"] = cell["interval_kind"].iloc[0]
+    # How well the regions are sampled (constant over the descriptors of a cell).
+    first = cell.iloc[0]
+    columns[f"{subset}_floor_touches"] = number(first["floor_touches"])
+    for side in ("neural", "contact"):
+        columns[f"{subset}_{side}_region_median_touches"] = number(first[f"{side}_region_median_touches"])
+        flag = first[f"{side}_region_near_floor"]
+        columns[f"{subset}_{side}_region_near_floor"] = None if pd.isna(flag) else bool(flag)
     return columns
 
 

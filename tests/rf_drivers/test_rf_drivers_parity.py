@@ -160,7 +160,9 @@ def test_gate_reports_a_definition_discrepancy(synthetic_dataset):
     result = compare_all_map(maps, mesh, off, **TOLERANCES)
     assert not result.passed and result.max_abs_difference_hz == 0.0
     assert result.n_defined_only_rebuilt == n_removed and result.n_defined_only_stored == 0
-    assert result.definition_mismatch_fraction == pytest.approx(n_removed / mesh.n_vertices)
+    # Relative to the vertices that hold a map (review M1): the same count weighs more than against the whole scan.
+    assert result.definition_mismatch_fraction == pytest.approx(n_removed / len(defined))
+    assert result.definition_mismatch_fraction > n_removed / mesh.n_vertices
     with pytest.raises(ValueError, match=f"in the rebuilt map only at {n_removed}"):
         require_all_map_parity(result)
     # a mismatch inside the tolerance passes, and is still reported

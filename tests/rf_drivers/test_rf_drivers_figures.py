@@ -54,7 +54,7 @@ def test_figures_are_written_off_screen_as_png_and_pdf(run):
     for subset in ("all", "tap", "stroke"):
         assert {f"across_neurons_{subset}.png", f"across_neurons_{subset}.pdf",
                 f"iff_statistics_{subset}.png", f"iff_statistics_{subset}.pdf"} <= names
-    assert all(path.stat().st_size > 5000 for path in written)
+    assert all(path.stat().st_size > 5000 for path in written if path.suffix in (".png", ".pdf"))
     with pytest.raises(FileExistsError):
         run_figures(config, overwrite=False)
 

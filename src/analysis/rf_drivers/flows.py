@@ -9,6 +9,8 @@
   stored values, then mapped and described on one support.
 * :func:`run_descriptor_sensitivity`: how much noise and the number of touches
   move each descriptor, on synthetic sessions (no experimental data is read).
+* :func:`run_surrogate_null`: the neural-against-contact comparison of every
+  cell placed in the distribution it has when the firing is rotated in time.
 * :func:`run_figures`: the figures of the three stages above, PNG and PDF.
 * :func:`run_descriptive_maps`: the descriptive layer, the smoothed neural and
   contact-exposure maps of every cell (contactor x touch subset) and their
@@ -42,23 +44,32 @@ import pandas as pd
 
 from analysis.rf_drivers.config import RFDriverConfig
 from analysis.rf_drivers.curvature import boundary_distance_mm
-from analysis.rf_drivers.describe import PRIMARY_VARIANT, SETTLED_STATISTIC, describe_session, mesh_geometry
+from analysis.rf_drivers.describe import (
+    PRIMARY_VARIANT, SETTLED_STATISTIC, CellStatus, build_cells, cell_status, describe_session, mesh_geometry,
+    session_stroke_axis, variants,
+)
 from analysis.rf_drivers.descriptor_sensitivity import additive_noise_table, sensitivity_spec, touch_count_table
 from analysis.rf_drivers.descriptors import describe_map
-from analysis.rf_drivers.io.frames import load_touch_frames
+from analysis.rf_drivers.io.frames import TouchFrames, load_touch_frames, load_touch_frames_from_depth_field
 from analysis.rf_drivers.io.mesh import SessionMesh, load_session_mesh
 from analysis.rf_drivers.io.response_fields import SUPPORT_RULES, StoredResponseFields, load_response_fields
 from analysis.rf_drivers.io.scan_cloud import ScanCloud, load_scan_cloud
 from analysis.rf_drivers.io.touch_maps import SingleTouchMaps, load_single_touch_maps
-from analysis.rf_drivers.io.touch_table import load_touch_table
+from analysis.rf_drivers.io.touch_table import SAMPLING_RATE_HZ, load_touch_table
 from analysis.rf_drivers.io.neuron_table import load_neuron_table
 from analysis.rf_drivers.simulate import simulate_session
+from analysis.rf_drivers.parity import require_all_map_parity, run_parity_gate
 from analysis.rf_drivers.location_predictors import (
     faces_facing_fraction, location_predictor_rows, require_same_mesh,
 )
+from analysis.rf_drivers.maps import contact_exposure_values
 from analysis.rf_drivers.summary import load_descriptive_maps, neuron_row
+from analysis.rf_drivers.surrogate import (
+    SurrogateStatus, cell_surrogate_rows, shifted_traces, surrogate_entry_values,
+)
 from analysis.rf_drivers.touch_vertex_stats import (
-    STATISTICS, compare_with_stored, compute_touch_vertex_stats, statistics_on_stored_entries,
+    STATISTICS, compare_with_stored, compute_touch_vertex_stats, spike_iff_consistency,
+    statistics_on_stored_entries,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,18 +92,24 @@ IFF_DESCRIPTOR_TABLE = "iff_statistic_descriptors.csv"
 IFF_AGREEMENT_TABLE = "iff_statistic_agreement.csv"
 IFF_MAP_CORRELATION_TABLE = "iff_statistic_map_correlation.csv"
 FIGURE_DIRNAME = "60_figures"
+SURROGATE_DIRNAME = "80_surrogate_null"
+SURROGATE_TABLE = "surrogate_null.csv"
+SURROGATE_CELLS_TABLE = "surrogate_cells.csv"
+SURROGATE_FIGURES_DIRNAME = "figures"
 SENSITIVITY_DIRNAME = "70_descriptor_sensitivity"
 SENSITIVITY_NOISE_TABLE = "sensitivity_additive_noise.csv"
 SENSITIVITY_TOUCH_TABLE = "sensitivity_touch_count.csv"
 #: Descriptors shown in the IFF-statistic figure.
 IFF_FIGURE_DESCRIPTORS: tuple[str, ...] = ("peak_hz", "area_0.5", "area_eff", "sigma_along", "sigma_across",
                                            "elongation")
+IFF_SPIKE_GATE_PASSED = "passed"
+IFF_SPIKE_GATE_FAILED = "failed_no_spike_rate_map"
+IFF_AGREEMENT_NOT_PRODUCED = "statistic_not_produced_for_any_neuron"
 IFF_AGREEMENT_MIN_PAIRS = 4
 IFF_AGREEMENT_OK = "ok"
 IFF_AGREEMENT_TOO_FEW = "fewer_than_4_uncensored_pairs"
 IFF_AGREEMENT_CONSTANT = "a_statistic_is_constant_over_the_pairs"
 IFF_STATUS_OK = "ok"
-IFF_STATUS_NO_FRAME_TABLE = "frame_table_absent"
 IFF_STATUS_PARITY_FAILED = "parity_failed"
 #: Descriptors whose dependence on the statistic is summarised across neurons.
 IFF_AGREEMENT_DESCRIPTORS: tuple[str, ...] = (
@@ -169,8 +186,8 @@ def run_location_predictors(config: RFDriverConfig, *, overwrite: bool) -> tuple
     Returns ``(rf_location_predictors.csv, rf_curvature_by_radius.csv)``. The map
     is the stored ``all`` map under ``config.location.region_support``.
     """
-    wide_path, radius_path = _output_paths(
-        config, LOCATION_DIRNAME, (LOCATION_TABLE, CURVATURE_BY_RADIUS_TABLE), overwrite)
+    wide_path, radius_path, _ = _output_paths(
+        config, LOCATION_DIRNAME, (LOCATION_TABLE, CURVATURE_BY_RADIUS_TABLE, MANIFEST_FILENAME), overwrite)
     wide, by_radius = [], []
     for session_id in config.session_ids:
         inputs = load_session_inputs(config, session_id)
@@ -187,6 +204,8 @@ def run_location_predictors(config: RFDriverConfig, *, overwrite: bool) -> tuple
         logger.info("[RF drivers] %s: location predictors for %d region fraction(s).", session_id, len(rows))
     pd.DataFrame(wide).to_csv(wide_path, index=False)
     pd.DataFrame(by_radius).to_csv(radius_path, index=False)
+    write_manifest(wide_path.parent, config,
+                   {sid: stored_map_inputs(config, sid) for sid in config.session_ids}, {"stage": LOCATION_DIRNAME})
     return wide_path, radius_path
 
 
@@ -229,12 +248,14 @@ def map_descriptor_rows(config: RFDriverConfig, session_id: str) -> list[dict]:
 
 def run_map_descriptors(config: RFDriverConfig, *, overwrite: bool) -> Path:
     """Write the tidy descriptor table of the stored ``all`` / ``tap`` / ``stroke`` maps."""
-    (path,) = _output_paths(config, DESCRIPTOR_DIRNAME, (DESCRIPTOR_TABLE,), overwrite)
+    path, _ = _output_paths(config, DESCRIPTOR_DIRNAME, (DESCRIPTOR_TABLE, MANIFEST_FILENAME), overwrite)
     rows = []
     for session_id in config.session_ids:
         rows.extend(map_descriptor_rows(config, session_id))
         logger.info("[RF drivers] %s: map descriptors written (%d rows so far).", session_id, len(rows))
     pd.DataFrame(rows).to_csv(path, index=False)
+    write_manifest(path.parent, config,
+                   {sid: stored_map_inputs(config, sid) for sid in config.session_ids}, {"stage": DESCRIPTOR_DIRNAME})
     return path
 
 
@@ -251,36 +272,66 @@ def file_sha256(path: Path) -> str:
 
 
 def code_commit() -> dict:
-    """Commit of this checkout and whether the working tree differs from it."""
+    """Commit of this checkout and whether the working tree differs from it (untracked files included)."""
     folder = Path(__file__).resolve().parent
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True, check=True)
-    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=folder,
-                            capture_output=True, text=True, check=True)
-    return {"commit": commit.stdout.strip(), "working_tree_modified": bool(status.stdout.strip())}
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=folder, capture_output=True, text=True, check=True)
+    changed = [line for line in status.stdout.splitlines() if line.strip()]
+    return {"commit": commit.stdout.strip(), "working_tree_modified": bool(changed), "changed_paths": changed}
+
+
+def require_clean_checkout() -> str:
+    """The commit of this checkout; raises when a tracked file is modified or a file is untracked.
+
+    Called by the entry points that write results (the script and the DAG
+    flow), so that every table can be traced to one commit.
+    """
+    state = code_commit()
+    if state["working_tree_modified"]:
+        raise ValueError(
+            f"The checkout differs from commit {state['commit'][:10]} ({len(state['changed_paths'])} path(s), first: "
+            f"{state['changed_paths'][0]!r}); results are only written from a committed tree.")
+    return state["commit"]
+
+
+_HASHES: dict[tuple[str, int, int], str] = {}
+
+
+def _input_entry(path: Path) -> dict:
+    stat = path.stat()
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    if key not in _HASHES:
+        _HASHES[key] = file_sha256(path)
+    return {"path": str(path), "size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sha256": _HASHES[key]}
 
 
 def write_manifest(folder: Path, config: RFDriverConfig, inputs: dict[str, list[Path]], extra: dict) -> Path:
-    """``run_manifest.json``: the code, the config and the inputs a folder's tables were made from.
+    """``run_manifest.json``: the code, the config and the inputs a folder's files were made from.
 
-    Inputs are identified by size and modification time, and by sha256 when
-    smaller than 64 MB (the 1 kHz series and the frame-level files are not hashed).
+    Every input is identified by size, modification time and sha256.
     """
-    described = {}
-    for session_id, paths in inputs.items():
-        entries = []
-        for path in paths:
-            stat = path.stat()
-            entry = {"path": str(path), "size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-            if stat.st_size < (1 << 26):
-                entry["sha256"] = file_sha256(path)
-            entries.append(entry)
-        described[session_id] = entries
+    described = {group: [_input_entry(Path(path)) for path in paths] for group, paths in inputs.items()}
     manifest = {"code": code_commit(), "config_sha256": hashlib.sha256(repr(config).encode("utf-8")).hexdigest(),
                 "config": repr(config), "inputs": described, **extra}
     path = folder / MANIFEST_FILENAME
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=1)
     return path
+
+
+def _map_sessions(function, jobs: list, n_workers: int):
+    """Results of ``function`` over ``jobs`` in order; the worker pool is closed however the loop ends."""
+    if n_workers == 1:
+        yield from map(function, jobs)
+        return
+    with ProcessPoolExecutor(max_workers=n_workers) as executor:
+        yield from executor.map(function, jobs)
+
+
+def stored_map_inputs(config: RFDriverConfig, session_id: str) -> list[Path]:
+    return [config.slim_uv_npz(session_id), config.raw_vertices_npy(session_id),
+            config.response_fields_npz(session_id), config.single_touch_summary_json(session_id),
+            config.scan_ply(session_id), config.scan_camera_frame_ply(session_id)]
 
 
 def load_touch_inputs(config: RFDriverConfig, session_id: str) -> tuple[SingleTouchMaps, SessionMesh, pd.DataFrame]:
@@ -319,6 +370,8 @@ def descriptive_settings(config: RFDriverConfig):
 
 def _descriptive_session(arguments: tuple[RFDriverConfig, str, bool]) -> tuple[str, list[dict], list[dict], dict]:
     config, session_id, with_intervals = arguments
+    # Gate: the stored 'all' map must be the mean of the per-touch values read here, or nothing is described.
+    require_all_map_parity(run_parity_gate(config, session_id))
     maps, mesh, touch_table = load_touch_inputs(config, session_id)
     cells, rows, arrays = describe_session(
         session_id, maps, touch_table, mesh_geometry(mesh), config.descriptive_maps, descriptive_settings(config),
@@ -346,19 +399,13 @@ def run_descriptive_maps(
     maps_dir.mkdir(exist_ok=True)
     jobs = [(config, session_id, with_intervals) for session_id in config.session_ids]
     cells, rows = [], []
-    if n_workers == 1:
-        results = map(_descriptive_session, jobs)
-    else:
-        executor = ProcessPoolExecutor(max_workers=n_workers)
-        results = executor.map(_descriptive_session, jobs)
+    results = _map_sessions(_descriptive_session, jobs, n_workers)
     for session_id, session_cells, session_rows, arrays in results:
         cells.extend(session_cells)
         rows.extend(session_rows)
         np.savez_compressed(map_paths[session_id], **arrays)
         logger.info("[RF drivers] %s: %d cells, %d descriptor rows.", session_id, len(session_cells),
                     len(session_rows))
-    if n_workers > 1:
-        executor.shutdown()
     pd.DataFrame(cells).to_csv(cells_path, index=False)
     pd.DataFrame(rows).to_csv(table_path, index=False)
     write_manifest(cells_path.parent, config,
@@ -421,19 +468,42 @@ def run_neuron_table(config: RFDriverConfig, *, overwrite: bool) -> Path:
 # IFF-statistic axis
 # ---------------------------------------------------------------------------
 
+FRAME_SOURCE_CACHE = "playback_cache"
+FRAME_SOURCE_DEPTH_FIELD = "depth_field_and_prepared_series"
+
+
+def frame_source(config: RFDriverConfig, session_id: str) -> str:
+    """Which files a session's frames are read from, as the config declares; raises when the disk disagrees."""
+    cache = config.frame_table_npz(session_id)
+    listed = session_id in config.iff_statistics.sessions_read_from_depth_field
+    if listed != (not cache.is_file()):
+        raise ValueError(
+            f"{session_id}: frame table {'exists' if cache.is_file() else 'is absent'} ({cache}) but the session "
+            f"is {'' if listed else 'not '}listed in iff_statistics.sessions_read_from_depth_field.")
+    return FRAME_SOURCE_DEPTH_FIELD if listed else FRAME_SOURCE_CACHE
+
+
+def frame_inputs(config: RFDriverConfig, session_id: str) -> list[Path]:
+    if frame_source(config, session_id) == FRAME_SOURCE_CACHE:
+        return [config.frame_table_npz(session_id)]
+    return [config.prepared_csv(session_id)] + sorted(config.depth_blocks_dir(session_id).glob("*.parquet"))
+
+
+def session_touch_frames(config: RFDriverConfig, session_id: str, n_vertices: int) -> TouchFrames:
+    """The frame table of a session from the source its config entry names."""
+    expected = config.expected_n_touches(session_id)
+    if frame_source(config, session_id) == FRAME_SOURCE_CACHE:
+        return load_touch_frames(config.frame_table_npz(session_id), session_id=session_id, n_vertices=n_vertices,
+                                 expected_n_touches=expected)
+    return load_touch_frames_from_depth_field(
+        config.prepared_csv(session_id), config.depth_blocks_dir(session_id), session_id=session_id,
+        n_vertices=n_vertices, expected_n_touches=expected)
+
+
 def _iff_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, dict, list[dict], list[dict], dict]:
     """Gate row, descriptor rows, map-correlation rows and maps of one session."""
     config, session_id = arguments
     settings = config.iff_statistics
-    cache = config.frame_table_npz(session_id)
-    listed_absent = session_id in settings.sessions_without_frame_table
-    if listed_absent != (not cache.is_file()):
-        raise ValueError(
-            f"{session_id}: frame table {'exists' if cache.is_file() else 'is absent'} ({cache}) but the session "
-            f"is {'' if listed_absent else 'not '}listed in iff_statistics.sessions_without_frame_table.")
-    if listed_absent:
-        return session_id, {"session_id": session_id, "status": IFF_STATUS_NO_FRAME_TABLE}, [], [], {}
-
     maps, mesh, touch_table = load_touch_inputs(config, session_id)
     stored_max = load_single_touch_maps(
         config.single_touch_maps_npz_of(session_id, "max"), config.single_touch_summary_json(session_id),
@@ -443,12 +513,12 @@ def _iff_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, dict, list
         expected_n_touches=config.expected_n_touches(session_id), value_range=config.plausible_ranges.iff_hz)
     if maps.iff_metric != "mean":
         raise ValueError(f"The IFF-statistic axis needs iff_metric 'mean' as the settled statistic, got {maps.iff_metric!r}.")
-    frames = load_touch_frames(cache, session_id=session_id, n_vertices=maps.n_vertices,
-                               expected_n_touches=config.expected_n_touches(session_id))
+    frames = session_touch_frames(config, session_id, maps.n_vertices)
     stats = compute_touch_vertex_stats(frames, config.expected_depth_weight_alpha,
                                        max_entries_per_chunk=settings.max_entries_per_chunk)
     parity = compare_with_stored(stats, maps, stored_max, tolerance_hz=settings.parity_tolerance_hz)
     gate = {"session_id": session_id, "status": IFF_STATUS_OK if parity.passed else IFF_STATUS_PARITY_FAILED,
+            "frame_source": frame_source(config, session_id),
             "n_frames": frames.n_frames, "n_contact_entries": int(len(frames.entry_vertex)),
             "n_no_estimate_nan": stats.n_no_estimate_nan,
             **{name: getattr(parity, name) for name in parity.__dataclass_fields__ if name != "session_id"},
@@ -460,6 +530,19 @@ def _iff_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, dict, list
     values = statistics_on_stored_entries(stats, maps)
     # The settled statistic is the stored one; its recomputation has just been shown equal to it.
     statistics = {SETTLED_STATISTIC: maps.values, **{code: values[code] for code in STATISTICS if code != "W"}}
+    # The spike train is checked against the frequency trace the parity gate has just validated. The
+    # sampling rate is the one the touch-table loader holds the session's series to (it raises otherwise).
+    check = spike_iff_consistency(frames, SAMPLING_RATE_HZ)
+    spikes_agree = (
+        check["share_changes_after_spike"] is not None and check["share_intervals_consistent"] is not None
+        and check["share_changes_after_spike"] >= settings.min_share_changes_after_spike
+        and check["share_intervals_consistent"] >= settings.min_share_intervals_consistent)
+    gate.update({**check, "sampling_rate_hz": SAMPLING_RATE_HZ,
+                 "spike_rate_gate": IFF_SPIKE_GATE_PASSED if spikes_agree else IFF_SPIKE_GATE_FAILED})
+    if not spikes_agree:
+        logger.error("[RF drivers] %s: spikes and frequency trace disagree (%s); no spike-rate map.",
+                     session_id, check)
+        del statistics["S"]
     layer = dataclasses.replace(config.descriptive_maps, cell_families=("gesture",), sensitivity_families=(),
                                 interval_families=())
     geometry = mesh_geometry(mesh)
@@ -474,7 +557,7 @@ def _iff_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, dict, list
         support = arrays[prefix + "support"]
         area = geometry.vertex_area_mm2[support]
         reference = arrays[prefix + "neural"][support]
-        for code in STATISTICS[1:]:
+        for code in [name for name in STATISTICS[1:] if name in statistics]:
             other = arrays[prefix + f"neural_{code}"][support]
             correlations.append({
                 "session_id": session_id, "contactor": cell["contactor"], "subset": cell["subset"],
@@ -527,6 +610,13 @@ def iff_agreement_table(rows: pd.DataFrame, *, contactor: str, subset: str) -> p
             raise ValueError(f"Descriptor {name!r} is missing from the IFF-statistic rows.")
         table, kind = values.xs(name, level="descriptor"), kinds.xs(name, level="descriptor")
         for code in STATISTICS[1:]:
+            if code not in table.columns:
+                out.append({"contactor": contactor, "subset": subset, "descriptor": name, "statistic": code,
+                            "n_pairs_defined": 0, "n_pairs_used": 0, "status": IFF_AGREEMENT_NOT_PRODUCED,
+                            "spearman_across_neurons": None,
+                            "change": "difference" if name in ("n_hotspots", "n_satellites") else "log_ratio",
+                            "change_median": None, "change_min": None, "change_max": None})
+                continue
             defined = table[[SETTLED_STATISTIC, code]].dropna()
             plain = (kind.loc[defined.index, SETTLED_STATISTIC] == "none") & (kind.loc[defined.index, code] == "none")
             used = defined[plain]
@@ -576,8 +666,7 @@ def run_iff_statistics(config: RFDriverConfig, *, overwrite: bool, n_workers: in
     maps_dir.mkdir(exist_ok=True)
     jobs = [(config, session_id) for session_id in config.session_ids]
     gates, rows, correlations = [], [], []
-    executor = ProcessPoolExecutor(max_workers=n_workers) if n_workers > 1 else None
-    results = map(_iff_session, jobs) if executor is None else executor.map(_iff_session, jobs)
+    results = _map_sessions(_iff_session, jobs, n_workers)
     for session_id, gate, session_rows, session_correlations, arrays in results:
         gates.append(gate)
         rows.extend(session_rows)
@@ -586,8 +675,6 @@ def run_iff_statistics(config: RFDriverConfig, *, overwrite: bool, n_workers: in
             np.savez_compressed(map_paths[session_id], **arrays)
         logger.info("[RF drivers] %s: IFF-statistic axis %s (%d descriptor rows).", session_id, gate["status"],
                     len(session_rows))
-    if executor is not None:
-        executor.shutdown()
     pd.DataFrame(gates).to_csv(gate_path, index=False)
     table = pd.DataFrame(rows)
     table.to_csv(table_path, index=False)
@@ -598,11 +685,10 @@ def run_iff_statistics(config: RFDriverConfig, *, overwrite: bool, n_workers: in
     agreement = pd.concat([iff_agreement_table(table, contactor=layer.table_contactor, subset=name)
                            for name in ("all", "tap", "stroke")], ignore_index=True)
     agreement.to_csv(agreement_path, index=False)
-    used = [sid for sid in config.session_ids if sid not in config.iff_statistics.sessions_without_frame_table]
     write_manifest(gate_path.parent, config,
-                   {sid: descriptive_inputs(config, sid) + [config.frame_table_npz(sid),
-                                                           config.single_touch_maps_npz_of(sid, "max")]
-                    for sid in used}, {"stage": IFF_DIRNAME})
+                   {sid: descriptive_inputs(config, sid) + frame_inputs(config, sid)
+                    + [config.single_touch_maps_npz_of(sid, "max")] for sid in config.session_ids},
+                   {"stage": IFF_DIRNAME})
     return gate_path, table_path, agreement_path, maps_dir
 
 
@@ -647,6 +733,8 @@ def run_figures(config: RFDriverConfig, *, overwrite: bool) -> list[Path]:
         raise ValueError(f"The neuron table does not cover session(s) {absent}.")
     folder = config.output_dir(FIGURE_DIRNAME)
     folder.mkdir(parents=True, exist_ok=True)
+    if (folder / MANIFEST_FILENAME).exists() and not overwrite:
+        raise FileExistsError(f"Output file already exists and overwrite is False: {folder / MANIFEST_FILENAME}")
     layer = config.descriptive_maps
     radius_tag = f"r{config.curvature.primary_radius_mm:g}"
     written: list[Path] = []
@@ -683,6 +771,11 @@ def run_figures(config: RFDriverConfig, *, overwrite: bool) -> list[Path]:
         figure = iff_statistic_figure(iff_rows, neurons, contactor=layer.table_contactor, subset=subset,
                                       descriptors=IFF_FIGURE_DESCRIPTORS)
         written += save_figure(figure, folder, f"iff_statistics_{subset}", overwrite=overwrite)
+    tables = [source / DESCRIPTIVE_CELLS_TABLE, source / DESCRIPTIVE_TABLE,
+              config.output_dir(NEURON_DIRNAME) / NEURON_TABLE, config.output_dir(IFF_DIRNAME) / IFF_DESCRIPTOR_TABLE]
+    maps_used = [source / DESCRIPTIVE_MAPS_DIRNAME / f"{sid}_descriptive_maps.npz" for sid in config.session_ids]
+    written.append(write_manifest(folder, config, {"tables": tables, "maps": maps_used},
+                                  {"stage": FIGURE_DIRNAME}))
     return written
 
 
@@ -720,3 +813,109 @@ def run_descriptor_sensitivity(config: RFDriverConfig, *, overwrite: bool) -> tu
     logger.info("[RF drivers] touch-count sensitivity written.")
     write_manifest(noise_path.parent, config, {}, {"stage": SENSITIVITY_DIRNAME, "data": "synthetic only"})
     return noise_path, touch_path
+
+
+# ---------------------------------------------------------------------------
+# Surrogate null
+# ---------------------------------------------------------------------------
+
+def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list[dict], list[dict]]:
+    """Cell rows (status, counts) and quantity rows of one session, for every configured shift domain."""
+    config, session_id = arguments
+    settings, layer = config.surrogate_null, config.descriptive_maps
+    source = frame_source(config, session_id)
+    maps, mesh, touch_table = load_touch_inputs(config, session_id)
+    geometry = mesh_geometry(mesh)
+    cells = build_cells(touch_table, maps, settings.families)
+    frames = session_touch_frames(config, session_id, maps.n_vertices)
+    contact_values = contact_exposure_values(maps)
+    axis = session_stroke_axis(touch_table, maps, geometry).axis_chart
+    map_settings = variants(layer)[0].settings
+    descriptor_settings = descriptive_settings(config)
+    cell_rows, rows = [], []
+    domains = (settings.shift_domain, *settings.shift_domains_also)
+    finite = bool(np.all(np.isfinite(frames.frame_iff_hz)))
+    all_traces, all_values = {}, None
+    if finite:
+        # Every domain in one pass over the frames: the traces side by side, the values split afterwards.
+        for position, domain in enumerate(domains):
+            rng = np.random.default_rng([settings.seed, config.session_ids.index(session_id), position])
+            all_traces[domain] = shifted_traces(
+                frames, domain=domain, min_shift_frames=settings.min_shift_ms,
+                n_surrogates=settings.n_surrogates, rng=rng)
+        all_values = surrogate_entry_values(
+            frames, maps, np.hstack([all_traces[domain].iff_hz for domain in domains]),
+            config.expected_depth_weight_alpha,
+            max_entries_per_chunk=config.iff_statistics.max_entries_per_chunk,
+            zero_shift_tolerance_hz=settings.zero_shift_tolerance_hz)
+    for position, domain in enumerate(domains):
+        base = {"session_id": session_id, "frame_source": source, "shift_domain": domain,
+                "is_primary_domain": position == 0, "min_shift_ms": settings.min_shift_ms,
+                "n_surrogates": settings.n_surrogates}
+
+        def cell_row(cell, status: str, _base=base, **more) -> dict:
+            return {**_base, "contactor": cell.contactor, "subset": cell.subset, "family": cell.family,
+                    "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), "surrogate_status": status,
+                    "shortest_block_domain_ms": None, "n_touches_left_unshifted": None, **more}
+
+        if not finite:
+            cell_rows.extend(cell_row(cell, SurrogateStatus.MISSING_FREQUENCY.value) for cell in cells)
+            continue
+        traces = all_traces[domain]
+        values = all_values[:, position * settings.n_surrogates:(position + 1) * settings.n_surrogates]
+        for cell in cells:
+            more = {"shortest_block_domain_ms": min(traces.domain_frames[int(block)] for block in cell.blocks),
+                    "n_touches_left_unshifted": traces.n_touches_left_unshifted}
+            if cell_status(cell, layer) is not CellStatus.OK:
+                cell_rows.append(cell_row(cell, SurrogateStatus.CELL_NOT_DESCRIBED.value, **more))
+                continue
+            status, quantity_rows = cell_surrogate_rows(
+                maps, contact_values, values, traces.short_blocks, cell, geometry, axis, map_settings,
+                descriptor_settings, level=settings.band_level)
+            cell_rows.append(cell_row(cell, status.value, **more))
+            rows.extend({**base, "contactor": cell.contactor, "subset": cell.subset, "n_touches": cell.n_touches,
+                         "n_blocks": len(cell.blocks), **row} for row in quantity_rows)
+            logger.info("[RF drivers] %s: surrogate null (%s) of %s / %s: %s.", session_id, domain,
+                        cell.contactor, cell.subset, status.value)
+    return session_id, cell_rows, rows
+
+
+def run_surrogate_null(config: RFDriverConfig, *, overwrite: bool, n_workers: int) -> tuple[Path, Path, Path]:
+    """Write the surrogate table, the cell status table and one figure per neuron.
+
+    Returns ``(surrogate_null.csv, surrogate_cells.csv, figures folder)``. The
+    frames come from the source the config names for the session; with no shift
+    they must reproduce the stored per-touch values, or the run stops.
+    """
+    from analysis.rf_drivers.figures import save_figure, surrogate_figure
+
+    if n_workers < 1:
+        raise ValueError(f"n_workers must be >= 1, got {n_workers}.")
+    table_path, cells_path, _ = _output_paths(
+        config, SURROGATE_DIRNAME, (SURROGATE_TABLE, SURROGATE_CELLS_TABLE, MANIFEST_FILENAME), overwrite)
+    figure_dir = table_path.parent / SURROGATE_FIGURES_DIRNAME
+    figure_dir.mkdir(exist_ok=True)
+    jobs = [(config, session_id) for session_id in config.session_ids]
+    results = _map_sessions(_surrogate_session, jobs, n_workers)
+    cell_rows, rows = [], []
+    for session_id, session_cells, session_rows in results:
+        cell_rows.extend(session_cells)
+        rows.extend(session_rows)
+        logger.info("[RF drivers] %s: surrogate null written for %d cell(s).", session_id,
+                    sum(1 for cell in session_cells if cell["surrogate_status"] == SurrogateStatus.OK.value))
+    pd.DataFrame(cell_rows).to_csv(cells_path, index=False)
+    table = pd.DataFrame(rows)
+    table.to_csv(table_path, index=False)
+    for session_id in config.session_ids:
+        for domain in (config.surrogate_null.shift_domain, *config.surrogate_null.shift_domains_also):
+            mine = table[(table["session_id"] == session_id) & (table["shift_domain"] == domain)] if len(
+                table) else table
+            if len(mine) == 0:
+                continue
+            figure = surrogate_figure(mine, title=f"{session_id}: observed against the rotated-firing surrogates "
+                                                  f"({domain}, {config.surrogate_null.n_surrogates} surrogates)")
+            save_figure(figure, figure_dir, f"{session_id}_surrogate_null_{domain}", overwrite=overwrite)
+    write_manifest(table_path.parent, config,
+                   {sid: descriptive_inputs(config, sid) + frame_inputs(config, sid) for sid in config.session_ids},
+                   {"stage": SURROGATE_DIRNAME})
+    return table_path, cells_path, figure_dir

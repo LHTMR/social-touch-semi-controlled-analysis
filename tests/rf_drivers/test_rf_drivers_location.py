@@ -297,7 +297,7 @@ def test_runs_write_their_tables_under_the_output_folder_only(synthetic_dataset,
 
     after = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
     written = set(after) - set(before)
-    assert all(config.output_analysed_dir.name == p.parts[0] for p in written) and len(written) == 3
+    assert all(config.output_analysed_dir.name == p.parts[0] for p in written) and len(written) == 5 and sum(p.name == "run_manifest.json" for p in written) == 2
     assert set(before) <= set(after)
 
 

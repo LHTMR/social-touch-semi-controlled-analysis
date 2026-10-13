@@ -313,7 +313,10 @@ cross_rf_drivers:
     map of the same touches and describes both, writes the across-neuron table
     with the skin curvature under each RF region, recomputes four statistics of
     the instantaneous firing frequency from the frames behind a parity gate, and
-    saves the figures. Reads the paths declared in its own config file and
+    saves the figures. Its last stage relates every RF descriptor to neuron
+    type, site, participant and skin curvature with statistics that respect
+    lower bounds, and contrasts touch subsets within each neuron (description
+    only, no test). Reads the paths declared in its own config file and
     writes only under that file's output folder; no window is opened.
 
 # ---- Viewers DAG ----

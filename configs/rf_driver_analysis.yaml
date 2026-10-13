@@ -134,8 +134,16 @@ descriptive_maps:
 iff_statistics:
   parity_tolerance_hz: 1.0e-9
   max_entries_per_chunk: 20000000
-  # No <sid>_prepared_playback_cache.npz exists for these sessions.
-  sessions_without_frame_table: ["2022-06-22_ST18-01", "2022-06-22_ST18-04"]
+  # No <sid>_prepared_playback_cache.npz exists for these sessions: their frames
+  # are read from the per-block interpolated depth fields joined to
+  # <sid>_prepared.csv on (block, block_row), and pass the same parity gate.
+  sessions_read_from_depth_field: ["2022-06-22_ST18-01", "2022-06-22_ST18-04"]
+  depth_blocks_dirname: blocks_contact_interpolated
+  # Gate of the spike-count rate S (the stored maps check the frequency trace, not the spikes):
+  # the frequency must change on the frame after a spike, and equal 1 / interval of the two
+  # spikes around it to within one frame. Below either share, S is not produced for the session.
+  min_share_changes_after_spike: 0.95
+  min_share_intervals_consistent: 0.99
 
 # Synthetic sensitivity of the descriptors (no experimental data is read): bias
 # and spread against added noise and against the number of touches behind a map,
@@ -148,6 +156,26 @@ descriptor_sensitivity:
   n_touch_replicates: 30
   n_reference_touches: 2560
   seed: 2026
+
+# Surrogate null of the neural-against-contact comparison: the neural trace is
+# rotated in time (contact trajectories kept), mapped and described as the
+# observed one. Domains: touch_contact_frames (each touch rotated on its own
+# inside its contact frames: the firing keeps its touch and loses when, along
+# the path, it occurred), contact_frames (the whole block rotated inside its
+# contact frames by at least min_shift_ms) and all_frames. A block whose domain
+# is shorter than 2 x min_shift_ms + 1 ms gives its cells a status, not a number
+# (block-level domains only). Touches are near-identical repeats, so a
+# block-level rotation displaces the hot spot instead of dissolving it: measured
+# on synthetic sessions it detects a tuned field in 0 to 3 % of cases.
+surrogate_null:
+  n_surrogates: 100
+  min_shift_ms: 10000
+  shift_domain: touch_contact_frames
+  shift_domains_also: [contact_frames]
+  families: [gesture]
+  band_level: 0.95
+  zero_shift_tolerance_hz: 1.0e-6
+  seed: 20261013
 
 # Sessions and the number of touches each must hold.
 session_touch_counts:
