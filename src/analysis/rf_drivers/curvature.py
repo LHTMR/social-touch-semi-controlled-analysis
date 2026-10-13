@@ -294,7 +294,8 @@ def _fit_implicit_quadric(P, w, q, normal, radius_mm, max_condition):
     evN = np.linalg.eigvalsh(N)
     cond = float(evN[-1] / evN[0]) if evN[0] > 0 else np.inf
     if cond > max_condition:
-        raise ValueError(
+        raise CurvatureFitError(
+            FitFailure.ILL_CONDITIONED,
             f"Ill-conditioned implicit-quadric normalisation (condition {cond:.3g} > {max_condition:.3g}) "
             f"with {n} samples in the {radius_mm} mm ball."
         )

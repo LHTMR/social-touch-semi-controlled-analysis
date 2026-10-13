@@ -67,6 +67,8 @@ from typing import Optional
 
 import numpy as np
 from numpy import ndarray
+import dataclasses
+
 from scipy.sparse import csr_matrix
 
 from analysis.rf_drivers.describe import Cell, cell_maps
@@ -74,7 +76,7 @@ from analysis.rf_drivers.descriptors import DescriptorSettings
 from analysis.rf_drivers.io.frames import TouchFrames
 from analysis.rf_drivers.io.touch_maps import SingleTouchMaps
 from analysis.rf_drivers.maps import (
-    MapSettings, MapStatus, MeshGeometry, describe_descriptive_map, descriptive_map, pair_rows,
+    DescriptiveMap, MapSettings, MeshGeometry, describe_descriptive_map, pair_rows, smoothing_operator,
 )
 from analysis.rf_drivers.touch_vertex_stats import pressed_pairs, touch_runs
 
@@ -290,6 +292,45 @@ def rank_summary(observed: Optional[float], surrogates: list, level: float) -> d
     return out
 
 
+def surrogate_smoothed_maps(
+    maps: SingleTouchMaps,
+    surrogate_values: ndarray,
+    touch_rows: ndarray,
+    geometry: MeshGeometry,
+    map_settings: MapSettings,
+    observed: DescriptiveMap,
+) -> ndarray:
+    """``(support vertices, K)`` smoothed maps of every surrogate column over one set of touches.
+
+    The same construction as :func:`~analysis.rf_drivers.maps.descriptive_map`
+    (mean over the touches per raw vertex, carried to the cleaned mesh,
+    smoothed on the support with exposure x area weights), with the exposure,
+    the support and the smoothing operator of the observed map built once for
+    all columns. ``touch_rows`` must be the distinct touches the observed map
+    was built from.
+    """
+    touch_rows = np.asarray(touch_rows)
+    if len(np.unique(touch_rows)) != len(touch_rows) or len(touch_rows) != observed.n_touches:
+        raise ValueError("touch_rows must be the distinct touches of the observed map.")
+    selected = np.zeros(maps.n_touches, dtype=bool)
+    selected[touch_rows] = True
+    used = np.flatnonzero(selected[maps.touch_index_of_entry])
+    columns = np.asarray(surrogate_values)[used]
+    if not np.all(np.isfinite(columns)):
+        raise ValueError(f"{int(np.sum(~np.isfinite(columns)))} surrogate value(s) of the cell are not finite.")
+    to_vertex = csr_matrix((np.ones(len(used), dtype=np.float32), (maps.vertex_ids[used], np.arange(len(used)))),
+                           shape=(maps.n_vertices, len(used)))
+    ids = np.flatnonzero(observed.support)
+    exposure = observed.exposure[ids].astype(np.float64)
+    if np.any(np.asarray(to_vertex.sum(axis=1)).ravel()[geometry.clean_to_raw[ids]] != exposure):
+        raise AssertionError("The observed map was not built from these touches.")
+    raw = (to_vertex @ columns)[geometry.clean_to_raw[ids]] / exposure[:, None]
+    operator = smoothing_operator(observed.support, observed.exposure * geometry.vertex_area_mm2,
+                                  geometry.points_mm, sigma_mm=map_settings.smoothing_sigma_mm,
+                                  truncate=map_settings.smoothing_truncate)
+    return operator @ raw
+
+
 def cell_surrogate_rows(
     maps: SingleTouchMaps,
     contact_values: ndarray,
@@ -324,10 +365,13 @@ def cell_surrogate_rows(
                      for row in pair_rows(observed.neural_description, observed.contact_description)}
     collected: dict[tuple[str, str], list[float]] = {quantity: [] for quantity in SURROGATE_QUANTITIES}
     n_surrogates = surrogate_values.shape[1]
+    smoothed = surrogate_smoothed_maps(maps, surrogate_values, cell.touch_rows, geometry, map_settings,
+                                       observed.neural)
+    support = observed.neural.support
     for k in range(n_surrogates):
-        neural = descriptive_map(maps, surrogate_values[:, k], cell.touch_rows, geometry, map_settings)
-        if neural.status is not MapStatus.OK:
-            raise AssertionError("A surrogate map lost the support of the observed map.")
+        values = np.full(geometry.n_vertices, np.nan)
+        values[support] = smoothed[:, k]
+        neural = dataclasses.replace(observed.neural, raw=values, smoothed=values)
         description = describe_descriptive_map(neural, geometry, axis_chart, descriptor_settings)
         rows = {row["descriptor"]: row for row in pair_rows(description, observed.contact_description)}
         for name, field in SURROGATE_QUANTITIES:

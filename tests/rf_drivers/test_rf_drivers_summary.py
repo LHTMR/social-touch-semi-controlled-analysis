@@ -189,3 +189,61 @@ def test_neuron_table_fails_fast(table_run, tmp_path):
     with pytest.raises(ValueError, match="was not described"):
         run_neuron_table(dataclasses.replace(config, descriptive_maps=other), overwrite=True)
     assert FEW_TOUCHES not in config.session_ids
+
+
+# ------------------------------------------------------------------------------ jet against implicit quadric
+@pytest.mark.parametrize("r_times_k, jet_low, jet_high", [(0.5, 1.02, 1.08), (1.0, 1.17, 1.28), (1.5, 1.55, 1.75)])
+def test_jet_reads_curved_skin_too_curved_and_the_quadric_does_not(r_times_k, jet_low, jet_high):
+    """Cylinders at radius x curvature 0.5, 1.0, 1.5 with 0.1 mm scan noise, fitted at 8 mm (10 meshes each)."""
+    from analysis.rf_drivers.curvature import estimate_curvature
+
+    radius = 8.0 / r_times_k
+    ratios = {"jet": [], "quadric": []}
+    for seed in range(10):
+        patch = make_patch("cylinder", np.random.default_rng(seed), radius_a=radius, half_width=22.0, pitch=1.2,
+                           noise_sd=0.1)
+        surface = Surface(patch.points, patch.faces)
+        centre = patch.points[int(np.argmin(np.linalg.norm(patch.chart_ab, axis=1)))]
+        for method in ratios:
+            fit = estimate_curvature(surface, centre, 8.0, np.array([0.0, 0.0, 1.0]), method=method, degree=2,
+                                     neighbourhood="euclidean", max_snap_mm=1.0, min_points=20)
+            ratios[method].append(fit.k1 * radius)
+    assert jet_low < np.mean(ratios["jet"]) < jet_high
+    assert 0.95 < np.mean(ratios["quadric"]) < 1.03
+    assert np.std(ratios["quadric"]) < 0.08
+
+
+def test_quadric_cannot_be_fitted_on_flat_skin_and_says_so(curvature):
+    from analysis.rf_drivers.curvature import CurvatureFitError, estimate_curvature
+
+    patch = make_patch("plane", np.random.default_rng(0), half_width=22.0, pitch=1.2)
+    surface = Surface(patch.points, patch.faces)
+    centre = patch.points[int(np.argmin(np.linalg.norm(patch.chart_ab, axis=1)))]
+    arguments = dict(degree=2, neighbourhood="euclidean", max_snap_mm=1.0, min_points=20)
+    assert estimate_curvature(surface, centre, 8.0, np.array([0.0, 0.0, 1.0]), method="jet", **arguments).k1 == (
+        pytest.approx(0.0, abs=1e-6))
+    with pytest.raises(CurvatureFitError) as caught:
+        estimate_curvature(surface, centre, 8.0, np.array([0.0, 0.0, 1.0]), method="quadric", **arguments)
+    assert caught.value.reason is FitFailure.ILL_CONDITIONED
+    # In the table: the jet columns hold the value, the quadric columns the status.
+    region = np.flatnonzero(np.linalg.norm(patch.chart_ab, axis=1) < 6.0)
+    columns = curvature_columns(surface, region, int(region[0]), CAMERA, curvature)
+    assert columns["curvature_method"] == "jet" and columns["rf_interior_status_r8"] == "ok"
+    assert columns["rf_interior_status_r8_quadric"] == InteriorStatus.FIT_FAILED.value
+    assert columns["rf_interior_fit_failure_r8_quadric"] == FitFailure.ILL_CONDITIONED.value
+    assert columns["rf_k1_median_r8_quadric"] is None and columns["skin_k1_r8_quadric"] is None
+    assert columns["skin_fit_status_r8_quadric"] == FitFailure.ILL_CONDITIONED.value
+    assert "skin_k1_scale_ratio" not in columns
+
+
+def test_both_methods_are_written_for_a_digit_with_the_bias_product(curvature):
+    patch, surface = cylinder_patch()
+    region = np.flatnonzero(np.linalg.norm(patch.chart_ab, axis=1) < 6.0)
+    centre = int(region[np.argmin(np.linalg.norm(patch.chart_ab[region], axis=1))])
+    columns = curvature_columns(surface, region, centre, CAMERA, curvature)
+    assert columns["rf_r_times_k1_median_r8"] == pytest.approx(8.0 * columns["rf_k1_median_r8"])
+    assert columns["rf_interior_status_r8_quadric"] == "ok"
+    # 10 mm cylinder at 8 mm: radius x curvature 0.8, where the jet is about 14 % high and the quadric is not.
+    assert columns["rf_k1_median_r8_quadric"] == pytest.approx(0.1, rel=0.03)
+    assert columns["rf_k1_median_r8"] > 1.08 * columns["rf_k1_median_r8_quadric"]
+    assert columns["skin_k1_r8_quadric"] == pytest.approx(0.1, rel=0.03)

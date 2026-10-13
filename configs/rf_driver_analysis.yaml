@@ -168,7 +168,7 @@ descriptor_sensitivity:
 # block-level rotation displaces the hot spot instead of dissolving it: measured
 # on synthetic sessions it detects a tuned field in 0 to 3 % of cases.
 surrogate_null:
-  n_surrogates: 200
+  n_surrogates: 100
   min_shift_ms: 10000
   shift_domain: touch_contact_frames
   shift_domains_also: [contact_frames]

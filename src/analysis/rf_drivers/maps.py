@@ -211,7 +211,23 @@ def smooth_on_support(
         raise ValueError(f"sigma_mm and truncate must be finite and > 0, got {sigma_mm}, {truncate}.")
 
     ids = np.flatnonzero(observed)
-    points = positions[ids]
+    smoothed = np.full(n, np.nan)
+    smoothed[ids] = smoothing_operator(observed, weights, positions, sigma_mm=sigma_mm, truncate=truncate) @ values[ids]
+    return smoothed
+
+
+def smoothing_operator(observed: ndarray, weights: ndarray, positions_mm: ndarray, *, sigma_mm: float,
+                       truncate: float):
+    """The smoothing of :func:`smooth_on_support` as a matrix over the observed vertices.
+
+    ``(m, m)`` sparse, rows summing to 1: row ``v`` holds ``k(|x_u - x_v|) w_u /
+    sum_u k(|x_u - x_v|) w_u``. Applied to the values of the observed vertices
+    (in index order) it returns their smoothed values; one operator serves
+    every map that shares the support and the weights. Inputs are validated by
+    the caller (:func:`smooth_on_support`) or must come from a map it built.
+    """
+    ids = np.flatnonzero(observed)
+    points = np.asarray(positions_mm, dtype=np.float64)[ids]
     pairs = cKDTree(points).query_pairs(truncate * sigma_mm, output_type="ndarray")
     distance = np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)
     kernel = np.exp(-0.5 * (distance / sigma_mm) ** 2)
@@ -222,10 +238,9 @@ def smooth_on_support(
          (np.concatenate([pairs[:, 0], pairs[:, 1], diagonal]), np.concatenate([pairs[:, 1], pairs[:, 0], diagonal]))),
         shape=(m, m),
     ).tocsr()
-    w = weights[ids]
-    smoothed = np.full(n, np.nan)
-    smoothed[ids] = (matrix @ (w * values[ids])) / (matrix @ w)
-    return smoothed
+    w = np.asarray(weights, dtype=np.float64)[ids]
+    weighted = matrix.multiply(w[None, :]).tocsr()
+    return weighted.multiply(1.0 / (matrix @ w)[:, None]).tocsr()
 
 
 # ---------------------------------------------------------------------------

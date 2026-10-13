@@ -833,7 +833,22 @@ def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list
     map_settings = variants(layer)[0].settings
     descriptor_settings = descriptive_settings(config)
     cell_rows, rows = [], []
-    for position, domain in enumerate((settings.shift_domain, *settings.shift_domains_also)):
+    domains = (settings.shift_domain, *settings.shift_domains_also)
+    finite = bool(np.all(np.isfinite(frames.frame_iff_hz)))
+    all_traces, all_values = {}, None
+    if finite:
+        # Every domain in one pass over the frames: the traces side by side, the values split afterwards.
+        for position, domain in enumerate(domains):
+            rng = np.random.default_rng([settings.seed, config.session_ids.index(session_id), position])
+            all_traces[domain] = shifted_traces(
+                frames, domain=domain, min_shift_frames=settings.min_shift_ms,
+                n_surrogates=settings.n_surrogates, rng=rng)
+        all_values = surrogate_entry_values(
+            frames, maps, np.hstack([all_traces[domain].iff_hz for domain in domains]),
+            config.expected_depth_weight_alpha,
+            max_entries_per_chunk=config.iff_statistics.max_entries_per_chunk,
+            zero_shift_tolerance_hz=settings.zero_shift_tolerance_hz)
+    for position, domain in enumerate(domains):
         base = {"session_id": session_id, "frame_source": source, "shift_domain": domain,
                 "is_primary_domain": position == 0, "min_shift_ms": settings.min_shift_ms,
                 "n_surrogates": settings.n_surrogates}
@@ -843,16 +858,11 @@ def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list
                     "n_touches": cell.n_touches, "n_blocks": len(cell.blocks), "surrogate_status": status,
                     "shortest_block_domain_ms": None, "n_touches_left_unshifted": None, **more}
 
-        if not np.all(np.isfinite(frames.frame_iff_hz)):
+        if not finite:
             cell_rows.extend(cell_row(cell, SurrogateStatus.MISSING_FREQUENCY.value) for cell in cells)
             continue
-        rng = np.random.default_rng([settings.seed, config.session_ids.index(session_id), position])
-        traces = shifted_traces(frames, domain=domain, min_shift_frames=settings.min_shift_ms,
-                                n_surrogates=settings.n_surrogates, rng=rng)
-        values = surrogate_entry_values(
-            frames, maps, traces.iff_hz, config.expected_depth_weight_alpha,
-            max_entries_per_chunk=config.iff_statistics.max_entries_per_chunk,
-            zero_shift_tolerance_hz=settings.zero_shift_tolerance_hz)
+        traces = all_traces[domain]
+        values = all_values[:, position * settings.n_surrogates:(position + 1) * settings.n_surrogates]
         for cell in cells:
             more = {"shortest_block_domain_ms": min(traces.domain_frames[int(block)] for block in cell.blocks),
                     "n_touches_left_unshifted": traces.n_touches_left_unshifted}
@@ -867,7 +877,6 @@ def _surrogate_session(arguments: tuple[RFDriverConfig, str]) -> tuple[str, list
                          "n_blocks": len(cell.blocks), **row} for row in quantity_rows)
             logger.info("[RF drivers] %s: surrogate null (%s) of %s / %s: %s.", session_id, domain,
                         cell.contactor, cell.subset, status.value)
-        del traces, values
     return session_id, cell_rows, rows
 
 

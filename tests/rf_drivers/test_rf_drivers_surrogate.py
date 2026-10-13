@@ -272,3 +272,25 @@ def test_surrogate_settings_refuse_invalid_values(changes, message):
     mapping.update(changes)
     with pytest.raises(ValueError, match=message):
         SurrogateSettings.from_mapping(mapping, "surrogate_null")
+
+
+def test_fast_surrogate_maps_equal_the_maps_built_one_by_one(dataset, tuned):
+    from analysis.rf_drivers.maps import descriptive_map
+    from analysis.rf_drivers.surrogate import surrogate_smoothed_maps
+
+    maps, geometry, table, frames = tuned
+    traces = shifted_traces(frames, domain="touch_contact_frames", min_shift_frames=1, n_surrogates=3,
+                            rng=np.random.default_rng(8))
+    values = surrogate_entry_values(frames, maps, traces.iff_hz, 1.0, max_entries_per_chunk=10 ** 7,
+                                    zero_shift_tolerance_hz=1e-6)
+    cell = {(c.contactor, c.subset): c for c in build_cells(table, maps, ("gesture",))}[(FINGERTIP, "all")]
+    settings = variants(dataset.descriptive_maps)[0].settings
+    observed = descriptive_map(maps, maps.values, cell.touch_rows, geometry, settings)
+    fast = surrogate_smoothed_maps(maps, values, cell.touch_rows, geometry, settings, observed)
+    assert fast.shape == (int(observed.support.sum()), 3)
+    for k in range(3):
+        slow = descriptive_map(maps, values[:, k], cell.touch_rows, geometry, settings)
+        np.testing.assert_array_equal(slow.support, observed.support)
+        np.testing.assert_allclose(fast[:, k], slow.smoothed[observed.support], rtol=1e-5, atol=1e-5)
+    with pytest.raises(ValueError, match="distinct touches of the observed map"):
+        surrogate_smoothed_maps(maps, values, cell.touch_rows[:-1], geometry, settings, observed)
