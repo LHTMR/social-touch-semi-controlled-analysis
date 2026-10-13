@@ -87,6 +87,10 @@ SENSITIVITY_TOUCH_TABLE = "sensitivity_touch_count.csv"
 #: Descriptors shown in the IFF-statistic figure.
 IFF_FIGURE_DESCRIPTORS: tuple[str, ...] = ("peak_hz", "area_0.5", "area_eff", "sigma_along", "sigma_across",
                                            "elongation")
+IFF_AGREEMENT_MIN_PAIRS = 4
+IFF_AGREEMENT_OK = "ok"
+IFF_AGREEMENT_TOO_FEW = "fewer_than_4_uncensored_pairs"
+IFF_AGREEMENT_CONSTANT = "a_statistic_is_constant_over_the_pairs"
 IFF_STATUS_OK = "ok"
 IFF_STATUS_NO_FRAME_TABLE = "frame_table_absent"
 IFF_STATUS_PARITY_FAILED = "parity_failed"
@@ -494,40 +498,59 @@ def _weighted_correlation(a, b, weights) -> float:
 def iff_agreement_table(rows: pd.DataFrame, *, contactor: str, subset: str) -> pd.DataFrame:
     """How much each descriptor changes with the statistic, across the neurons of one cell.
 
-    One row per descriptor and statistic other than the settled one: the number
-    of neurons in which both values exist, the Spearman rank correlation of the
-    descriptor across those neurons (``None`` below 3 neurons or when one side
-    is constant), and the median, minimum and maximum over neurons of
-    ``ln(value under the statistic / value under W)`` (difference for the two
-    counts). Description: no p-value.
+    One row per descriptor and statistic other than the settled one. Only the
+    neurons in which the descriptor is a plain value under **both** statistics
+    (censor kind ``none``) are compared: a lower bound or an indeterminate
+    value has no rank. ``n_pairs_defined`` counts the neurons where both values
+    exist, ``n_pairs_used`` those where both are uncensored. With fewer than
+    ``IFF_AGREEMENT_MIN_PAIRS`` used pairs, or when one side is constant,
+    ``status`` says so and no coefficient or change is written. Otherwise:
+    the Spearman rank correlation across those neurons and the median, minimum
+    and maximum of ``ln(value under the statistic / value under W)``
+    (difference for the two counts). Raises when a (neuron, descriptor,
+    statistic) is listed twice or a ratio descriptor used is not positive.
+    Description: no p-value.
     """
     cell = rows[(rows["contactor"] == contactor) & (rows["subset"] == subset) & (rows["variant"] == PRIMARY_VARIANT)]
     if len(cell) == 0:
         raise ValueError(f"No descriptor row for the cell {contactor!r} / {subset!r}.")
-    wide = cell.pivot_table(index=["session_id", "descriptor"], columns="statistic", values="neural_value",
-                            aggfunc="first")
+    index = ["session_id", "descriptor", "statistic"]
+    if cell.duplicated(index).any():
+        raise ValueError(
+            f"{int(cell.duplicated(index).sum())} (neuron, descriptor, statistic) row(s) of the cell "
+            f"{contactor!r} / {subset!r} are listed twice.")
+    keyed = cell.set_index(index)
+    values, kinds = keyed["neural_value"].unstack("statistic"), keyed["neural_censor_kind"].unstack("statistic")
     out = []
     for name in IFF_AGREEMENT_DESCRIPTORS:
-        if name not in wide.index.get_level_values("descriptor"):
+        if name not in values.index.get_level_values("descriptor"):
             raise ValueError(f"Descriptor {name!r} is missing from the IFF-statistic rows.")
-        table = wide.xs(name, level="descriptor")
+        table, kind = values.xs(name, level="descriptor"), kinds.xs(name, level="descriptor")
         for code in STATISTICS[1:]:
-            both = table[[SETTLED_STATISTIC, code]].dropna()
+            defined = table[[SETTLED_STATISTIC, code]].dropna()
+            plain = (kind.loc[defined.index, SETTLED_STATISTIC] == "none") & (kind.loc[defined.index, code] == "none")
+            used = defined[plain]
             counts = name in ("n_hotspots", "n_satellites")
-            positive = both[(both > 0).all(axis=1)]
-            change = (both[code] - both[SETTLED_STATISTIC]) if counts else np.log(
-                positive[code] / positive[SETTLED_STATISTIC])
-            varied = len(both) >= 3 and both[SETTLED_STATISTIC].nunique() > 1 and both[code].nunique() > 1
-            out.append({
-                "contactor": contactor, "subset": subset, "descriptor": name, "statistic": code,
-                "n_neurons": int(len(both)),
-                "spearman_across_neurons": (
-                    float(both[SETTLED_STATISTIC].corr(both[code], method="spearman")) if varied else None),
-                "change": "difference" if counts else "log_ratio",
-                "change_median": float(change.median()) if len(change) else None,
-                "change_min": float(change.min()) if len(change) else None,
-                "change_max": float(change.max()) if len(change) else None,
-            })
+            row = {"contactor": contactor, "subset": subset, "descriptor": name, "statistic": code,
+                   "n_pairs_defined": int(len(defined)), "n_pairs_used": int(len(used)),
+                   "status": IFF_AGREEMENT_OK, "spearman_across_neurons": None,
+                   "change": "difference" if counts else "log_ratio", "change_median": None,
+                   "change_min": None, "change_max": None}
+            if len(used) < IFF_AGREEMENT_MIN_PAIRS:
+                row["status"] = IFF_AGREEMENT_TOO_FEW
+            elif used[SETTLED_STATISTIC].nunique() == 1 or used[code].nunique() == 1:
+                row["status"] = IFF_AGREEMENT_CONSTANT
+            else:
+                if not counts and not (used > 0).all().all():
+                    raise ValueError(
+                        f"{name!r} under {SETTLED_STATISTIC} / {code}: a value used for a ratio is not positive.")
+                change = (used[code] - used[SETTLED_STATISTIC]) if counts else np.log(
+                    used[code] / used[SETTLED_STATISTIC])
+                row.update({
+                    "spearman_across_neurons": float(used[SETTLED_STATISTIC].corr(used[code], method="spearman")),
+                    "change_median": float(change.median()), "change_min": float(change.min()),
+                    "change_max": float(change.max())})
+            out.append(row)
     return pd.DataFrame(out)
 
 

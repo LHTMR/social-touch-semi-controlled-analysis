@@ -189,8 +189,9 @@ def test_run_gates_then_describes_the_four_statistics_on_one_support(dataset):
     assert set(agreement["statistic"]) == {"X", "U", "S"} and set(agreement["subset"]) == {"all", "tap", "stroke"}
     row = agreement[(agreement["subset"] == "stroke") & (agreement["descriptor"] == "peak_hz")
                     & (agreement["statistic"] == "X")].iloc[0]
-    assert row["n_neurons"] == 2 and row["change"] == "log_ratio" and row["change_min"] > 0
-    assert np.isnan(row["spearman_across_neurons"])                     # two neurons: no rank correlation
+    assert row["n_pairs_defined"] == 2 and row["change"] == "log_ratio"
+    assert row["status"] == "fewer_than_4_uncensored_pairs"             # two neurons: no rank correlation
+    assert np.isnan(row["spearman_across_neurons"]) and np.isnan(row["change_median"])
     with pytest.raises(ValueError, match="No descriptor row"):
         iff_agreement_table(rows, contactor="two finger pads", subset="all")
     with pytest.raises(FileExistsError):
@@ -238,3 +239,57 @@ def test_real_frame_table_reproduces_the_stored_values(real_data_config):
     result = compare_with_stored(stats, mean, largest,
                                  tolerance_hz=real_data_config.iff_statistics.parity_tolerance_hz)
     assert result.passed, result
+
+
+# ------------------------------------------------------------------------------ agreement table and censoring
+def _agreement_rows(values, kinds, descriptor="area_0.5"):
+    """Rows of six neurons for one descriptor: ``values`` / ``kinds`` map a statistic to six entries."""
+    from analysis.rf_drivers.flows import IFF_AGREEMENT_DESCRIPTORS
+
+    rows = []
+    for name in IFF_AGREEMENT_DESCRIPTORS:
+        for code in STATISTICS:
+            for k in range(6):
+                mine = name == descriptor
+                rows.append({"session_id": f"s{k}", "contactor": "one finger tip", "subset": "all",
+                             "variant": "primary", "descriptor": name, "statistic": code,
+                             "neural_value": values[code][k] if mine else float(k + 1),
+                             "neural_censor_kind": kinds[code][k] if mine else "none"})
+    return pd.DataFrame(rows)
+
+
+def test_agreement_uses_uncensored_pairs_only_and_says_when_too_few_remain():
+    base = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    values = {"W": base, "X": [2 * v for v in base], "U": base[::-1], "S": base}
+    plain = ["none"] * 6
+    kinds = {"W": plain, "X": plain, "U": ["none", "none", "none", "none", "right", "indeterminate"],
+             "S": ["right", "right", "right", "none", "none", "none"]}
+    table = iff_agreement_table(_agreement_rows(values, kinds), contactor="one finger tip", subset="all")
+    area = table[table["descriptor"] == "area_0.5"].set_index("statistic")
+    assert area.loc["X", ["n_pairs_defined", "n_pairs_used", "status"]].tolist() == [6, 6, "ok"]
+    assert area.loc["X", "spearman_across_neurons"] == pytest.approx(1.0)
+    assert area.loc["X", "change_median"] == pytest.approx(np.log(2.0))
+    # Four uncensored pairs: the coefficient is over those four only (here a perfect inversion).
+    assert area.loc["U", ["n_pairs_used", "status"]].tolist() == [4, "ok"]
+    assert area.loc["U", "spearman_across_neurons"] == pytest.approx(-1.0)
+    assert area.loc["U", "change_max"] == pytest.approx(np.log(60.0 / 10.0))
+    # Three uncensored pairs: a status, no number.
+    assert area.loc["S", ["n_pairs_defined", "n_pairs_used", "status"]].tolist() == [
+        6, 3, "fewer_than_4_uncensored_pairs"]
+    assert pd.isna(area.loc["S", "spearman_across_neurons"]) and pd.isna(area.loc["S", "change_median"])
+    # A descriptor that never varies has no rank.
+    constant = iff_agreement_table(_agreement_rows({code: [5.0] * 6 for code in STATISTICS},
+                                                   {code: plain for code in STATISTICS}),
+                                   contactor="one finger tip", subset="all")
+    assert set(constant[constant["descriptor"] == "area_0.5"]["status"]) == {"a_statistic_is_constant_over_the_pairs"}
+
+
+def test_agreement_refuses_duplicates_and_non_positive_ratios():
+    base = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+    plain = {code: ["none"] * 6 for code in STATISTICS}
+    rows = _agreement_rows({code: base for code in STATISTICS}, plain)
+    with pytest.raises(ValueError, match="listed twice"):
+        iff_agreement_table(pd.concat([rows, rows.iloc[:1]]), contactor="one finger tip", subset="all")
+    negative = _agreement_rows({"W": base, "X": [-1.0] + base[1:], "U": base, "S": base}, plain)
+    with pytest.raises(ValueError, match="is not positive"):
+        iff_agreement_table(negative, contactor="one finger tip", subset="all")
