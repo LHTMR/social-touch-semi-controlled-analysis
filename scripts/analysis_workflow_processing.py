@@ -1831,6 +1831,67 @@ def cross_render_cluster_rf_flow(
     return result
 
 
+#: Stages of the RF driver analysis, in the order they depend on each other.
+RF_DRIVER_STAGES: Tuple[str, ...] = ("descriptive", "neurons", "iff_statistics", "figures", "sensitivity")
+
+
+@flow(name="cross_rf_drivers")
+def cross_rf_drivers_flow(
+    input_items: List[Tuple[Path, Path]],
+    force_processing: bool = False,
+    config_path: Optional[str] = None,
+    stages: Optional[list] = None,
+    block_intervals: Optional[bool] = None,
+    workers: Optional[int] = None,
+    interactive: Optional[bool] = None,
+) -> List[Path]:
+    """
+    Descriptive layer of the RF driver analysis (``analysis.rf_drivers``).
+
+    The sessions, every input path and the output folder come from
+    ``config_path`` (``configs/rf_driver_analysis.yaml``); ``input_items`` only
+    says that there is something to run. Every option is required: a missing one
+    raises instead of being guessed. ``force_processing`` replaces existing
+    outputs; without it a stage whose outputs exist raises ``FileExistsError``.
+    Output: ``<data_root>/4_analysed - rf_drivers/``.
+    """
+    from analysis.rf_drivers.config import load_config
+    from analysis.rf_drivers import flows as rf_driver_flows
+
+    if not input_items:
+        return []
+    missing = [name for name, value in (("config_path", config_path), ("stages", stages),
+                                        ("block_intervals", block_intervals), ("workers", workers),
+                                        ("interactive", interactive)) if value is None]
+    if missing:
+        raise ValueError(f"cross_rf_drivers: option(s) {missing} are required in the DAG config.")
+    if interactive:
+        raise ValueError("cross_rf_drivers: the stage opens no window; 'interactive' must be false.")
+    unknown = [stage for stage in stages if stage not in RF_DRIVER_STAGES]
+    if unknown or len(set(stages)) != len(stages) or len(stages) == 0:
+        raise ValueError(f"cross_rf_drivers: stages must be distinct names from {RF_DRIVER_STAGES}, got {stages}.")
+    resolved = Path(config_path)
+    if not resolved.is_absolute():
+        resolved = Path(__file__).resolve().parents[1] / resolved
+    config = load_config(resolved)
+    written: List[Path] = []
+    for stage in [name for name in RF_DRIVER_STAGES if name in stages]:
+        print(f"[RF drivers] stage {stage}...", flush=True)
+        if stage == "descriptive":
+            written += list(rf_driver_flows.run_descriptive_maps(
+                config, overwrite=force_processing, with_intervals=bool(block_intervals), n_workers=int(workers)))
+        elif stage == "neurons":
+            written.append(rf_driver_flows.run_neuron_table(config, overwrite=force_processing))
+        elif stage == "iff_statistics":
+            written += list(rf_driver_flows.run_iff_statistics(
+                config, overwrite=force_processing, n_workers=int(workers)))
+        elif stage == "figures":
+            written += rf_driver_flows.run_figures(config, overwrite=force_processing)
+        else:
+            written += list(rf_driver_flows.run_descriptor_sensitivity(config, overwrite=force_processing))
+    return written
+
+
 @flow(name="spatial_set_camera")
 def spatial_set_camera_flow(
     input_items: List[Tuple[Path, Path]],
@@ -2426,6 +2487,15 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "projection_method": dag_handler.get_task_options("cross_render_cluster_rf").get("projection_method"),
                 "disjoint_mask_distance_mm": float(dag_handler.get_task_options("cross_render_cluster_rf").get("disjoint_mask_distance_mm", 8.0)),
                 "gallery_viewer": bool(dag_handler.get_task_options("cross_render_cluster_rf").get("gallery_viewer", False)),
+            },
+        },
+        {
+            "name": "cross_rf_drivers",
+            "func": cross_rf_drivers_flow,
+            # No fallback values: an option absent from the DAG config reaches the flow as None and raises there.
+            "params": lambda: {
+                key: dag_handler.get_task_options("cross_rf_drivers").get(key)
+                for key in ("config_path", "stages", "block_intervals", "workers", "interactive")
             },
         },
     ]
