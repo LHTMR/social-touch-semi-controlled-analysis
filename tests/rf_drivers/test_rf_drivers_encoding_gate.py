@@ -59,6 +59,7 @@ def test_planted_values_follow_the_design(encoding_case, scenario, name, value):
     planted = plant(data, settings, scenario)
     assert planted.values[name] == pytest.approx(value)
     assert set(planted.values) == set(REPORTED_PARAMETERS)
+    assert planted.n_gain_cells_floored == 0
     assert (planted.second_hotspot == (12.0, 0.6)) == (scenario is Scenario.SHAPE)
 
 
@@ -271,7 +272,10 @@ def test_criteria_follow_the_design_rules(gate_tables):
         assert len(rows) == 1, (session, name, anchor, len(rows))
         return rows.iloc[0]
 
-    assert find("A", "null_rejection_rate_gamma_u", 0)["passed"] == True       # noqa: E712  (0.10 <= 0.10)
+    # No per-neuron pass / fail on a null rate: it depends on the anchor (0.100 against 0.025 here).
+    assert find("A", "null_rejection_rate_gamma_u", 0)["passed"] is None
+    assert find("A", "null_rejection_rate_gamma_u", 0)["value"] == pytest.approx(0.1)
+    assert find("A", "null_rejection_rate_gamma_u", 1)["value"] == pytest.approx(0.025)
     assert find("B", "null_rejection_rate_gamma_u", 0)["value"] == 0.0
     assert find("A", "recovery_median_gamma_u", 0)["passed"] == True           # noqa: E712
     detectable = find("A", "minimum_detectable_slope", 0)
@@ -292,12 +296,39 @@ def test_criteria_follow_the_design_rules(gate_tables):
     assert across["value"] == 1.0 and across["passed"] is None                 # 0.3 is outside +-0.039
 
 
-def test_pooled_null_rejection_uses_the_first_anchor(gate_tables):
+def test_summary_also_counts_unusable_fits_as_rejections(gate_tables):
+    summary = gate_tables["summary"]
+    row = summary.loc[(summary["session_id"] == "A") & (summary["scenario"] == "G-null")
+                      & (summary["quantity"] == "gamma_u") & (summary["anchor_replicate"] == 0)].iloc[0]
+    assert row["rejection_rate_unusable_as_rejections"] == pytest.approx((4 + 1) / 41)
+
+
+def test_pooled_null_rejection_reports_every_anchor_and_their_spread(gate_tables):
     pooled = pooled_null_rejection(gate_tables["fits"], gate_tables["intervals"],
                                    gate_tables["settings"].gate.criteria, 0.05)
-    assert len(pooled) == 1
-    row = pooled.iloc[0]
-    assert (row["smear"], row["n_sessions"], row["n_fits"]) == ("zero", 2, 80)
-    assert row["rejection_rate"] == pytest.approx(4 / 80)
-    assert row["bound_if_nominal"] == pytest.approx(0.05 + 1.96 * np.sqrt(0.05 * 0.95 / 80))
-    assert row["passed"] == True                                               # noqa: E712
+    assert pooled[["smear", "anchor_rank"]].values.tolist() == [["zero", 0], ["zero", 1]]
+    first, second = pooled.iloc[0], pooled.iloc[1]
+    assert (first["n_sessions"], first["n_fits"], first["n_converged"]) == (2, 81, 80)
+    assert first["rejection_rate"] == pytest.approx(4 / 80)
+    assert first["rejection_rate_unusable_as_rejections"] == pytest.approx(5 / 81)
+    assert first["bound_if_nominal"] == pytest.approx(0.05 + 1.96 * np.sqrt(0.05 * 0.95 / 80))
+    # Only session A has a second anchor (interval twice as wide: 1 of 40 outside).
+    assert (second["n_sessions"], second["n_converged"]) == (1, 40)
+    assert second["rejection_rate"] == pytest.approx(1 / 40)
+    assert first["n_sessions_with_two_anchors"] == 1
+    assert first["between_anchor_difference_max_abs"] == pytest.approx(4 / 40 - 1 / 40)
+    assert (pooled["verdict"] == "pooled null rejection within its limit for every anchor").all()
+
+
+def test_pooled_verdict_is_not_calibrated_when_unusable_fits_push_a_rate_over_the_limit(gate_tables):
+    fits = gate_tables["fits"].copy()
+    failed = pd.DataFrame(_fit_rows("B", "G-null", "zero", np.zeros(6), status="optimiser_failed"))
+    pooled = pooled_null_rejection(pd.concat([fits, failed], ignore_index=True), gate_tables["intervals"],
+                                   gate_tables["settings"].gate.criteria, 0.05)
+    first = pooled.iloc[0]
+    assert first["rejection_rate"] == pytest.approx(4 / 80)                    # unchanged: 0.05 <= 0.065
+    assert first["rejection_rate_unusable_as_rejections"] == pytest.approx(11 / 87)
+    assert (pooled["verdict"] == "speed-slope not calibrated").all()
+    with pytest.raises(ValueError, match="needs G-null"):
+        pooled_null_rejection(fits.loc[fits["scenario"] != "G-null"], gate_tables["intervals"],
+                              gate_tables["settings"].gate.criteria, 0.05)

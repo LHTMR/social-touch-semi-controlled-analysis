@@ -248,9 +248,9 @@ def phase_reference(args) -> None:
                                   & (fits["smear"] == variant.value)
                                   & (fits["status"] == FitStatus.CONVERGED.value)].sort_values("replicate")
                 if len(usable) < n_anchors:
-                    logger.warning("%s %s %s: %d converged fit(s), %d anchor(s) asked: no reference.",
-                                   session_id, scenario.value, variant.value, len(usable), n_anchors)
-                    continue
+                    raise ValueError(
+                        f"{session_id} {scenario.value} {variant.value}: {len(usable)} converged fit(s) for "
+                        f"{n_anchors} anchor(s); the reference distribution cannot be built.")
                 for _, anchor in usable.head(n_anchors).iterrows():
                     for chunk in range(args.n_reference // args.chunk_size):
                         path = _reference_task_path(gate_dir, session_id, scenario, variant,
@@ -300,6 +300,8 @@ def phase_summary(args) -> None:
     pooled = pooled_null_rejection(fits, intervals, settings.gate.criteria,
                                    1.0 - settings.inference.reference_central_mass)
     pooled.to_csv(gate_dir / "gate_pooled_null.csv", index=False)
+    with open(gate_dir / "gate_verdict.txt", "w", encoding="utf-8") as handle:
+        handle.write(f"{pooled['verdict'].iloc[0]}\n")
     timing = (fits.groupby(["session_id", "scenario", "smear"])
               .agg(n_fits=("seconds", "size"), median_seconds=("seconds", "median"),
                    total_seconds=("seconds", "sum"), median_evaluations=("n_evaluations", "median"))

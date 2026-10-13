@@ -95,6 +95,7 @@ class Planted:
     lag_ms: int
     second_hotspot: Optional[tuple]
     values: dict                        # planted values of the reported parameters
+    n_gain_cells_floored: int           # cells planted with one driven spike (real total below the baseline)
 
 
 def field_centre(data: EncodingData, lag_ms: int, min_spikes: int) -> ndarray:
@@ -144,7 +145,9 @@ def plant(data: EncodingData, settings: EncodingConfig, scenario: Scenario) -> P
     exposure = data.dt_s * np.bincount(cell, weights=shape, minlength=layout.n_cells)
     if (exposure <= 0).any():
         raise ValueError(f"{data.session_id}: a level x contactor cell never meets the planted field.")
-    driven_total = np.maximum(real - data.dt_s * truth.baseline_hz * n_bins, 1.0)
+    driven_real = real - data.dt_s * truth.baseline_hz * n_bins
+    n_floored = int((driven_real < 1.0).sum())     # cells whose real total is below the planted baseline
+    driven_total = np.maximum(driven_real, 1.0)
     x[layout.span("g", layout.n_cells)] = np.log(driven_total / exposure)
     if (x < layout.lower).any() or (x > layout.upper).any():
         raise ValueError(f"{data.session_id}: calibrated gains of {scenario.value} are outside the bounds.")
@@ -154,7 +157,8 @@ def plant(data: EncodingData, settings: EncodingConfig, scenario: Scenario) -> P
         "theta_deg": truth.theta_deg, "baseline_hz": truth.baseline_hz, "kappa_mm": float(x[ix["kappa"]]),
         "lag_ms": float(lag), "smear_ms": planted.smear_ms if scenario is Scenario.SMEAR else 0.0,
     }
-    return Planted(scenario=scenario, layout=layout, x=x, lag_ms=int(lag), second_hotspot=hotspot, values=values)
+    return Planted(scenario=scenario, layout=layout, x=x, lag_ms=int(lag), second_hotspot=hotspot, values=values,
+                   n_gain_cells_floored=n_floored)
 
 
 def draw_replicate(planted: Planted, data: EncodingData, settings: EncodingConfig,
@@ -190,7 +194,8 @@ def draw_replicate(planted: Planted, data: EncodingData, settings: EncodingConfi
                 continue                                    # one trial: no first-to-last change to plant
             position = np.searchsorted(trials, cov.trial[member]) / (len(trials) - 1.0)
             stroke_gain[member] += np.log(1.0 - extra.block_gain_drop * position)
-    x = np.clip(x, layout.lower, layout.upper)
+    if (x < layout.lower).any() or (x > layout.upper).any():
+        raise ValueError(f"{data.session_id}: a drawn block term of {planted.scenario.value} is outside the bounds.")
     return simulate_counts(x, layout, data, planted.lag_ms, rng, stroke_log_gain=stroke_gain,
                            second_hotspot=planted.second_hotspot)
 
@@ -391,6 +396,9 @@ def summarise_gate(fits: pd.DataFrame, intervals: pd.DataFrame, settings: Encodi
                     "anchor_replicate": int(anchor["anchor_replicate"]),
                     "n_reference_used": int(anchor["n_reference_used"]), "reference_low": low,
                     "reference_high": high, "rejection_rate": rate,
+                    # The fits that did not converge are not a random subset: this is the rate if each
+                    # of them is counted as a rejection.
+                    "rejection_rate_unusable_as_rejections": float((outside.sum() + n - n_converged) / n),
                     "rejection_mc_se": binomial_se(rate, n_converged),
                     "rejection_bound_if_nominal": nominal_upper_bound(
                         1.0 - settings.inference.reference_central_mass, n_converged),
@@ -420,9 +428,10 @@ def evaluate_criteria(summary: pd.DataFrame, criteria: GateCriteria) -> pd.DataF
         rejection = float(row["rejection_rate"]) if has(row, "rejection_rate") else None
         own_reference = has(row, "reference_scenario") and row["reference_scenario"] == scenario
         if scenario == Scenario.NULL.value and rejection is not None:
-            add(row, "null_rejection_rate_gamma_u", rejection,
-                bool(rejection <= criteria.null_max_rejection_per_neuron),
-                f"<= {criteria.null_max_rejection_per_neuron}")
+            # No per-neuron verdict: the rate depends on which replicate anchors the reference
+            # (differences of up to 0.115 between two anchors of one neuron in the gate run).
+            add(row, "null_rejection_rate_gamma_u", rejection, None,
+                f"reported per anchor (limit {criteria.null_max_rejection_per_neuron}); see the pooled table")
         if scenario == Scenario.RECOVERY.value and has(row, "median"):
             low, high = criteria.recovery_median_range
             add(row, "recovery_median_gamma_u", float(row["median"]), bool(low <= row["median"] <= high),
@@ -471,29 +480,58 @@ def evaluate_criteria(summary: pd.DataFrame, criteria: GateCriteria) -> pd.DataF
     return pd.DataFrame(rows)
 
 
+NOT_CALIBRATED_VERDICT = "speed-slope not calibrated"
+CALIBRATED_VERDICT = "pooled null rejection within its limit for every anchor"
+
+
 def pooled_null_rejection(fits: pd.DataFrame, intervals: pd.DataFrame, criteria: GateCriteria,
                           nominal: float) -> pd.DataFrame:
-    """Rejection rate of gamma_u in G-null pooled over sessions, per variant, first anchor of each session."""
+    """Rejection rate of gamma_u in G-null pooled over sessions: one row per variant and anchor rank.
+
+    The anchors of a session are ranked by replicate number (0 = first). Per
+    row: the rate over the converged fits with its binomial error, the rate with
+    every unusable fit counted as a rejection, and the spread between anchors
+    that the binomial error does not contain (SD and largest absolute value,
+    over sessions, of the difference between a session's rates under its first
+    two anchors). ``verdict`` is the same on every row: ``speed-slope not
+    calibrated`` as soon as one variant and anchor exceeds the pooled limit with
+    unusable fits counted, which is the reading the limit was written for.
+    """
+    null = fits.loc[fits["scenario"] == Scenario.NULL.value]
+    anchors = intervals.loc[intervals["scenario"] == Scenario.NULL.value].copy()
+    if len(null) == 0 or len(anchors) == 0:
+        raise ValueError("pooled_null_rejection needs G-null fits and G-null reference intervals.")
+    anchors["anchor_rank"] = anchors.groupby(["session_id", "smear"])["anchor_replicate"].rank(method="first").astype(int) - 1
     rows = []
-    null = fits.loc[(fits["scenario"] == Scenario.NULL.value) & (fits["status"] == FitStatus.CONVERGED.value)]
-    first = (intervals.loc[intervals["scenario"] == Scenario.NULL.value]
-             .sort_values("anchor_replicate").groupby(["session_id", "smear"], sort=True).first())
     for smear, group in null.groupby("smear", sort=True):
-        outside, sessions = [], []
-        for session_id, session_fits in group.groupby("session_id", sort=True):
-            if (session_id, smear) not in first.index:
-                continue
-            interval = first.loc[(session_id, smear)]
-            outside.append(((session_fits["gamma_u"] < interval["gamma_u_low"])
-                            | (session_fits["gamma_u"] > interval["gamma_u_high"])).to_numpy())
-            sessions.append(session_id)
-        if not outside:
-            continue
-        flags = np.concatenate(outside)
-        rate = float(flags.mean())
-        rows.append({"smear": smear, "n_sessions": len(sessions), "n_fits": len(flags), "rejection_rate": rate,
-                     "rejection_mc_se": binomial_se(rate, len(flags)),
-                     "bound_if_nominal": nominal_upper_bound(nominal, len(flags)),
-                     "passed": bool(rate <= criteria.null_max_rejection_pooled),
-                     "rule": f"<= {criteria.null_max_rejection_pooled}"})
-    return pd.DataFrame(rows)
+        per_session: dict = {}
+        for rank, ranked in anchors.loc[anchors["smear"] == smear].groupby("anchor_rank", sort=True):
+            n_fits = n_converged = n_outside = 0
+            for _, anchor in ranked.iterrows():
+                session = group.loc[group["session_id"] == anchor["session_id"]]
+                converged = session.loc[session["status"] == FitStatus.CONVERGED.value]
+                outside = int(((converged["gamma_u"] < anchor["gamma_u_low"])
+                               | (converged["gamma_u"] > anchor["gamma_u_high"])).sum())
+                n_fits, n_converged, n_outside = n_fits + len(session), n_converged + len(converged), n_outside + outside
+                if len(converged):
+                    per_session.setdefault(anchor["session_id"], {})[int(rank)] = outside / len(converged)
+            if n_converged == 0:
+                raise ValueError(f"No converged G-null fit for variant {smear!r}.")
+            rate = n_outside / n_converged
+            rows.append({
+                "smear": smear, "anchor_rank": int(rank), "n_sessions": len(ranked), "n_fits": n_fits,
+                "n_converged": n_converged, "rejection_rate": rate,
+                "rejection_mc_se": binomial_se(rate, n_converged),
+                "rejection_rate_unusable_as_rejections": (n_outside + n_fits - n_converged) / n_fits,
+                "bound_if_nominal": nominal_upper_bound(nominal, n_converged),
+                "limit": criteria.null_max_rejection_pooled})
+        differences = np.array([rates[0] - rates[1] for rates in per_session.values() if 0 in rates and 1 in rates])
+        for row in rows:
+            if row["smear"] == smear:
+                row["n_sessions_with_two_anchors"] = len(differences)
+                row["between_anchor_difference_sd"] = float(differences.std(ddof=1)) if len(differences) > 1 else np.nan
+                row["between_anchor_difference_max_abs"] = float(np.abs(differences).max()) if len(differences) else np.nan
+    table = pd.DataFrame(rows)
+    exceeded = bool((table["rejection_rate_unusable_as_rejections"] > table["limit"]).any())
+    table["verdict"] = NOT_CALIBRATED_VERDICT if exceeded else CALIBRATED_VERDICT
+    return table
