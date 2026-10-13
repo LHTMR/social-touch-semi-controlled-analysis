@@ -47,7 +47,11 @@ descriptor is the share of its region's rim vertices that are in ``dS``:
 ``area_<f>`` is its level set; the region of every intensity-weighted
 descriptor is the set of vertices with ``e_v > 0``.
 
-Every descriptor is returned as a :class:`Descriptor` record. A value that is
+Every descriptor is returned as a :class:`Descriptor` record. When the highest vertex of the
+region lies on the edge of the support, the peak itself is a lower bound and
+every descriptor relative to the contrast (areas, effective area, widths,
+shapes) is ``indeterminate``: with the contrast underestimated the levels are
+drawn too low, and a region cut at them can be larger than the true one. A value that is
 biased by where sampling stopped keeps its number and carries a censoring kind
 (``right``: a lower bound; ``indeterminate``: can be off either way). A value
 that cannot be computed is ``None`` with kind ``undefined``. Each carries one
@@ -121,7 +125,8 @@ _REASONS_BY_KIND: Mapping[CensorKind, frozenset] = {
     CensorKind.RIGHT: frozenset({
         Reason.REGION_ON_SUPPORT_EDGE, Reason.PEAK_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED}),
     CensorKind.INDETERMINATE: frozenset({
-        Reason.REGION_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED, Reason.NO_BACKGROUND_IN_SUPPORT}),
+        Reason.REGION_ON_SUPPORT_EDGE, Reason.SCAN_TRUNCATED, Reason.NO_BACKGROUND_IN_SUPPORT,
+        Reason.PEAK_ON_SUPPORT_EDGE}),
     CensorKind.UNDEFINED: frozenset({
         Reason.NO_CONTRAST, Reason.AXIS_NOT_SUPPLIED,
         Reason.ELONGATION_BELOW_ORIENTATION_MINIMUM, Reason.ZERO_WIDTH}),
@@ -644,6 +649,7 @@ def _describe(
     scan_truncated = bool(
         in_band_fraction > s.scan_truncated_area_fraction or floor_share_scan >= s.censor_edge_share)
     no_background = bool(floor_area_fraction > s.max_floor_area_fraction)
+    region_peak_on_edge = bool(support_edge[peak_vertex])       # the highest vertex of the region described
 
     def censoring(share: float, *, size: bool, width: bool = False) -> tuple[CensorKind, Reason]:
         """Kind and reason of a descriptor whose region has edge share ``share``.
@@ -653,6 +659,11 @@ def _describe(
         but a shape under scan truncation (the scan edge of a digit runs along
         the digit).
         """
+        if region_peak_on_edge:
+            # The true peak may lie beyond the edge: the contrast is then underestimated and every
+            # level drawn too low, so an area or a width read at a fraction of it can be too LARGE
+            # as well as too small. Nothing relative to the contrast is a bound.
+            return CensorKind.INDETERMINATE, Reason.PEAK_ON_SUPPORT_EDGE
         if no_background:
             return CensorKind.INDETERMINATE, Reason.NO_BACKGROUND_IN_SUPPORT
         if scan_truncated:

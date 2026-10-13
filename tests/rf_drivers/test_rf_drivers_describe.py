@@ -141,8 +141,12 @@ def test_field_cut_by_the_scan_edge_is_a_lower_bound(described):
     for subset in ("all", "stroke", "tap"):
         table = primary(rows, FINGERTIP, subset)
         for name in SIZES:
-            assert table["neural_censor_kind"][name] == "right", (subset, name)
-            assert table["neural_reason"][name] == "scan_truncated"
+            # A lower bound when the scan cuts the region; indeterminate when its top lies on the cut itself.
+            kind, reason = table["neural_censor_kind"][name], table["neural_reason"][name]
+            assert (kind, reason) in (("right", "scan_truncated"), ("indeterminate", "peak_on_support_edge")), (
+                subset, name, kind, reason)
+        assert "right" in set(primary(rows, FINGERTIP, "stroke")["neural_censor_kind"][list(SIZES)]) | set(
+            primary(rows, FINGERTIP, "all")["neural_censor_kind"][list(SIZES)]) or subset == "tap"
         for name in WIDTHS + ("elongation",):
             assert table["neural_censor_kind"][name] == "indeterminate", (subset, name)
         assert table["neural_value"]["frac_area_in_scan_edge_band"] > 0.2

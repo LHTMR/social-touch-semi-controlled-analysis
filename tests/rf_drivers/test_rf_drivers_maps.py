@@ -327,3 +327,37 @@ def test_stroke_axis_recovers_the_common_direction_of_the_strokes():
         stroke_axis(maps, geometry, np.array([0, 0]))
     with pytest.raises(ValueError, match="no stroke leaves 3 or more"):
         stroke_axis(maps, geometry, np.array([30]))
+
+
+# ------------------------------------------------------------------------------ peak on the support edge
+def test_peak_on_the_support_edge_makes_contrast_relative_descriptors_indeterminate_not_lower_bounds():
+    """A narrow field whose top lies just outside the coverage: the half level is drawn too low.
+
+    True field: SD 1.5 mm, 50 Hz, centred 3 mm beyond the edge of the observed half plane; its area above half of
+    its peak is 9.8 mm2. Inside the coverage the map peaks on the edge at 6.8 Hz, and the region above half of that
+    is several times the true area: the reported area is an over-estimate, so it cannot be called a lower bound.
+    """
+    geometry = plane_geometry(half_width=40.0)
+    chart = geometry.chart_mm
+    observed = chart[:, 0] < 0.0
+    values = gaussian(chart, 1.5, (3.0, 0.0))
+    true_area = 2 * np.pi * 1.5 ** 2 * np.log(2.0)
+    for description in describe_both(geometry, values, observed=observed):
+        assert description.get("peak_hz").censor_kind is CensorKind.RIGHT          # the peak is a lower bound
+        assert description.get("peak_hz").reason is Reason.PEAK_ON_SUPPORT_EDGE
+        for name in ("area_0.25", "area_0.5", "area_0.75", "area_eff", "integrated_hz_mm2", "sigma_major",
+                     "centroid_x_mm"):
+            record = description.get(name)
+            assert record.censor_kind is CensorKind.INDETERMINATE, name
+            assert record.reason is Reason.PEAK_ON_SUPPORT_EDGE, name
+    # On a pedestal the too-low half level also takes in skin that the true half level excludes.
+    on_pedestal = values + gaussian(chart, 12.0, (-20.0, 0.0), height=5.0)
+    everything, _ = describe_both(geometry, on_pedestal, observed=observed)
+    assert everything.get("area_0.5").censor_kind is CensorKind.INDETERMINATE
+    assert everything.value("area_0.5") > 3.0 * true_area
+    # The same field wholly inside the coverage is a plain value.
+    inside = gaussian(chart, 1.5, (-15.0, 0.0))
+    _, description = describe_both(geometry, inside, observed=observed)
+    assert description.get("area_0.5").censor_kind is CensorKind.NONE
+    row = pair_rows(describe_both(geometry, values, observed=observed)[1], description)[4]
+    assert row["descriptor"] == "area_0.5" and row["difference_kind"] == "indeterminate"
