@@ -91,7 +91,7 @@ def make_session(rng, *, lag_ms=20, kappa=0.0, b_hz=5.0, peak_hz=80.0, su=8.0, s
         session_id="indep", bin_width_ms=bin_width, strokes=st[list(STROKE_TABLE_COLUMNS)],
         uv=np.column_stack([np.concatenate(rows_u), np.concatenate(rows_v)]), tracked=np.concatenate(rows_tr),
         contact=np.concatenate(rows_tr),
-        n_bridged_rows=0,
+        n_bridged_rows=0, n_bridged_runs=0, bridged_spike_share=0.0, n_unbridged_runs=0, n_unbridged_rows=0,
         run_start=np.repeat(st["row_start"].to_numpy(), st["n_rows"].to_numpy()),
         area_mm2=np.concatenate(rows_area), spikes=spikes, plane_origin=np.zeros(3), plane_axes=np.eye(3)[:2],
         out_of_plane_rms_mm=0.0, dropped=pd.DataFrame(), counts=counts)

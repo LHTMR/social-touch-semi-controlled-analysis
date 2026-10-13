@@ -23,16 +23,20 @@ for _variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", 
     os.environ[_variable] = "1"
 
 import argparse
+import hashlib
+import json
 import logging
 import pickle
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 
-from analysis.rf_drivers.interpreter_guard import require_own_checkout
+from analysis.rf_drivers.interpreter_guard import REPO_ROOT, require_own_checkout
 
 require_own_checkout()
 
@@ -118,6 +122,7 @@ def main(argv=None) -> None:
     parser.add_argument("--encoding-config", type=Path, default=DEFAULT_ENCODING_CONFIG_PATH)
     parser.add_argument("--jobs", type=int, required=True)
     parser.add_argument("--bootstrap-chunk", type=int, required=True)
+    parser.add_argument("--variants", nargs="+", required=True, choices=[mode.value for mode in SmearMode])
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stdout)
     config, settings = load_config(args.config), load_encoding_config(args.encoding_config)
@@ -130,7 +135,13 @@ def main(argv=None) -> None:
     passed = verdicts.loc[verdicts["gate_field"], "session_id"].tolist()
     logger.info("gate passed (field): %s", passed)
 
-    variants = [SmearMode.ZERO.value, SmearMode.FREE.value]
+    commit = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain"], check=True,
+                           capture_output=True, text=True).stdout.strip()
+    if dirty:
+        raise ValueError("The working tree is not clean: commit before producing result tables.")
+    variants = list(dict.fromkeys(args.variants))
     results = Parallel(n_jobs=args.jobs, batch_size=1)(
         delayed(_main_fit)(args.config, args.encoding_config, session_id, variant, config.session_ids.index(session_id))
         for session_id in passed for variant in variants)
@@ -193,6 +204,24 @@ def main(argv=None) -> None:
                                "n_blocks": row["n_blocks"], "n_strokes": row["n_strokes"], "n_spikes": row["n_spikes"]})
             rows.append(record)
     pd.DataFrame(rows).to_csv(out_dir / "parameters_preliminary.csv", index=False)
+    frames_now = {s: _load_frames(config, s) for s in config.session_ids}
+    manifest = {
+        "label": LABEL, "code_commit": commit, "worktree_clean": True, "repo_root": str(REPO_ROOT),
+        "written": time.strftime("%Y-%m-%d %H:%M:%S"), "variants": variants,
+        "config_sha256": hashlib.sha256(Path(args.config).read_bytes()).hexdigest(),
+        "encoding_config_sha256": hashlib.sha256(Path(args.encoding_config).read_bytes()).hexdigest(),
+        "notes": [
+            "gamma_u and gamma_v carry the status not_calibrated and no number (gate verdict: speed-slope not calibrated)",
+            "block refits re-profile the lag; values on a bound and lags on the grid edge never enter an interval",
+            "the lag grid of these fits is model.lag_grid_ms; the effective latency deliverable is ../encoding_lag",
+        ],
+        "lost_frames": {s: {"n_bridged_frames": f.n_bridged_runs, "n_bridged_rows": f.n_bridged_rows,
+                            "bridged_spike_share": f.bridged_spike_share,
+                            "n_unbridged_dropouts_excluded": f.n_unbridged_runs,
+                            "n_unbridged_rows_excluded": f.n_unbridged_rows} for s, f in frames_now.items()},
+    }
+    with open(out_dir / "run_manifest.json", "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
     logger.info("written %s", out_dir)
 
 

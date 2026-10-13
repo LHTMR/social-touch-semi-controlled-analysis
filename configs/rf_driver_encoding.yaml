@@ -12,8 +12,11 @@ frames:
   speed_reference_mm_s: 100.0        # z = log2(speed / reference)
   # The tracker drops about one video frame (32 to 33 ms) per stroke, at the reversal. A dropout no
   # longer than this, with a tracked row on each side in the same gap-free run, is bridged by linear
-  # interpolation of position and area (counted). Longer or open-ended dropouts stay excluded.
+  # interpolation of position and area (counted per session, with the share of spikes they carry).
   max_bridged_dropout_ms: 40
+  # A dropout that cannot be bridged (longer than the limit, or without a tracked row on one side in
+  # the same gap-free run). 'exclude': its bins leave the likelihood and are counted. 'raise': stop.
+  unbridgeable_dropout: exclude
   # Assumption A-1: stroke contact positions lie close to one plane. RMS distance
   # to the plane above this raises.
   max_out_of_plane_rms_mm: 6.0

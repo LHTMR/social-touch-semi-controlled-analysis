@@ -66,6 +66,7 @@ def test_encoding_config_file_must_exist(tmp_path):
     ("diagnostics", "residual_cell_mm"), ("gate", "truth"), (None, "lag"), ("lag", "grid_ms"),
     ("lag", "min_criterion_drop"), ("inference", "min_usable_refit_share"),
     ("frames", "max_bridged_dropout_ms"), ("lag", "max_within_drop_width_ms"),
+    ("frames", "unbridgeable_dropout"),
 ])
 def test_missing_key_raises(section, key):
     raw = _raw_config()
@@ -93,6 +94,7 @@ def test_unknown_key_raises(section):
     (("gate", "truth", "lag_ms"), 22, "not on model.lag_grid_ms"),
     (("frames", "bin_width_ms"), 0, "> 0"),
     (("lag", "grid_ms"), [0, 5, 15], "evenly spaced"),
+    (("frames", "unbridgeable_dropout"), "interpolate", "must be one of"),
     (("lag", "n_folds"), 1, "n_folds"),
     (("inference", "min_usable_refit_share"), 1.5, "between 0 and 1"),
     (("seed",), -1, "seed"),
@@ -227,7 +229,13 @@ def test_tracker_dropouts_are_excluded_not_modelled_as_baseline(encoding_case):
     frames = _rebuild(encoding_case, series=series)
     design = bin_design(frames, 0)
     assert frames.n_bridged_rows == 0                      # 60 ms is longer than the bridged length
+    assert (frames.n_unbridged_runs, frames.n_unbridged_rows) == (1, 60)     # rule 'exclude': counted
     assert len(design.excluded_bin_index) == 12            # 60 dropout rows = 12 bins of 5 ms
+    # Rule 'raise': the same dropout stops the build.
+    strict = replace(encoding_case.settings.frames, unbridgeable_dropout="raise")
+    with pytest.raises(ValueError, match="cannot be bridged"):
+        _rebuild(encoding_case, series=series, settings=strict)
+    assert _rebuild(encoding_case, settings=strict).n_unbridged_runs == 0    # no dropout: nothing to raise on
     assert set(design.excluded_bin_index).isdisjoint(design.off_bin_index)
     assert len(bin_design(encoding_case.frames, 0).off_bin_index) == len(design.off_bin_index)
 
@@ -241,6 +249,14 @@ def test_one_lost_video_frame_is_bridged_by_interpolation_and_counted(encoding_c
                       "contact_depth"]] = np.nan
     frames = _rebuild(encoding_case, series=series)
     assert frames.n_bridged_rows == 33 and frames.tracked[lost].all()
+    assert frames.n_bridged_runs == 1 and frames.n_unbridged_runs == 0
+    spikes = encoding_case.series["Nerve_spike"].to_numpy()
+    assert frames.bridged_spike_share == pytest.approx(spikes[lost].sum() / spikes.sum())
+    row = feasibility_row(frames)
+    assert row["n_bridged_frames"] == 1 and row["bridged_spike_share"] == frames.bridged_spike_share
+    # A frame one row longer than the limit is not bridged.
+    tight = replace(encoding_case.settings.frames, max_bridged_dropout_ms=32)
+    assert _rebuild(encoding_case, series=series, settings=tight).n_bridged_runs == 0
     assert len(bin_design(frames, 0).excluded_bin_index) == 0
     # The generator moves at constant speed: interpolation returns the positions that were removed.
     # (to 0.02 mm: the plane is refitted without the removed rows)
@@ -250,7 +266,8 @@ def test_one_lost_video_frame_is_bridged_by_interpolation_and_counted(encoding_c
     # A dropout that reaches the end of the contact has no tracked row after it: it stays excluded.
     open_ended = encoding_case.series.copy()
     open_ended.loc[contact_rows[-20:], ["contact_location_x", "contact_location_y", "contact_location_z"]] = np.nan
-    assert _rebuild(encoding_case, series=open_ended).n_bridged_rows == 0
+    left_open = _rebuild(encoding_case, series=open_ended)
+    assert left_open.n_bridged_rows == 0 and (left_open.n_unbridged_runs, left_open.n_unbridged_rows) == (1, 20)
 
 
 def test_lagged_position_is_read_from_the_preceding_stroke_when_the_rows_run_without_a_gap(encoding_case):

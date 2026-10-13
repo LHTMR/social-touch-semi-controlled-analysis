@@ -39,8 +39,12 @@ Definitions
   not known. One kind of dropout is bridged first: a run of at most
   ``max_bridged_dropout_ms`` rows with a tracked row on each side in the same
   gap-free run (in the recordings: the single video frame lost at each
-  reversal) gets its position and area by linear interpolation between the two;
-  ``n_bridged_rows`` counts them. The lagged row may lie before the first row of the stroke: real
+  reversal) gets its position and area by linear interpolation between the two.
+  ``n_bridged_runs`` / ``n_bridged_rows`` count them and ``bridged_spike_share``
+  is the share of the session's stroke spikes that fall on bridged rows. A
+  dropout that cannot be bridged follows ``unbridgeable_dropout``: ``exclude``
+  (its bins leave the likelihood; ``n_unbridged_runs`` / ``n_unbridged_rows``
+  count them) or ``raise``. The lagged row may lie before the first row of the stroke: real
   strokes are segmented from contact to contact (the hand reverses without
   leaving the skin), so the position ``tau`` earlier is then that of the
   preceding stroke. It is read from there when the 1 kHz rows run without a gap
@@ -108,6 +112,10 @@ class StrokeFrames:
     contact: ndarray           # (N,) bool: contact_detected == 1 (tracked or not)
     run_start: ndarray         # (N,) first row of the gap-free 1 kHz run of stroke rows each row belongs to
     n_bridged_rows: int        # dropout rows whose position was interpolated (they count as tracked)
+    n_bridged_runs: int        # number of bridged dropouts (lost video frames)
+    bridged_spike_share: float  # spikes on bridged rows / spikes on all stroke rows
+    n_unbridged_runs: int      # dropouts left out of the likelihood (rule 'exclude')
+    n_unbridged_rows: int
     area_mm2: ndarray          # (N,) contact area on tracked rows (gaps filled); NaN elsewhere
     spikes: ndarray            # (N,) spikes per 1 kHz row (0 / 1)
     plane_origin: ndarray      # (3,)
@@ -270,15 +278,25 @@ def build_stroke_frames(
     # Bridge the short dropouts that have a tracked row on each side in the same gap-free run.
     dropout = contact & ~located
     edges = np.diff(np.concatenate([[0], dropout.astype(np.int8), [0]]))
-    n_bridged = 0
+    n_bridged = n_bridged_runs = n_unbridged = n_unbridged_runs = 0
+    bridged_rows = np.zeros(len(series), dtype=bool)
     for first, stop in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
-        if stop - first > settings.max_bridged_dropout_ms or first == 0 or stop >= len(series):
-            continue
         before, after = first - 1, stop
-        if not (tracked[before] and tracked[after] and run_start[before] == run_start[after]):
+        bridgeable = (
+            stop - first <= settings.max_bridged_dropout_ms and first > 0 and stop < len(series)
+            and bool(tracked[before]) and bool(tracked[after]) and run_start[before] == run_start[after]
+            and bool(np.isfinite(raw_area[before])) and bool(np.isfinite(raw_area[after])))
+        if not bridgeable:
+            if settings.unbridgeable_dropout == "raise":
+                raise ValueError(
+                    f"{where}: tracker dropout of {int(stop - first)} ms at rows {int(first)}-{int(stop) - 1} cannot "
+                    f"be bridged (limit {settings.max_bridged_dropout_ms} ms, a tracked row is needed on each side "
+                    f"in the same gap-free run) and frames.unbridgeable_dropout is 'raise'.")
+            n_unbridged += int(stop - first)
+            n_unbridged_runs += 1
             continue
-        if not (np.isfinite(raw_area[before]) and np.isfinite(raw_area[after])):
-            continue
+        bridged_rows[first:stop] = True
+        n_bridged_runs += 1
         weight = (np.arange(first, stop) - before) / float(after - before)
         uv[first:stop] = uv[before] + weight[:, None] * (uv[after] - uv[before])
         raw_area[first:stop] = raw_area[before] + weight * (raw_area[after] - raw_area[before])
@@ -392,7 +410,9 @@ def build_stroke_frames(
         n_contact_without_location, n_bridged, out_of_plane_rms)
     return StrokeFrames(
         session_id=session_id, bin_width_ms=bin_width, strokes=strokes, uv=uv, tracked=tracked, contact=contact,
-        run_start=run_start, n_bridged_rows=n_bridged,
+        run_start=run_start, n_bridged_rows=n_bridged, n_bridged_runs=n_bridged_runs,
+        bridged_spike_share=float(spikes[bridged_rows].sum() / spikes.sum()) if spikes.sum() > 0 else 0.0,
+        n_unbridged_runs=n_unbridged_runs, n_unbridged_rows=n_unbridged,
         area_mm2=area, spikes=spikes, plane_origin=origin, plane_axes=axes,
         out_of_plane_rms_mm=out_of_plane_rms, dropped=dropped_table, counts=counts)
 
@@ -459,6 +479,8 @@ def feasibility_row(frames: StrokeFrames) -> dict:
         "area_filled_row_share": float(strokes["n_area_filled_rows"].sum() / strokes["n_tracked_rows"].sum()),
         "dropout_row_share_of_contact": float((frames.contact & ~frames.tracked).sum() / frames.contact.sum()),
         "bridged_row_share_of_contact": float(frames.n_bridged_rows / frames.contact.sum()),
+        "n_bridged_frames": frames.n_bridged_runs, "bridged_spike_share": frames.bridged_spike_share,
+        "n_unbridged_dropouts": frames.n_unbridged_runs, "n_unbridged_rows": frames.n_unbridged_rows,
         "median_path_to_hand_speed": float((strokes["path_speed_mm_s"] / strokes["speed_mm_s"]).median()),
         "direction_label_agreement": direction_label_agreement(strokes),
     }

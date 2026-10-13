@@ -46,6 +46,16 @@ def _read(cls, mapping: object, where: str, readers: dict):
     return cls(**{key: reader(mapping[key], f"{where}.{key}") for key, reader in readers.items()})
 
 
+UNBRIDGEABLE_DROPOUT_RULES: tuple[str, ...] = ("exclude", "raise")
+
+
+def _require_dropout_rule(value: object, where: str) -> str:
+    rule = _require_str(value, where)
+    if rule not in UNBRIDGEABLE_DROPOUT_RULES:
+        raise ValueError(f"{where} must be one of {UNBRIDGEABLE_DROPOUT_RULES}, got {rule!r}.")
+    return rule
+
+
 @dataclass(frozen=True)
 class FrameSettings:
     bin_width_ms: int
@@ -53,6 +63,7 @@ class FrameSettings:
     min_bins: int
     speed_reference_mm_s: float
     max_bridged_dropout_ms: int
+    unbridgeable_dropout: str
     max_out_of_plane_rms_mm: float
 
     @classmethod
@@ -61,6 +72,7 @@ class FrameSettings:
             "bin_width_ms": _require_positive_int, "min_contact_rows": _require_positive_int,
             "min_bins": _require_positive_int, "speed_reference_mm_s": _require_positive,
             "max_bridged_dropout_ms": _require_positive_int,
+            "unbridgeable_dropout": _require_dropout_rule,
             "max_out_of_plane_rms_mm": _require_positive,
         })
 
