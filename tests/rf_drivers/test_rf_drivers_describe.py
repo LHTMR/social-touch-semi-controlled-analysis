@@ -101,21 +101,18 @@ def test_untuned_noise_free_neuron_gives_the_contact_exposure_map(described):
     assert primary(rows, FINGERTIP, "stroke")["neural_value"]["area_0.5"] > 300.0
 
 
-def test_untuned_neuron_with_poisson_spikes_departs_from_the_contact_map_through_noise_alone(described):
-    """Characterisation of a limit of the layer, not a property to rely on.
+def test_untuned_neuron_with_poisson_spikes_stays_near_the_contact_map_without_matching_it(described):
+    """With Poisson spikes the neural map of an untuned neuron is the contact-exposure map plus noise.
 
-    With Poisson spikes the neural map of the same untuned neuron is the
-    contact-exposure map times a constant *plus noise*; its maximum is a noise
-    maximum and the part of the map that holds it is a fraction of the contact
-    region. A neural descriptor that departs from the contact-exposure one is
-    therefore necessary for spatial tuning and not sufficient: here the
-    departure is produced by noise in a neuron with no tuning at all.
+    Its region is then close to the contact region but not equal to it (here within a factor of two), and
+    nothing in the comparison alone says whether a departure is noise: that is what the surrogate null
+    (``analysis.rf_drivers.surrogate``) is for.
     """
     _, rows, _ = described(FLAT_SPIKES)
     table = primary(rows, FINGERTIP, "stroke")
-    assert table["contact_value"]["area_0.5"] > 300.0
-    assert table["log_ratio"]["area_0.5"] < -1.0
-    assert table["log_ratio"]["area_eff"] < -1.0
+    assert table["contact_value"]["area_0.5"] > 100.0
+    assert 0.0 < abs(table["log_ratio"]["area_0.5"]) < np.log(2.0)
+    assert 0.0 < abs(table["log_ratio"]["area_eff"]) < np.log(2.0)
 
 
 def test_field_smaller_than_the_contactor_is_mapped_at_the_size_of_the_contactor(described):

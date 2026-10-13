@@ -17,7 +17,13 @@ plain mean and spike-count rate recomputed from the frames, gated on parity
 with the stored values, mapped and described on one support), ``figures`` (PNG
 and PDF figures of the three stages before it; no window is opened),
 ``sensitivity`` (bias and spread of the descriptors against noise and touch
-count, on synthetic sessions only).
+count, on synthetic sessions only), ``surrogate`` (each neural-against-contact
+descriptor placed in its distribution under firing rotated in time, with one
+figure per neuron).
+
+Refuses to run when the checkout differs from its commit (modified or untracked
+files): every output folder gets a manifest naming the commit, the config hash
+and the hash of every input.
 
 Reads the pipeline outputs under the config's ``data_root`` and writes only
 under its ``output_analysed_dir``. ``--overwrite`` replaces existing tables.
@@ -33,11 +39,12 @@ require_own_checkout()
 
 from analysis.rf_drivers.config import load_config  # noqa: E402
 from analysis.rf_drivers.flows import (  # noqa: E402
-    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
+    require_clean_checkout,
+    run_descriptive_maps, run_descriptor_sensitivity, run_figures, run_surrogate_null, run_iff_statistics, run_location_predictors, run_map_descriptors, run_neuron_table,
 )
 
-STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity")
-PARALLEL_STAGES = ("descriptive", "iff_statistics")
+STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "figures", "sensitivity", "surrogate")
+PARALLEL_STAGES = ("descriptive", "iff_statistics", "surrogate")
 
 
 def main() -> None:
@@ -51,6 +58,8 @@ def main() -> None:
                         help="block-resampling spread of every descriptor (stage 'descriptive')")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
+    commit = require_clean_checkout()
+    logging.info("[RF drivers] code commit %s", commit)
     config = load_config(arguments.config)
     if arguments.intervals and arguments.stage != "descriptive":
         parser.error("--intervals belongs to the stage 'descriptive'.")
@@ -62,6 +71,8 @@ def main() -> None:
         written = (run_map_descriptors(config, overwrite=arguments.overwrite),)
     elif arguments.stage == "neurons":
         written = (run_neuron_table(config, overwrite=arguments.overwrite),)
+    elif arguments.stage == "surrogate":
+        written = run_surrogate_null(config, overwrite=arguments.overwrite, n_workers=arguments.workers)
     elif arguments.stage == "sensitivity":
         written = run_descriptor_sensitivity(config, overwrite=arguments.overwrite)
     elif arguments.stage == "figures":

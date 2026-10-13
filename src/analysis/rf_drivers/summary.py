@@ -216,6 +216,13 @@ def descriptor_columns(descriptor_table: pd.DataFrame, session_id: str, contacto
             columns[f"{key}_{field}_low"] = number(row[f"{field}_low"])
             columns[f"{key}_{field}_high"] = number(row[f"{field}_high"])
     columns[f"{subset}_interval_kind"] = cell["interval_kind"].iloc[0]
+    # How well the regions are sampled (constant over the descriptors of a cell).
+    first = cell.iloc[0]
+    columns[f"{subset}_floor_touches"] = number(first["floor_touches"])
+    for side in ("neural", "contact"):
+        columns[f"{subset}_{side}_region_median_touches"] = number(first[f"{side}_region_median_touches"])
+        flag = first[f"{side}_region_near_floor"]
+        columns[f"{subset}_{side}_region_near_floor"] = None if pd.isna(flag) else bool(flag)
     return columns
 
 

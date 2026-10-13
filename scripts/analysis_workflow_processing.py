@@ -1832,7 +1832,8 @@ def cross_render_cluster_rf_flow(
 
 
 #: Stages of the RF driver analysis, in the order they depend on each other.
-RF_DRIVER_STAGES: Tuple[str, ...] = ("descriptive", "neurons", "iff_statistics", "figures", "sensitivity")
+RF_DRIVER_STAGES: Tuple[str, ...] = (
+    "location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures", "sensitivity")
 
 
 @flow(name="cross_rf_drivers")
@@ -1851,7 +1852,8 @@ def cross_rf_drivers_flow(
     The sessions, every input path and the output folder come from
     ``config_path`` (``configs/rf_driver_analysis.yaml``); ``input_items`` only
     says that there is something to run. Every option is required: a missing one
-    raises instead of being guessed. ``force_processing`` replaces existing
+    raises instead of being guessed, and so does a checkout that differs from
+    its commit or an empty ``input_items``. ``force_processing`` replaces existing
     outputs; without it a stage whose outputs exist raises ``FileExistsError``.
     Output: ``<data_root>/4_analysed - rf_drivers/``.
     """
@@ -1859,7 +1861,8 @@ def cross_rf_drivers_flow(
     from analysis.rf_drivers import flows as rf_driver_flows
 
     if not input_items:
-        return []
+        raise ValueError("cross_rf_drivers: no input item; the task was scheduled with nothing upstream.")
+    rf_driver_flows.require_clean_checkout()
     missing = [name for name, value in (("config_path", config_path), ("stages", stages),
                                         ("block_intervals", block_intervals), ("workers", workers),
                                         ("interactive", interactive)) if value is None]
@@ -1877,13 +1880,20 @@ def cross_rf_drivers_flow(
     written: List[Path] = []
     for stage in [name for name in RF_DRIVER_STAGES if name in stages]:
         print(f"[RF drivers] stage {stage}...", flush=True)
-        if stage == "descriptive":
+        if stage == "location":
+            written += list(rf_driver_flows.run_location_predictors(config, overwrite=force_processing))
+        elif stage == "descriptors":
+            written.append(rf_driver_flows.run_map_descriptors(config, overwrite=force_processing))
+        elif stage == "descriptive":
             written += list(rf_driver_flows.run_descriptive_maps(
                 config, overwrite=force_processing, with_intervals=bool(block_intervals), n_workers=int(workers)))
         elif stage == "neurons":
             written.append(rf_driver_flows.run_neuron_table(config, overwrite=force_processing))
         elif stage == "iff_statistics":
             written += list(rf_driver_flows.run_iff_statistics(
+                config, overwrite=force_processing, n_workers=int(workers)))
+        elif stage == "surrogate":
+            written += list(rf_driver_flows.run_surrogate_null(
                 config, overwrite=force_processing, n_workers=int(workers)))
         elif stage == "figures":
             written += rf_driver_flows.run_figures(config, overwrite=force_processing)

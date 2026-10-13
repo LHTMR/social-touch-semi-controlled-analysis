@@ -1102,8 +1102,10 @@ tasks:
   # ("4_analysed - rf_drivers", never inside 4_analysed) are declared in
   # config_path, not here. Stages run in the listed order; each needs the
   # outputs of the ones before it. Nothing is drawn on screen.
-  # Output: <data_root>/4_analysed - rf_drivers/{30_descriptive_maps,
-  #   40_neuron_table, 50_iff_statistics, 60_figures, 70_descriptor_sensitivity}/
+  # Output: <data_root>/4_analysed - rf_drivers/{10_location_predictors,
+  #   20_map_descriptors, 30_descriptive_maps,
+  #   40_neuron_table, 50_iff_statistics, 60_figures, 70_descriptor_sensitivity,
+  #   80_surrogate_null}/
   cross_rf_drivers:
     category: cross_domain
     enabled: false
@@ -1111,10 +1113,11 @@ tasks:
     options:
       force_processing: false
       config_path: configs/rf_driver_analysis.yaml
-      stages: [descriptive, neurons, iff_statistics, figures, sensitivity]
+      stages: [location, descriptors, descriptive, neurons, iff_statistics, surrogate, figures,
+        sensitivity]
       # Block-resampling spread of every descriptor (stage descriptive).
       block_intervals: true
-      # Processes, one session each (stages descriptive and iff_statistics).
+      # Processes, one session each (stages descriptive, iff_statistics and surrogate).
       workers: 4
       interactive: false
     depends_on: [touch_prepare_sessions, touch_compute_series, spatial_map_single_touch,

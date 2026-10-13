@@ -25,7 +25,8 @@ Model
 * **Spikes / IFF**: ``iff_mode='rate'`` writes the rate itself as the IFF
   (noise-free; the per-touch values are then exact functionals of ``g``) and
   integrate-and-fire spikes; ``iff_mode='spikes'`` draws Poisson spikes at
-  1 kHz and writes the sample-and-hold instantaneous frequency ``1 / ISI``.
+  1 kHz and writes the instantaneous frequency as the recordings hold it:
+  between two spikes, ``1 /`` their interval (it does not trail the firing).
 * **Per-touch maps**: the settled estimator, per touch and vertex,
   ``sum_frames(w * IFF) / n_pen`` with ``w = (p / max_u p) ** alpha``, and the
   maximum IFF over the same frames; written with their frame counts and weights.
@@ -291,9 +292,10 @@ def _spike_train(rate_hz: ndarray, iff_mode: str, rng: np.random.Generator) -> t
     spikes = rng.random(len(rate_hz)) < rate_hz / SAMPLING_RATE_HZ
     iff = np.zeros(len(rate_hz))
     times = np.flatnonzero(spikes)
-    # Sample-and-hold of 1 / ISI from the second spike on; 0 before any interval exists.
-    for previous, current, following in zip(times[:-1], times[1:], list(times[2:]) + [len(rate_hz)]):
-        iff[current:following] = SAMPLING_RATE_HZ / (current - previous)
+    # As in the recordings: between two spikes the frequency is 1 / their interval, written from the
+    # frame after the first spike to the frame of the second; 0 before the first and after the last.
+    for previous, current in zip(times[:-1], times[1:]):
+        iff[previous + 1:current + 1] = SAMPLING_RATE_HZ / (current - previous)
     return spikes.astype(np.float64), iff
 
 
@@ -727,11 +729,67 @@ def write_synthetic_dataset(root: Path, specs: tuple[SessionSpec, ...], template
         "descriptors": section(template.descriptors),
         "location": section(template.location),
         "descriptive_maps": section(template.descriptive_maps),
-        "iff_statistics": {**section(template.iff_statistics), "sessions_without_frame_table": []},
+        "iff_statistics": {**section(template.iff_statistics), "sessions_read_from_depth_field": []},
         "descriptor_sensitivity": section(template.descriptor_sensitivity),
+        "surrogate_null": section(template.surrogate_null),
         "session_touch_counts": counts,
     }
     config_path = root / CONFIG_FILENAME
     with open(config_path, "w", encoding="utf-8") as handle:
         YAML(typ="rt").dump(config, handle)
     return config_path
+
+
+def write_depth_field_source(session: SyntheticSession, data_root: Path, depth_blocks_dirname: str) -> None:
+    """Write what the frame table is built from: per-block depth fields and the prepared series.
+
+    One parquet per block (``row``, ``vertex_id``, ``signed_depth_mm``, sorted by
+    row, with the vertex count of the scan in its metadata) and
+    ``<sid>_prepared.csv`` with one line per frame. Rows of a block start at 5
+    and leave a gap of 3 between touches, so that a reader cannot take a row
+    for a position in the file. Not called by :func:`write_synthetic_dataset`.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    sid, table = session.spec.session_id, session.frame_table
+    blocks_dir = Path(data_root) / MERGED_ROOT / sid / depth_blocks_dirname
+    blocks_dir.mkdir(parents=True)
+    frame_offsets = np.concatenate([[0], np.cumsum(table["frame_spikes_counts"])])
+    entry_offsets = np.concatenate([[0], np.cumsum(table["cp_counts"])])
+    next_row: dict[str, int] = {}
+    lines, per_block = [], {}
+    for touch, block in enumerate(table["touch_block_ids"].tolist()):
+        f0, f1 = int(frame_offsets[touch]), int(frame_offsets[touch + 1])
+        first = next_row.get(block, 5)
+        rows = np.arange(first, first + (f1 - f0))
+        next_row[block] = int(rows[-1]) + 1 + 3
+        source = f"{sid}_semicontrolled_block-order-{block}_merged_data_pca-xyz.csv"
+        counts = table["cp_counts"][f0:f1]
+        e0, e1 = int(entry_offsets[f0]), int(entry_offsets[f1])
+        store = per_block.setdefault(block, {"row": [], "vertex_id": [], "signed_depth_mm": []})
+        store["row"].append(np.repeat(rows, counts))
+        store["vertex_id"].append(table["cp_vtx"][e0:e1])
+        store["signed_depth_mm"].append(table["cp_depth"][e0:e1])
+        lines.append(pd.DataFrame({
+            "block_order_id": block, "trial_id": int(table["touch_keys"][touch, 0]),
+            "single_touch_id": int(table["touch_keys"][touch, 1]), "block_row": rows,
+            "source_block_file": source, "Nerve_spike": table["frame_spikes_data"][f0:f1].astype(int),
+            "Nerve_freq": table["frame_iff_data"][f0:f1]}))
+    for block, store in per_block.items():
+        arrays = {name: np.concatenate(parts) for name, parts in store.items()}
+        order = np.argsort(arrays["row"], kind="stable")
+        frame = pa.table({"row": arrays["row"][order].astype(np.int64),
+                          "vertex_id": arrays["vertex_id"][order].astype(np.int32),
+                          "signed_depth_mm": arrays["signed_depth_mm"][order].astype(np.float64)})
+        frame = frame.replace_schema_metadata({"reference_ply_vertex_count": str(len(session.raw_vertices))})
+        pq.write_table(frame, blocks_dir / (
+            f"{sid}_semicontrolled_block-order-{block}_contact_depth_field_interpolated_pca-xyz.parquet"))
+    prepared_dir = Path(data_root) / ANALYSED_ROOT / TOUCH_PREPARE_SESSIONS
+    prepared_dir.mkdir(parents=True, exist_ok=True)
+    # A leading row outside any touch, as in the recordings.
+    outside = pd.DataFrame({"block_order_id": [lines[0]["block_order_id"].iloc[0]], "trial_id": [0],
+                            "single_touch_id": [0], "block_row": [0],
+                            "source_block_file": [lines[0]["source_block_file"].iloc[0]], "Nerve_spike": [0],
+                            "Nerve_freq": [0.0]})
+    pd.concat([outside] + lines, ignore_index=True).to_csv(prepared_dir / f"{sid}_prepared.csv", index=False)

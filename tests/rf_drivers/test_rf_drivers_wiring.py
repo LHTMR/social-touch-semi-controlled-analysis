@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
 from analysis.pipeline.task_registry import get_task_meta
@@ -9,7 +10,8 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NODE = "cross_rf_drivers"
-STAGES = ("descriptive", "neurons", "iff_statistics", "figures", "sensitivity")
+STAGES = ("location", "descriptors", "descriptive", "neurons", "iff_statistics", "surrogate", "figures",
+          "sensitivity")
 
 
 def _dag() -> dict:
@@ -62,4 +64,53 @@ def test_node_has_a_position_on_the_grid():
 def test_flow_is_declared_in_the_workflow_script_with_the_same_stages():
     source = (PROJECT_ROOT / "scripts" / "analysis_workflow_processing.py").read_text(encoding="utf-8")
     assert '@flow(name="cross_rf_drivers")' in source and '"func": cross_rf_drivers_flow' in source
-    assert f"RF_DRIVER_STAGES: Tuple[str, ...] = {json.dumps(list(STAGES)).replace('[', '(').replace(']', ')')}" in source
+    declared = source.split("RF_DRIVER_STAGES: Tuple[str, ...] = (", 1)[1].split(")", 1)[0]
+    assert tuple(name.strip().strip('"') for name in declared.split(",") if name.strip()) == STAGES
+
+
+def test_manifest_names_the_commit_the_dirty_state_and_hashes_every_input(tmp_path):
+    import dataclasses
+    import hashlib
+
+    from analysis.rf_drivers import flows
+
+    config = dataclasses.replace(load_config(DEFAULT_CONFIG_PATH), data_root=tmp_path)
+    big = tmp_path / "input.bin"
+    big.write_bytes(b"x" * 100_000)
+    path = flows.write_manifest(tmp_path, config, {"group": [big]}, {"stage": "test"})
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert len(manifest["code"]["commit"]) == 40 and isinstance(manifest["code"]["working_tree_modified"], bool)
+    assert isinstance(manifest["code"]["changed_paths"], list)
+    entry = manifest["inputs"]["group"][0]
+    assert entry["sha256"] == hashlib.sha256(b"x" * 100_000).hexdigest() and entry["size_bytes"] == 100_000
+    assert len(manifest["config_sha256"]) == 64 and manifest["stage"] == "test"
+
+
+def test_untracked_files_make_the_checkout_dirty(monkeypatch):
+    from analysis.rf_drivers import flows
+
+    class Done:
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def fake_run(command, **_):
+        return Done("a" * 40 + "\n") if command[1] == "rev-parse" else Done("?? src/new_module.py\n")
+
+    monkeypatch.setattr(flows.subprocess, "run", fake_run)
+    state = flows.code_commit()
+    assert state["working_tree_modified"] and state["changed_paths"] == ["?? src/new_module.py"]
+    with pytest.raises(ValueError, match="only written from a committed tree"):
+        flows.require_clean_checkout()
+
+    monkeypatch.setattr(flows.subprocess, "run",
+                        lambda command, **_: Done("a" * 40 + "\n") if command[1] == "rev-parse" else Done(""))
+    assert flows.require_clean_checkout() == "a" * 40
+
+
+def test_flow_refuses_an_empty_input_and_reaches_every_stage():
+    source = (PROJECT_ROOT / "scripts" / "analysis_workflow_processing.py").read_text(encoding="utf-8")
+    body = source.split("def cross_rf_drivers_flow(", 1)[1].split("@flow(", 1)[0]
+    assert "raise ValueError(\"cross_rf_drivers: no input item" in body and "return []" not in body
+    assert "require_clean_checkout()" in body
+    for stage in STAGES:
+        assert f'stage == "{stage}"' in body or stage == "sensitivity"

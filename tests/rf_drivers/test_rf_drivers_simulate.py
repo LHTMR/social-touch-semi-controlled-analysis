@@ -218,7 +218,7 @@ def test_rate_mode_writes_the_rate_and_integrate_and_fire_spikes():
     assert set(session.series.Nerve_spike.unique()) == {0.0, 1.0}
 
 
-def test_spike_mode_draws_poisson_spikes_and_holds_the_instantaneous_frequency():
+def test_spike_mode_draws_poisson_spikes_and_writes_the_frequency_of_the_interval_in_progress():
     common = dict(touch_position_sd_mm=0.0, depth_dropout_fraction=0.0)
     rate = simulate_session(make_spec(SID, "plane", **common))
     spiking = simulate_session(make_spec(SID, "plane", iff_mode="spikes", **common))
@@ -231,9 +231,10 @@ def test_spike_mode_draws_poisson_spikes_and_holds_the_instantaneous_frequency()
         if len(times) < 2:
             assert np.all(iff == 0.0)
             continue
-        assert np.all(iff[:times[1]] == 0.0)                            # no interval yet
-        for previous, current, following in zip(times[:-1], times[1:], list(times[2:]) + [len(iff)]):
-            assert np.all(iff[current:following] == 1000.0 / (current - previous))
+        # As in the recordings: 0 up to the first spike, then 1 / (interval of the two spikes around the frame).
+        assert np.all(iff[:times[0] + 1] == 0.0) and np.all(iff[times[-1] + 1:] == 0.0)
+        for previous, current in zip(times[:-1], times[1:]):
+            assert np.all(iff[previous + 1:current + 1] == 1000.0 / (current - previous))
         checked += 1
     assert checked >= 10
 

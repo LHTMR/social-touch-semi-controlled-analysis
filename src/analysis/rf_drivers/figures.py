@@ -281,3 +281,55 @@ def iff_statistic_figure(rows: pd.DataFrame, neurons: pd.DataFrame, *, contactor
                     f"support and smoothing)", fontsize=10)
     figure.subplots_adjust(bottom=0.2, top=0.86, wspace=0.35)
     return figure
+
+
+def surrogate_figure(rows: pd.DataFrame, *, title: str) -> Figure:
+    """Observed value of each quantity against its surrogate band, one panel per quantity, one position per cell.
+
+    ``rows`` are the surrogate-table rows of one session. The bar is the
+    surrogate band, the tick its median, the marker the observed value (filled
+    when it lies outside the band); the rank p is written beside it.
+    """
+    if len(rows) == 0 or rows["session_id"].nunique() != 1:
+        raise ValueError("surrogate_figure needs the rows of exactly one session.")
+    quantities = [(name, field) for name, field in rows[["descriptor", "quantity"]].drop_duplicates().itertuples(
+        index=False) if field != "neural_value"]
+    cells = list(rows[["contactor", "subset"]].drop_duplicates().itertuples(index=False))
+    n_columns = 4
+    n_rows = int(np.ceil(len(quantities) / n_columns))
+    figure, axes = plt.subplots(n_rows, n_columns, figsize=(4.2 * n_columns, 3.4 * n_rows), squeeze=False)
+    for axis in axes.ravel()[len(quantities):]:
+        axis.set_visible(False)
+    for axis, (name, field) in zip(axes.ravel(), quantities):
+        table = rows[(rows["descriptor"] == name) & (rows["quantity"] == field)].set_index(["contactor", "subset"])
+        for position, cell in enumerate(cells):
+            if tuple(cell) not in table.index:
+                continue
+            row = table.loc[tuple(cell)]
+            if pd.isna(row["surrogate_median"]):
+                continue
+            axis.plot([position, position], [row["surrogate_low"], row["surrogate_high"]], color="0.55", lw=5,
+                      alpha=0.6, solid_capstyle="butt")
+            axis.plot([position - 0.2, position + 0.2], [row["surrogate_median"]] * 2, color="0.2", lw=1.2)
+            if pd.isna(row["observed"]):
+                continue
+            outside = not bool(row["inside_band"])
+            axis.plot([position], [row["observed"]], marker="D", ms=6, color="crimson",
+                      mfc="crimson" if outside else "none", ls="none")
+            axis.annotate(f"p={row['p_rank']:.3f}", (position, row["observed"]), fontsize=6, xytext=(6, 0),
+                          textcoords="offset points")
+        axis.set_xticks(range(len(cells)))
+        axis.set_xticklabels([f"{contactor}\n{subset}" for contactor, subset in cells], fontsize=6, rotation=30)
+        axis.set_xlim(-0.6, len(cells) - 0.2)
+        axis.set_title(f"{name}: " + ("ln(neural / contact)" if field == "log_ratio" else "mm"), fontsize=8)
+        if field == "log_ratio":
+            axis.axhline(0.0, color="0.8", lw=0.8)
+    figure.legend(handles=[
+        Line2D([], [], color="0.55", lw=5, alpha=0.6, label="surrogate band"),
+        Line2D([], [], color="0.2", lw=1.2, label="surrogate median"),
+        Line2D([], [], color="crimson", marker="D", mfc="crimson", ls="none", label="observed, outside the band"),
+        Line2D([], [], color="crimson", marker="D", mfc="none", ls="none", label="observed, inside the band"),
+    ], loc="lower center", ncol=4, fontsize=7, frameon=False)
+    figure.suptitle(title, fontsize=10)
+    figure.subplots_adjust(hspace=0.75, wspace=0.3, bottom=0.14, top=0.9)
+    return figure

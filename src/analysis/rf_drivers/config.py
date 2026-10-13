@@ -498,28 +498,44 @@ class IFFStatisticSettings:
     parity_tolerance_hz: float
     #: Contact entries processed at once (memory bound; no result depends on it).
     max_entries_per_chunk: int
-    #: Sessions whose frame table is not on disk. They are recorded as such; a
-    #: session missing its table without being listed here stops the run.
-    sessions_without_frame_table: tuple[str, ...]
+    #: Sessions whose frame table (playback cache) is not on disk: their frames
+    #: are read from the interpolated contact depth field and the prepared
+    #: series instead, and pass the same parity gate. A session missing its
+    #: table without being listed here stops the run, and so does a listed
+    #: session that has one.
+    sessions_read_from_depth_field: tuple[str, ...]
 
-    _KEYS = ("parity_tolerance_hz", "max_entries_per_chunk", "sessions_without_frame_table")
+    #: Folder of a session's merged root that holds the per-block depth fields.
+    depth_blocks_dirname: str
+    #: Gate of the spike-count rate: least share of frequency changes that follow a spike frame, and
+    #: least share of spike intervals whose frequency is consistent with them.
+    min_share_changes_after_spike: float
+    min_share_intervals_consistent: float
+
+    _KEYS = ("parity_tolerance_hz", "max_entries_per_chunk", "sessions_read_from_depth_field",
+             "depth_blocks_dirname", "min_share_changes_after_spike", "min_share_intervals_consistent")
 
     @classmethod
     def from_mapping(cls, mapping: object, where: str) -> "IFFStatisticSettings":
         mapping = _require_mapping(mapping, where)
         _require_exact_keys(mapping, cls._KEYS, where)
-        listed = mapping["sessions_without_frame_table"]
+        listed = mapping["sessions_read_from_depth_field"]
         if isinstance(listed, (str, bytes)) or not isinstance(listed, Sequence):
-            raise ValueError(f"{where}.sessions_without_frame_table must be a list of session ids.")
-        sessions = tuple(_require_str(v, f"{where}.sessions_without_frame_table[{i}]") for i, v in enumerate(listed))
+            raise ValueError(f"{where}.sessions_read_from_depth_field must be a list of session ids.")
+        sessions = tuple(_require_str(v, f"{where}.sessions_read_from_depth_field[{i}]") for i, v in enumerate(listed))
         if len(set(sessions)) != len(sessions):
-            raise ValueError(f"{where}.sessions_without_frame_table repeats a session: {sessions}.")
+            raise ValueError(f"{where}.sessions_read_from_depth_field repeats a session: {sessions}.")
         chunk = _require_int(mapping["max_entries_per_chunk"], f"{where}.max_entries_per_chunk")
         if chunk < 1:
             raise ValueError(f"{where}.max_entries_per_chunk must be >= 1, got {chunk}.")
         return cls(
             parity_tolerance_hz=_require_positive(mapping["parity_tolerance_hz"], f"{where}.parity_tolerance_hz"),
-            max_entries_per_chunk=chunk, sessions_without_frame_table=sessions)
+            max_entries_per_chunk=chunk, sessions_read_from_depth_field=sessions,
+            depth_blocks_dirname=_require_str(mapping["depth_blocks_dirname"], f"{where}.depth_blocks_dirname"),
+            min_share_changes_after_spike=_require_fraction(
+                mapping["min_share_changes_after_spike"], f"{where}.min_share_changes_after_spike"),
+            min_share_intervals_consistent=_require_fraction(
+                mapping["min_share_intervals_consistent"], f"{where}.min_share_intervals_consistent"))
 
 
 @dataclass(frozen=True)
@@ -569,6 +585,63 @@ class SensitivitySettings:
 
 
 @dataclass(frozen=True)
+class SurrogateSettings:
+    """Settings of the surrogate null (``analysis.rf_drivers.surrogate``)."""
+
+    n_surrogates: int
+    #: Smallest rotation of the neural trace inside a block's shift domain, in ms (1 kHz frames).
+    min_shift_ms: int
+    shift_domain: str               # primary domain: 'contact_frames', 'all_frames' or 'touch_contact_frames'
+    #: Further domains run beside the primary one and written to the same table.
+    shift_domains_also: tuple[str, ...]
+    families: tuple[str, ...]       # cell families given a surrogate reference
+    band_level: float               # central share of the surrogate distribution reported as the band
+    #: The frame weights applied to the unshifted trace must give the stored values within this (Hz).
+    zero_shift_tolerance_hz: float
+    seed: int
+
+    _KEYS = ("n_surrogates", "min_shift_ms", "shift_domain", "shift_domains_also", "families", "band_level",
+             "zero_shift_tolerance_hz", "seed")
+    DOMAINS = ("contact_frames", "all_frames", "touch_contact_frames")
+
+    @classmethod
+    def from_mapping(cls, mapping: object, where: str) -> "SurrogateSettings":
+        mapping = _require_mapping(mapping, where)
+        _require_exact_keys(mapping, cls._KEYS, where)
+        n_surrogates = _require_int(mapping["n_surrogates"], f"{where}.n_surrogates")
+        if n_surrogates < 20:
+            raise ValueError(f"{where}.n_surrogates must be >= 20, got {n_surrogates}.")
+        min_shift = _require_int(mapping["min_shift_ms"], f"{where}.min_shift_ms")
+        if min_shift < 1:
+            raise ValueError(f"{where}.min_shift_ms must be >= 1, got {min_shift}.")
+        domain = _require_str(mapping["shift_domain"], f"{where}.shift_domain")
+        if domain not in cls.DOMAINS:
+            raise ValueError(f"{where}.shift_domain must be one of {cls.DOMAINS}, got {domain!r}.")
+        also = mapping["shift_domains_also"]
+        if isinstance(also, (str, bytes)) or not isinstance(also, Sequence):
+            raise ValueError(f"{where}.shift_domains_also must be a list of shift domains.")
+        also = tuple(_require_str(v, f"{where}.shift_domains_also[{i}]") for i, v in enumerate(also))
+        if any(v not in cls.DOMAINS for v in also) or domain in also or len(set(also)) != len(also):
+            raise ValueError(
+                f"{where}.shift_domains_also must hold distinct domains of {cls.DOMAINS} other than the primary, "
+                f"got {also}.")
+        listed = mapping["families"]
+        if isinstance(listed, (str, bytes)) or not isinstance(listed, Sequence) or len(listed) == 0:
+            raise ValueError(f"{where}.families must be a non-empty list of family names.")
+        families = tuple(_require_str(v, f"{where}.families[{i}]") for i, v in enumerate(listed))
+        unknown = [n for n in families if n not in DescriptiveMapConfig.FAMILIES]
+        if unknown or len(set(families)) != len(families):
+            raise ValueError(f"{where}.families: unknown or repeated family in {families}.")
+        return cls(
+            n_surrogates=n_surrogates, min_shift_ms=min_shift, shift_domain=domain, shift_domains_also=also,
+            families=families,
+            band_level=_require_fraction(mapping["band_level"], f"{where}.band_level"),
+            zero_shift_tolerance_hz=_require_positive(
+                mapping["zero_shift_tolerance_hz"], f"{where}.zero_shift_tolerance_hz"),
+            seed=_require_int(mapping["seed"], f"{where}.seed"))
+
+
+@dataclass(frozen=True)
 class RFDriverConfig:
     """Everything the package needs to find and validate its inputs."""
 
@@ -593,6 +666,7 @@ class RFDriverConfig:
     descriptive_maps: DescriptiveMapConfig
     iff_statistics: IFFStatisticSettings
     descriptor_sensitivity: SensitivitySettings
+    surrogate_null: SurrogateSettings
     #: session id -> number of touches the session must hold.
     session_touch_counts: Mapping[str, int]
 
@@ -603,7 +677,7 @@ class RFDriverConfig:
         "expected_neuron_mode", "clean_to_raw_max_distance_mm",
         "parity_max_abs_difference_hz", "parity_max_definition_mismatch_fraction",
         "plausible_ranges", "curvature", "descriptors", "location", "descriptive_maps",
-        "iff_statistics", "descriptor_sensitivity", "session_touch_counts",
+        "iff_statistics", "descriptor_sensitivity", "surrogate_null", "session_touch_counts",
     )
 
     # -- construction -------------------------------------------------------
@@ -685,12 +759,16 @@ class RFDriverConfig:
                 mapping["iff_statistics"], f"{where}.iff_statistics"),
             descriptor_sensitivity=SensitivitySettings.from_mapping(
                 mapping["descriptor_sensitivity"], f"{where}.descriptor_sensitivity"),
+            surrogate_null=SurrogateSettings.from_mapping(mapping["surrogate_null"], f"{where}.surrogate_null"),
             session_touch_counts=counts,
         )
         config._require_output_outside_inputs(where)
-        unknown = sorted(set(config.iff_statistics.sessions_without_frame_table) - set(counts))
+        absent = [n for n in config.surrogate_null.families if n not in config.descriptive_maps.cell_families]
+        if absent:
+            raise ValueError(f"{where}.surrogate_null.families names families that are not built: {absent}.")
+        unknown = sorted(set(config.iff_statistics.sessions_read_from_depth_field) - set(counts))
         if unknown:
-            raise ValueError(f"{where}.iff_statistics.sessions_without_frame_table names unknown session(s) {unknown}.")
+            raise ValueError(f"{where}.iff_statistics.sessions_read_from_depth_field names unknown session(s) {unknown}.")
         return config
 
     def _require_output_outside_inputs(self, where: str) -> None:
@@ -758,6 +836,16 @@ class RFDriverConfig:
         self.expected_n_touches(session_id)
         return (self.input_analysed_dir / TOUCH_PREPARE_SESSIONS
                 / f"{session_id}_prepared_playback_cache.npz")
+
+    def prepared_csv(self, session_id: str) -> Path:
+        """The prepared 1 kHz series of the session (block row, touch ids, spikes, frequency)."""
+        self.expected_n_touches(session_id)
+        return self.input_analysed_dir / TOUCH_PREPARE_SESSIONS / f"{session_id}_prepared.csv"
+
+    def depth_blocks_dir(self, session_id: str) -> Path:
+        """The session's per-block interpolated contact depth fields."""
+        self.expected_n_touches(session_id)
+        return self.merged_dir / session_id / self.iff_statistics.depth_blocks_dirname
 
     def raw_vertices_npy(self, session_id: str) -> Path:
         self.expected_n_touches(session_id)
