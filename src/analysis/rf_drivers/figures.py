@@ -102,7 +102,6 @@ def neuron_map_figure(
     """
     if len(subsets) == 0:
         raise ValueError("At least one subset is needed.")
-    triangulation = Triangulation(chart_mm[:, 0], chart_mm[:, 1], faces)
     everything = np.ones(len(chart_mm), dtype=bool)
     figure, axes = plt.subplots(len(subsets), 3, figsize=(13.5, 4.2 * len(subsets)), squeeze=False)
     for row, subset in enumerate(subsets):
@@ -125,7 +124,8 @@ def neuron_map_figure(
         hidden = ~support[faces].all(axis=1)
         for column, (side, values, colour_map, label) in enumerate(panels):
             axis = axes[row, column]
-            triangulation.set_mask(hidden)
+            # A triangulation of its own per panel: the mask is read when the figure is drawn, not here.
+            triangulation = Triangulation(chart_mm[:, 0], chart_mm[:, 1], faces, mask=hidden)
             image = axis.tripcolor(triangulation, np.where(support, values, 0.0), cmap=colour_map, shading="gouraud")
             figure.colorbar(image, ax=axis, shrink=0.75, label=label)
             if prefix + f"{side}_region" in maps:
@@ -144,7 +144,7 @@ def neuron_map_figure(
         else:
             difference = np.where(support, scaled["neural"] - scaled["contact"], 0.0)
             limit = float(np.max(np.abs(difference[support])))
-            triangulation.set_mask(hidden)
+            triangulation = Triangulation(chart_mm[:, 0], chart_mm[:, 1], faces, mask=hidden)
             image = axis.tripcolor(triangulation, difference, cmap="RdBu_r", vmin=-limit, vmax=limit,
                                    shading="gouraud")
             figure.colorbar(image, ax=axis, shrink=0.75, label="neural - contact (each scaled to its contrast)")
