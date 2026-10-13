@@ -142,8 +142,6 @@ def test_field_cut_by_the_scan_edge_is_a_lower_bound(described):
             kind, reason = table["neural_censor_kind"][name], table["neural_reason"][name]
             assert (kind, reason) in (("right", "scan_truncated"), ("indeterminate", "peak_on_support_edge")), (
                 subset, name, kind, reason)
-        assert "right" in set(primary(rows, FINGERTIP, "stroke")["neural_censor_kind"][list(SIZES)]) | set(
-            primary(rows, FINGERTIP, "all")["neural_censor_kind"][list(SIZES)]) or subset == "tap"
         for name in WIDTHS + ("elongation",):
             assert table["neural_censor_kind"][name] == "indeterminate", (subset, name)
         assert table["neural_value"]["frac_area_in_scan_edge_band"] > 0.2
@@ -414,32 +412,89 @@ def test_floor_is_the_larger_of_the_fixed_number_and_the_fraction_of_distinct_to
     np.testing.assert_allclose(tripled.smoothed[quarter.support], quarter.smoothed[quarter.support], rtol=1e-12)
 
 
-def test_peak_is_a_quantile_so_one_extreme_vertex_does_not_set_the_region():
-    """The reviewer's case: a contact map whose maximum sits on one barely sampled vertex."""
+def _plane_case(half_width=40.0):
     from analysis.rf_drivers.curvature import Surface, boundary_distance_mm
-    from analysis.rf_drivers.descriptors import describe_peak_region
     from analysis.rf_drivers.synthetic_surfaces import make_patch
 
-    patch = make_patch("plane", np.random.default_rng(0), half_width=40.0, pitch=1.3)
+    patch = make_patch("plane", np.random.default_rng(0), half_width=half_width, pitch=1.0)
     surface = Surface(patch.points, patch.faces)
-    chart = patch.chart_ab
-    values = 0.2 + 0.2 * np.exp(-0.5 * (np.linalg.norm(chart, axis=1) / 10.0) ** 2)
-    spike = int(np.argmin(np.linalg.norm(chart - np.array([25.0, 0.0]), axis=1)))
-    values[spike] = 1.0
-    shipped = load_config(DEFAULT_CONFIG_PATH)
+    return patch.chart_ab, surface, boundary_distance_mm(surface, patch.points)
 
-    def area(quantile):
-        settings = shipped.descriptors.settings(floor_fraction=0.5, peak_quantile=quantile)
-        description = describe_peak_region(
-            values, np.ones(len(values), dtype=bool), surface.vertex_area, chart, surface.edges,
-            boundary_distance_mm(surface, patch.points), None, settings)
-        return description.value("area_0.5"), description.peak_hz
 
-    with_maximum, peak_maximum = area(1.0)
-    with_quantile, peak_quantile = area(0.98)
-    assert peak_maximum == 1.0 and with_maximum < 5.0                    # the region is the one vertex
-    assert peak_quantile < 0.41 and with_quantile > 100.0                # the region is the bump
-    assert shipped.descriptive_maps.peak_quantile == 0.98 and shipped.descriptive_maps.support_min_touch_fraction == 0.25
+def _peak_region(values, chart, surface, edge_distance, observed=None, **overrides):
+    from analysis.rf_drivers.descriptors import describe_peak_region
+
+    settings = dataclasses.replace(
+        load_config(DEFAULT_CONFIG_PATH).descriptors.settings(floor_fraction=0.5, peak_quantile=0.98),
+        background_rule="fixed", background_value_hz=0.0, background_quantile=None, max_floor_area_fraction=1.0,
+        **overrides)
+    observed = np.ones(len(values), dtype=bool) if observed is None else observed
+    return describe_peak_region(values, observed, surface.vertex_area, chart, surface.edges, edge_distance, None,
+                                settings)
+
+
+@pytest.mark.parametrize("sd_mm", [1.5, 4.0])
+def test_a_field_far_smaller_than_the_support_keeps_its_peak_and_its_area(sd_mm):
+    """A field covering under 2 % of the support: a quantile peak would clip it (verifier: 5 Hz for 105 Hz)."""
+    chart, surface, edge_distance = _plane_case()
+    values = 100.0 * np.exp(-0.5 * (np.linalg.norm(chart, axis=1) / sd_mm) ** 2)
+    description = _peak_region(values, chart, surface, edge_distance)
+    true_area = 2 * np.pi * sd_mm ** 2 * np.log(2.0)
+    assert true_area < 0.02 * surface.vertex_area.sum()
+    assert description.peak_hz == pytest.approx(100.0, rel=0.1)
+    assert description.value("area_0.5") == pytest.approx(true_area, rel=0.25)
+    assert description.value("peak_quantile_hz") < 0.6 * description.peak_hz      # what the quantile would give
+    assert description.value("larger_mass_component_elsewhere") == 0.0
+
+
+def test_a_sharp_field_beside_a_broad_plateau_is_the_region_and_the_plateau_is_flagged():
+    chart, surface, edge_distance = _plane_case()
+    sharp = 100.0 * np.exp(-0.5 * (np.linalg.norm(chart - np.array([-20.0, 0.0]), axis=1) / 2.0) ** 2)
+    plateau = 60.0 * (np.linalg.norm(chart - np.array([15.0, 0.0]), axis=1) < 14.0)
+    description = _peak_region(sharp + plateau, chart, surface, edge_distance)
+    assert description.peak_hz == pytest.approx(100.0, rel=0.05)
+    assert chart[description.peak_vertex, 0] < -18.0
+    assert description.value("area_0.5") == pytest.approx(2 * np.pi * 4.0 * np.log(2.0), rel=0.3)
+    assert description.value("centroid_x_mm") == pytest.approx(-20.0, abs=0.5)
+    assert description.value("n_satellites") == 1 and description.value("satellite_area_mm2") > 400.0
+    assert description.value("larger_mass_component_elsewhere") == 1.0             # said, not acted on
+    assert not (description.above_floor_mask & description.satellite_mask).any()
+
+
+def test_level_regions_are_nested_whatever_the_map():
+    chart, surface, edge_distance = _plane_case(half_width=30.0)
+    rng = np.random.default_rng(3)
+    for _ in range(8):
+        values = np.zeros(len(chart))
+        for _ in range(6):
+            centre, sd, height = rng.uniform(-22, 22, 2), rng.uniform(1.5, 8.0), rng.uniform(10, 100)
+            values += height * np.exp(-0.5 * (np.linalg.norm(chart - centre, axis=1) / sd) ** 2)
+        description = _peak_region(values, chart, surface, edge_distance)
+        assert description.value("area_0.75") <= description.value("area_0.5") <= description.value("area_0.25")
+        masks = description.level_masks
+        assert not (masks[0.75] & ~masks[0.5]).any() and not (masks[0.5] & ~masks[0.25]).any()
+        assert masks[0.75][description.peak_vertex]
+        np.testing.assert_array_equal(description.above_floor_mask, masks[0.5] & (values > 0.5 * description.peak_hz))
+
+
+@pytest.mark.parametrize("inside_mm", [0.0, 0.5, 1.5])
+def test_a_peak_within_the_margin_of_the_support_edge_makes_sizes_indeterminate(inside_mm):
+    """The verifier's case: the maximum 0.5 to 2 mm inside the edge was a "lower bound" again (87.8 for 5.25)."""
+    chart, surface, edge_distance = _plane_case()
+    observed = chart[:, 0] < 0.0
+    values = 50.0 * np.exp(-0.5 * (np.linalg.norm(chart - np.array([-inside_mm, 0.0]), axis=1) / 3.0) ** 2) + 2.0
+    with_margin = _peak_region(values, chart, surface, edge_distance, observed=observed, peak_edge_margin_mm=2.0)
+    for name in ("area_0.25", "area_0.5", "area_eff", "sigma_major"):
+        record = with_margin.get(name)
+        assert (record.censor_kind.value, record.reason.value) == ("indeterminate", "peak_on_support_edge"), name
+    # Without the margin only a maximum on an edge vertex is caught; and a peak well inside is a value.
+    far = 50.0 * np.exp(-0.5 * (np.linalg.norm(chart - np.array([-15.0, 0.0]), axis=1) / 3.0) ** 2) + 2.0
+    assert _peak_region(far, chart, surface, edge_distance, observed=observed,
+                        peak_edge_margin_mm=2.0).get("area_0.5").censor_kind.value == "none"
+    inside = 50.0 * np.exp(-0.5 * (np.linalg.norm(chart - np.array([-3.0, 0.0]), axis=1) / 0.8) ** 2) + 2.0
+    kinds = {margin: _peak_region(inside, chart, surface, edge_distance, observed=observed,
+                                  peak_edge_margin_mm=margin).get("area_0.5").reason.value for margin in (0.0, 4.0)}
+    assert kinds[4.0] == "peak_on_support_edge" and kinds[0.0] != "peak_on_support_edge"
 
 
 def test_regions_on_the_least_sampled_skin_are_flagged(dataset, described):

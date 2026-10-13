@@ -9,8 +9,11 @@ value stored at it is never read.
 Definitions (``07_analysis_design.md`` 2.2 - 2.4), with ``a_v`` the vertex area,
 ``m_v`` the map value, ``S`` the observed set and ``x_v`` the 2-D chart position:
 
-* peak ``p``: the area-weighted ``peak_quantile`` of ``m`` over ``S`` (the maximum
-  when ``peak_quantile = 1``); ``v_peak`` is the vertex of the maximum; background ``b``: a supplied value
+* peak ``p = max_S m`` at vertex ``v_peak`` (robustness to a single extreme vertex is
+  the caller's business: a touch floor on the support and smoothing). The
+  area-weighted ``peak_quantile`` of ``m`` over ``S`` is reported beside it by
+  :func:`describe_peak_region` as ``peak_quantile_hz``, a sensitivity value that
+  enters nothing else; background ``b``: a supplied value
   or the area-weighted quantile of ``m`` over ``S``; contrast ``c = p - b``.
 * level at fraction ``f``: ``t_f = b + f c``; ``area_<f>`` = sum of ``a_v`` over
   ``{v in S : m_v >= t_f}`` (all islands), mm^2.
@@ -61,9 +64,11 @@ Regions in several parts
 ------------------------
 :func:`describe_map` sums over every island above a level. :func:`describe_peak_region`
 keeps, at each level, only the connected part (on the mesh graph restricted to
-the support) that carries the largest area-weighted excess above that level (for
-a single smooth field, the part holding its maximum; ``peak_vertex`` is then the
-highest vertex of the part above the floor): ``area_<f>`` is the area of that part,
+the support) that holds the peak vertex, so the regions of increasing levels
+are nested by construction (``area_0.75 <= area_0.5 <= area_0.25``). When another
+part above the floor carries a larger area-weighted excess than the one holding
+the peak, ``larger_mass_component_elsewhere`` is 1: the map then has a broad
+structure that outweighs the field around its maximum: ``area_<f>`` is the area of that part,
 the intensity-weighted descriptors use the excess inside the part above the
 floor, and what lies above the floor elsewhere is reported apart as
 ``n_satellites`` / ``satellite_area_mm2`` and never enters a centroid or a
@@ -184,7 +189,8 @@ class DescriptorSettings:
 
     level_fractions: tuple[float, ...]         # fractions f of the contrast for ``area_<f>``
     floor_fraction: float                      # f0 of the intensity-weighted descriptors, in [0, 1)
-    peak_quantile: float                       # area-weighted quantile taken as the peak, in (0, 1]; 1 = maximum
+    peak_quantile: float                       # area-weighted quantile reported as ``peak_quantile_hz``, in (0, 1]
+    peak_edge_margin_mm: float                 # a region peak this close to the support edge (chart) is "on" it
     background_rule: str                       # 'fixed' or 'area_weighted_quantile'
     background_value_hz: Optional[float]       # rule 'fixed' only
     background_quantile: Optional[float]       # rule 'area_weighted_quantile' only, in [0, 1)
@@ -207,6 +213,8 @@ class DescriptorSettings:
             raise ValueError(f"floor_fraction must be in [0, 1), got {self.floor_fraction}.")
         if not 0.0 < self.peak_quantile <= 1.0:
             raise ValueError(f"peak_quantile must be in (0, 1], got {self.peak_quantile}.")
+        if not (np.isfinite(self.peak_edge_margin_mm) and self.peak_edge_margin_mm >= 0.0):
+            raise ValueError(f"peak_edge_margin_mm must be finite and >= 0, got {self.peak_edge_margin_mm}.")
         if self.background_rule not in BACKGROUND_RULES:
             raise ValueError(f"background_rule must be one of {BACKGROUND_RULES}, got {self.background_rule!r}.")
         if self.background_rule == "fixed":
@@ -581,9 +589,8 @@ def _describe(
     support_edge = region_rim(observed, edges, at_scan_edge)
     masked = np.where(observed, values, -np.inf)
     peak_vertex = int(np.argmax(masked))
-    # A quantile below 1 keeps one extreme vertex from setting the contrast every level is relative to.
-    peak = (float(values[peak_vertex]) if s.peak_quantile == 1.0
-            else area_weighted_quantile(values[observed], area[observed], s.peak_quantile))
+    peak = float(values[peak_vertex])
+    peak_quantile_value = area_weighted_quantile(values[observed], area[observed], s.peak_quantile)
     if s.background_rule == "fixed":
         background = float(s.background_value_hz)
     else:
@@ -617,7 +624,8 @@ def _describe(
         ("floor_area_fraction", "-"), ("frac_area_in_scan_edge_band", "-"),
     )
     if peak_component:
-        weighted += (("n_satellites", "count"), ("satellite_area_mm2", "mm2"), ("centroid_snap_mm", "mm"))
+        weighted += (("n_satellites", "count"), ("satellite_area_mm2", "mm2"), ("centroid_snap_mm", "mm"),
+                     ("larger_mass_component_elsewhere", "count"), ("peak_quantile_hz", "Hz"))
     if not contrast > 0:
         # A flat map (or a background at or above the peak) has no level and no excess.
         for name in level_names:
@@ -630,12 +638,12 @@ def _describe(
     excess = np.where(observed, np.maximum(masked - floor_level, 0.0), 0.0)
     above_floor = excess > 0                      # holds the vertex of the maximum, at or above the peak
     every_island = above_floor
+    larger_mass_elsewhere = False
     if peak_component:
-        # The part carrying most of the excess, not the part of the single highest vertex: with a
-        # quantile peak the highest vertex can be an isolated one far from the field.
-        above_floor = heaviest_component(every_island, area * excess, edges)
+        above_floor = component_holding(every_island, peak_vertex, edges)
+        heaviest = heaviest_component(every_island, area * excess, edges)
+        larger_mass_elsewhere = not bool(heaviest[peak_vertex])
         excess = np.where(above_floor, excess, 0.0)
-        peak_vertex = int(np.argmax(np.where(above_floor, masked, -np.inf)))
     satellites = every_island & ~above_floor
     weight = area * excess
     total = float(weight.sum())
@@ -649,7 +657,13 @@ def _describe(
     scan_truncated = bool(
         in_band_fraction > s.scan_truncated_area_fraction or floor_share_scan >= s.censor_edge_share)
     no_background = bool(floor_area_fraction > s.max_floor_area_fraction)
-    region_peak_on_edge = bool(support_edge[peak_vertex])       # the highest vertex of the region described
+    # The peak counts as on the edge of the support when it lies within ``peak_edge_margin_mm`` of an
+    # edge vertex (chart distance): a smoothed maximum sits up to about one kernel SD inside the edge
+    # of a field whose true top is beyond it.
+    region_peak_on_edge = bool(support_edge[peak_vertex])
+    if not region_peak_on_edge and s.peak_edge_margin_mm > 0 and support_edge.any():
+        to_edge = np.linalg.norm(positions[support_edge] - positions[peak_vertex], axis=1)
+        region_peak_on_edge = bool(to_edge.min() <= s.peak_edge_margin_mm)
 
     def censoring(share: float, *, size: bool, width: bool = False) -> tuple[CensorKind, Reason]:
         """Kind and reason of a descriptor whose region has edge share ``share``.
@@ -678,7 +692,7 @@ def _describe(
         level = background + fraction * contrast
         region = observed & (masked >= level)
         if peak_component:
-            region = heaviest_component(region, area * np.maximum(masked - level, 0.0) + area * 1e-12, edges)
+            region = component_holding(region, peak_vertex, edges)
         share, share_scan = edge_shares(region, support_edge, edges, at_scan_edge)
         kind, reason = censoring(share, size=True)
         defined(name, area[region].sum(), "mm2", kind, reason, share, share_scan)
@@ -744,6 +758,8 @@ def _describe(
             tuple(records), peak_vertex, peak, background, level_hz, level_masks, above_floor, scan_truncated,
             None, None)
     defined("n_satellites", count_parts(satellites, edges), "count", CensorKind.NONE, Reason.VALID)
+    defined("larger_mass_component_elsewhere", float(larger_mass_elsewhere), "count", CensorKind.NONE, Reason.VALID)
+    defined("peak_quantile_hz", peak_quantile_value, "Hz", CensorKind.NONE, Reason.VALID)
     defined("satellite_area_mm2", area[satellites].sum(), "mm2", CensorKind.NONE, Reason.VALID)
     region_ids = np.flatnonzero(above_floor)
     snap = np.linalg.norm(positions[region_ids] - centroid, axis=1)

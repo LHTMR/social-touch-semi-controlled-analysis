@@ -44,7 +44,7 @@ from rf_drivers_fixtures import SYNTHETIC_SESSIONS, make_spec
 
 # Background 0 and no floor: the settings under which the plain closed forms hold.
 ZERO_FLOOR = DescriptorSettings(
-    level_fractions=(0.25, 0.5, 0.75), floor_fraction=0.0, peak_quantile=1.0, background_rule="fixed", background_value_hz=0.0,
+    level_fractions=(0.25, 0.5, 0.75), floor_fraction=0.0, peak_quantile=1.0, peak_edge_margin_mm=0.0, background_rule="fixed", background_value_hz=0.0,
     background_quantile=None, censor_edge_share=0.10, scan_edge_contact_mm=0.0, scan_edge_band_mm=5.0,
     scan_truncated_area_fraction=0.20, max_floor_area_fraction=1.0, orientation_min_elongation=1.1,
     hotspot_persistence_fraction=0.2, hotspot_min_basin_area_mm2=20.0,

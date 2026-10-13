@@ -214,6 +214,7 @@ class DescriptorConfig:
     level_fractions: tuple[float, ...]
     floor_fraction: float
     peak_quantile: float
+    peak_edge_margin_mm: float
     background_quantile: float
     censor_edge_share: float
     scan_edge_contact_mm: float
@@ -228,7 +229,8 @@ class DescriptorConfig:
     support_min_overlap_pct: float
 
     _KEYS = (
-        "level_fractions", "floor_fraction", "peak_quantile", "background_quantile", "censor_edge_share",
+        "level_fractions", "floor_fraction", "peak_quantile", "peak_edge_margin_mm", "background_quantile",
+        "censor_edge_share",
         "scan_edge_contact_mm", "scan_edge_band_mm", "scan_truncated_area_fraction",
         "max_floor_area_fraction", "orientation_min_elongation",
         "hotspot_persistence_fraction", "hotspot_min_basin_area_mm2", "support_min_overlap_pct",
@@ -242,6 +244,8 @@ class DescriptorConfig:
             level_fractions=_require_number_list(mapping["level_fractions"], f"{where}.level_fractions"),
             floor_fraction=_require_non_negative(mapping["floor_fraction"], f"{where}.floor_fraction"),
             peak_quantile=_require_peak_quantile(mapping["peak_quantile"], f"{where}.peak_quantile"),
+            peak_edge_margin_mm=_require_non_negative(
+                mapping["peak_edge_margin_mm"], f"{where}.peak_edge_margin_mm"),
             background_quantile=_require_non_negative(
                 mapping["background_quantile"], f"{where}.background_quantile"),
             censor_edge_share=_require_positive(mapping["censor_edge_share"], f"{where}.censor_edge_share"),
@@ -270,7 +274,8 @@ class DescriptorConfig:
             raise ValueError(f"{where}: {error}") from error
         return config
 
-    def settings(self, *, floor_fraction: float | None = None, peak_quantile: float | None = None):
+    def settings(self, *, floor_fraction: float | None = None, peak_quantile: float | None = None,
+                 peak_edge_margin_mm: float | None = None):
         """The :class:`~analysis.rf_drivers.descriptors.DescriptorSettings` of this config.
 
         The background is the area-weighted ``background_quantile`` of the map over
@@ -283,6 +288,8 @@ class DescriptorConfig:
             level_fractions=self.level_fractions,
             floor_fraction=self.floor_fraction if floor_fraction is None else floor_fraction,
             peak_quantile=self.peak_quantile if peak_quantile is None else peak_quantile,
+            peak_edge_margin_mm=(
+                self.peak_edge_margin_mm if peak_edge_margin_mm is None else peak_edge_margin_mm),
             background_rule="area_weighted_quantile",
             background_value_hz=None,
             background_quantile=self.background_quantile,

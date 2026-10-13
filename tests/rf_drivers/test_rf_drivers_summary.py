@@ -133,8 +133,10 @@ def test_neuron_table_has_one_row_per_neuron_with_flags_and_curvature(table_run)
     # A field inside the coverage is a value; a field cut by the scan edge is a lower bound and says so.
     assert table.loc[SMALL_FIELD, "all_area_0.5_censor"] == "none"
     assert not table.loc[SMALL_FIELD, "all_area_0.5_is_lower_bound"]
-    assert table.loc[SCAN_CUT, "all_area_0.5_censor"] == "right" and table.loc[SCAN_CUT, "all_area_0.5_is_lower_bound"]
-    assert table.loc[SCAN_CUT, "all_area_0.5_reason"] == "scan_truncated"
+    # Cut by the scan edge: a lower bound, or indeterminate when the top of the field lies at the cut.
+    kind, reason = table.loc[SCAN_CUT, "all_area_0.5_censor"], table.loc[SCAN_CUT, "all_area_0.5_reason"]
+    assert (kind, reason) in (("right", "scan_truncated"), ("indeterminate", "peak_on_support_edge"))
+    assert bool(table.loc[SCAN_CUT, "all_area_0.5_is_lower_bound"]) == (kind == "right")
     assert table.loc[SCAN_CUT, "all_sigma_across_censor"] == "indeterminate"
     assert not table.loc[SCAN_CUT, "all_sigma_across_is_lower_bound"]
     assert table.loc[SCAN_CUT, "rf_frac_area_within_5mm_of_edge"] > 0.2

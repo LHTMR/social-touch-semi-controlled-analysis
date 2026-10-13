@@ -62,7 +62,8 @@ curvature:
 descriptors:
   level_fractions: [0.25, 0.5, 0.75]   # area_<f>: fraction of the contrast (peak - background)
   floor_fraction: 0.25                 # f0 of the intensity-weighted descriptors
-  peak_quantile: 1.0                   # stored maps: the peak is the maximum
+  peak_quantile: 1.0                   # quantile reported beside the peak (1 = the maximum itself)
+  peak_edge_margin_mm: 0.0             # stored maps: the peak is on the edge only on an edge vertex
   background_quantile: 0.10            # area-weighted quantile of the map over its support
   censor_edge_share: 0.10              # edge share from which a descriptor is censored
   scan_edge_contact_mm: 0.0            # 0: only vertices of the mesh boundary loop are at the scan edge
@@ -99,7 +100,8 @@ descriptive_maps:
   support_min_touch_fraction_sensitivity: [0.0, 0.10]
   # A region whose median exposure is within this many touches of the floor is flagged.
   near_floor_margin_touches: 2
-  # Peak of a smoothed map: this area-weighted quantile over the support (not the maximum).
+  # The peak of a smoothed map is its maximum on the floored support; this area-weighted
+  # quantile is written beside it as a sensitivity value (peak_quantile_hz).
   peak_quantile: 0.98
   # Gaussian smoothing on the support (3-D distance), normalised by exposure x skin area.
   smoothing_sigma_mm: 2.0
