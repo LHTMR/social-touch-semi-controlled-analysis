@@ -32,7 +32,7 @@ from analysis.rf_drivers.encoding_model import (
     fit_encoding_model,
     simulate_counts,
 )
-from analysis.rf_drivers.io.frames import STROKE_TABLE_COLUMNS, StrokeFrames
+from analysis.rf_drivers.io.stroke_frames import STROKE_TABLE_COLUMNS, StrokeFrames
 
 #: Estimates carried through every resampling table.
 REPORTED_PARAMETERS: tuple[str, ...] = (

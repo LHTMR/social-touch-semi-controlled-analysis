@@ -57,7 +57,7 @@ from analysis.rf_drivers.encoding_gate import (
     summarise_gate,
 )
 from analysis.rf_drivers.encoding_model import FitStatus, SmearMode, build_encoding_data
-from analysis.rf_drivers.io.frames import build_stroke_frames, feasibility_row, read_stroke_series
+from analysis.rf_drivers.io.stroke_frames import build_stroke_frames, feasibility_row, read_stroke_series
 from analysis.rf_drivers.io.touch_table import load_touch_table
 
 logger = logging.getLogger("rf_driver_encoding_gate")

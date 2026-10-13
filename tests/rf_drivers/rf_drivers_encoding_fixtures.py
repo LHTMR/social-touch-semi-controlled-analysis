@@ -15,7 +15,7 @@ from analysis.rf_drivers.config import DEFAULT_CONFIG_PATH, load_config
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, load_encoding_config
 from analysis.rf_drivers.encoding_model import SmearMode, build_encoding_data, build_layout
 from analysis.rf_drivers.encoding_synthetic import write_series_with_contact_location
-from analysis.rf_drivers.io.frames import build_stroke_frames, read_stroke_series
+from analysis.rf_drivers.io.stroke_frames import build_stroke_frames, read_stroke_series
 from analysis.rf_drivers.io.touch_table import load_touch_table
 from analysis.rf_drivers.simulate import GroundTruthRF, SessionSpec, TrialSpec, simulate_session
 

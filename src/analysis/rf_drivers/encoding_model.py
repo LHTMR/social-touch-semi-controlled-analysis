@@ -12,7 +12,7 @@ Spike counts in bins of ``dt`` are Poisson with rate, in bin ``k`` of stroke ``i
 ``x`` is the contact position in the stroke plane, ``rho^2`` the footprint
 variance (a known blur), ``motion_i`` the unit vector of the stroke's motion,
 ``z_i = log2(speed_i / reference)``. ``tau`` (the lag) is not a continuous
-parameter: it selects which :class:`~analysis.rf_drivers.io.frames.BinDesign`
+parameter: it selects which :class:`~analysis.rf_drivers.io.stroke_frames.BinDesign`
 is used and is estimated by profiling over a grid.
 
 Optimiser vector (see :class:`ParameterLayout`): ``mu_u, mu_v, ln_su0, ln_sv0,
@@ -42,7 +42,7 @@ from numpy import ndarray
 from scipy.optimize import minimize
 
 from analysis.rf_drivers.encoding_config import EncodingConfig, ModelSettings
-from analysis.rf_drivers.io.frames import BinDesign, StrokeFrames, bin_design
+from analysis.rf_drivers.io.stroke_frames import BinDesign, StrokeFrames, bin_design
 from analysis.rf_drivers.io.touch_table import INSTRUCTED_FORCES
 
 logger = logging.getLogger(__name__)

@@ -2,7 +2,7 @@
 
 Every simulated neuron lives on the stroke trajectories, contact areas, speed
 levels, trial sizes and block structure of one session (a
-:class:`~analysis.rf_drivers.io.frames.StrokeFrames`). Only the spikes are
+:class:`~analysis.rf_drivers.io.stroke_frames.StrokeFrames`). Only the spikes are
 simulated, from the model's rate, with gains set so that every level x contactor
 cell holds the spike total it really holds. The observed spikes are used for two
 things only: the centre of the planted field (their weighted mean position at

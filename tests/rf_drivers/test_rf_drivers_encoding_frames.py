@@ -11,8 +11,8 @@ from analysis.rf_drivers import encoding_config, encoding_model
 from analysis.rf_drivers.encoding_config import DEFAULT_ENCODING_CONFIG_PATH, EncodingConfig, load_encoding_config
 from analysis.rf_drivers.encoding_synthetic import series_with_contact_location
 from analysis.rf_drivers.interpreter_guard import REPO_ROOT
-from analysis.rf_drivers.io import frames as frames_module
-from analysis.rf_drivers.io.frames import (
+from analysis.rf_drivers.io import stroke_frames as frames_module
+from analysis.rf_drivers.io.stroke_frames import (
     STROKE_TABLE_COLUMNS,
     bin_design,
     bin_table,

@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from analysis.pipeline.shared_constants import TOUCH_ID_COLS
-from analysis.rf_drivers.io.frames import LOCATION_COLUMNS
+from analysis.rf_drivers.io.stroke_frames import LOCATION_COLUMNS
 from analysis.rf_drivers.io.touch_table import SAMPLING_RATE_HZ
 from analysis.rf_drivers.simulate import SyntheticSession
 
