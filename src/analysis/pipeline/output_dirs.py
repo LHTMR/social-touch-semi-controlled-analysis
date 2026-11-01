@@ -176,6 +176,9 @@ LAYOUT: tuple[LayoutEntry, ...] = (
     LayoutEntry("CROSS_RENDER_GRID_METRICS", "4_cross", 30, "render_grid_metrics",
                 ("cross_render_grid_metrics",),
                 "[<group>/]<metric>/ grid-metric heatmaps"),
+    LayoutEntry("CROSS_TOUCH_RESPONSE_CURVES", "4_cross", 10, "touch_response_curves",
+                ("cross_touch_response_curves",),
+                "curve_fits.parquet, curve_summary.csv, tally.csv, sentences.md"),
     # -- 9_viewer (GUI caches + UI state; never pipeline inputs) --------------
     LayoutEntry("VIEWER_EXPLORE_PRECOMPUTE_CACHES", VIEWER_GROUP, None,
                 "explore_precompute_caches", (),
@@ -221,6 +224,7 @@ CROSS_CLUSTER_RF = "4_cross/10_cluster_rf"
 SPATIAL_TUNING_RF_METRICS = "4_cross/10_tuning_rf_metrics"
 CROSS_EXTRACT_GRID_METRICS = "4_cross/20_extract_grid_metrics"
 CROSS_RENDER_GRID_METRICS = "4_cross/30_render_grid_metrics"
+CROSS_TOUCH_RESPONSE_CURVES = "4_cross/10_touch_response_curves"
 # 9_viewer
 VIEWER_EXPLORE_PRECOMPUTE_CACHES = "9_viewer/explore_precompute_caches"
 VIEWER_RF_EXPLORER_SETTINGS = "9_viewer/rf_explorer_settings.json"

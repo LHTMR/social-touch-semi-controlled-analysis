@@ -75,12 +75,15 @@ from analysis.receptive_field_mapping.surface.slim_uv_config_io import (
     config_hash as compute_config_hash,
 )
 from analysis.touch_analytics.pipeline_shared import session_id_from_path
+from analysis.touch_response_curves.curve_config import read_curves_config_file
+from analysis.touch_response_curves.curves_workflow import run_touch_response_curves_stage
 from analysis.pipeline.output_dirs import (
     CROSS_CLUSTER_RF,
     CROSS_EXTRACT_GRID_METRICS,
     CROSS_MAP_FEATURE_GRID,
     CROSS_RENDER_GRID_METRICS,
     CROSS_RENDER_SESSIONS,
+    CROSS_TOUCH_RESPONSE_CURVES,
     SPATIAL_COMPARE_BOUNDARIES,
     SPATIAL_COMPARE_PROXIMAL_DISTAL,
     SPATIAL_COMPARE_TAP_STROKE,
@@ -1825,6 +1828,23 @@ def cross_render_cluster_rf_flow(
     return result
 
 
+@flow(name="cross_touch_response_curves")
+def cross_touch_response_curves_flow(
+    input_items: List[Tuple[Path, Path]],
+    config_path: str,
+    force_processing: bool = False,
+) -> List[Path]:
+    """Fit the touch response curves into '4_analysed/4_cross/10_touch_response_curves'.
+
+    The input is the frozen table named in the config. ``input_items`` only gives the
+    database root that holds the output folder.
+    """
+    output_dir = analysed_dir(input_items[0][1], CROSS_TOUCH_RESPONSE_CURVES)
+    return run_touch_response_curves_stage(
+        read_curves_config_file(Path(config_path)), output_dir, force_processing
+    )
+
+
 @flow(name="spatial_set_camera")
 def spatial_set_camera_flow(
     input_items: List[Tuple[Path, Path]],
@@ -2404,6 +2424,13 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "projection_method": dag_handler.get_task_options("cross_render_cluster_rf").get("projection_method"),
                 "disjoint_mask_distance_mm": float(dag_handler.get_task_options("cross_render_cluster_rf").get("disjoint_mask_distance_mm", 8.0)),
                 "gallery_viewer": bool(dag_handler.get_task_options("cross_render_cluster_rf").get("gallery_viewer", False)),
+            },
+        },
+        {
+            "name": "cross_touch_response_curves",
+            "func": cross_touch_response_curves_flow,
+            "params": lambda: {
+                "config_path": _required_option("cross_touch_response_curves", "config_path"),
             },
         },
     ]

@@ -35,9 +35,13 @@ SOLVER = SolverSettings(max_evaluations=1000, relative_tolerance=1e-6)
 # about 16% of the time. 85% leaves room for that while still catching a broken fit.
 KNOWN_SHAPE_REQUIRED_SHARE = 0.85
 NO_EFFECT_MEDIAN_BOUND = 0.02
+# Hand-set. "Most runs" is taken literally. The sigmoid bound catches fold fits that see their
+# held-out touches: with that leak a sigmoid was named on 32.4% of no-effect runs, without it 2.7%.
+NO_EFFECT_NAMED_FLAT_MINIMUM_SHARE = 0.5
+NO_EFFECT_NAMED_SIGMOID_MAXIMUM_SHARE = 0.10
 SIMULATED_TOUCHES = 200
 SIMULATION_RUNS = 200
-SIMULATION_WORKERS = 4
+SIMULATION_WORKERS = 6
 
 # Share of outcome variance the true curve explains in the known-shape runs. The plan does
 # not fix it. Half is a moderate signal: the curve is plain, yet the noise is substantial.
@@ -105,11 +109,25 @@ def test_known_shape_is_best_or_tied_in_the_required_share_of_runs(curve_name):
     assert share >= KNOWN_SHAPE_REQUIRED_SHARE, f"{curve_name}: {share:.3f}"
 
 
-def test_no_effect_median_best_held_out_r2_is_within_bound():
+@pytest.fixture(scope="module")
+def no_effect_runs():
     with ProcessPoolExecutor(SIMULATION_WORKERS) as pool:
-        runs = list(pool.map(no_effect_run, range(SIMULATION_RUNS)))
-    median = np.median([best_held_out_r2(scores) for scores in runs])
+        return list(pool.map(no_effect_run, range(SIMULATION_RUNS)))
+
+
+def test_no_effect_median_best_held_out_r2_is_within_bound(no_effect_runs):
+    median = np.median([best_held_out_r2(scores) for scores in no_effect_runs])
     assert median <= NO_EFFECT_MEDIAN_BOUND, f"median {median:.4f}"
+
+
+def test_no_effect_is_named_flat_in_most_runs(no_effect_runs):
+    share = np.mean([scores.best_shape == "flat" for scores in no_effect_runs])
+    assert share > NO_EFFECT_NAMED_FLAT_MINIMUM_SHARE, f"named flat in {share:.3f}"
+
+
+def test_no_effect_rarely_names_a_sigmoid(no_effect_runs):
+    share = np.mean([scores.best_shape == "sigmoid" for scores in no_effect_runs])
+    assert share <= NO_EFFECT_NAMED_SIGMOID_MAXIMUM_SHARE, f"named sigmoid in {share:.3f}"
 
 
 def test_r2_uses_the_training_mean_and_goes_negative_unclipped():
@@ -235,16 +253,16 @@ def test_shape_that_never_converges_has_a_status_and_no_score():
 
 
 def test_one_failed_fold_removes_the_shape_with_its_folds_counted(monkeypatch):
-    real_refit = curve_scoring.refit_shape_from_warm_start
+    real_fit = curve_scoring.fit_shape_on_training_touches
     calls = {"n": 0}
 
-    def failing_once(curve, x, y, solver):
+    def failing_once(shape, x, y, solver):
         calls["n"] += 1
         if calls["n"] == 17:
-            return ShapeFit(curve.shape, FitStatus.DID_NOT_CONVERGE, None, "forced failure")
-        return real_refit(curve, x, y, solver)
+            return ShapeFit(shape, FitStatus.DID_NOT_CONVERGE, None, "forced failure")
+        return real_fit(shape, x, y, solver)
 
-    monkeypatch.setattr(curve_scoring, "refit_shape_from_warm_start", failing_once)
+    monkeypatch.setattr(curve_scoring, "fit_shape_on_training_touches", failing_once)
     x, y = noisy_line(60, seed=13)
     scores = score_curve_set(x, y, select_curve_shapes(("sigmoid",)), SPLITS, SOLVER, np.random.SeedSequence(14))
     score = by_name(scores)["sigmoid"]
@@ -259,8 +277,8 @@ def test_held_out_error_beyond_float_range_is_a_status_never_an_infinite_score(m
     enormous = SimpleNamespace(predict=lambda x: np.full(x.shape, 1e200))
     monkeypatch.setattr(
         curve_scoring,
-        "refit_shape_from_warm_start",
-        lambda curve, x, y, solver: ShapeFit(curve.shape, FitStatus.CONVERGED, enormous, ""),
+        "fit_shape_on_training_touches",
+        lambda shape, x, y, solver: ShapeFit(shape, FitStatus.CONVERGED, enormous, ""),
     )
     x, y = noisy_line(60, seed=35)
     scores = score_curve_set(x, y, select_curve_shapes(("linear",)), SPLITS, SOLVER, np.random.SeedSequence(36))
@@ -453,7 +471,7 @@ def test_no_shapes_and_bad_settings_raise():
 
 
 def test_extreme_outlier_in_x_gives_finite_scores_for_every_shape():
-    # A chase after a single extreme touch: the search limits must keep every score finite.
+    # A chase after a single extreme touch: a scored shape's numbers must be finite.
     rng = np.random.default_rng(33)
     x = np.concatenate((rng.uniform(5.0, 50.0, 99), [5000.0]))
     y = 2.0 + 8.0 * expit((x - 25.0) / 5.0) + rng.normal(0.0, 1.0, 100)
@@ -463,3 +481,108 @@ def test_extreme_outlier_in_x_gives_finite_scores_for_every_shape():
         if score.status is FitStatus.CONVERGED:
             assert np.isfinite(score.held_out_r2_mean)
             assert np.isfinite(score.held_out_r2_standard_error)
+
+
+@pytest.mark.parametrize("shape", CURVE_SHAPES, ids=lambda shape: shape.name)
+def test_altering_held_out_touches_leaves_the_fold_fit_and_its_predictions_unchanged(shape):
+    """The leak test, end to end: spies on every fit the scorer makes on the real path."""
+    rng = np.random.default_rng(62)
+    x = rng.uniform(5.0, 200.0, 80)
+    y = 2.0 + 8.0 * expit((x - 100.0) / 20.0) + rng.normal(0.0, 1.0, 80)
+    assignments = draw_fold_assignments(80, SPLITS, np.random.SeedSequence(63))
+    is_held_out = assignments[0] == 0
+
+    altered_x = x.copy()
+    altered_y = y.copy()
+    altered_x[is_held_out] = 1000.0 + 3.0 * x[is_held_out]
+    altered_y[is_held_out] = 500.0 - 40.0 * y[is_held_out]
+
+    def fold_fits(x_values, y_values):
+        recorded = {}
+        real_fit = curve_scoring.fit_shape_on_training_touches
+
+        def spy(fit_shape, fit_x, fit_y, solver):
+            fit = real_fit(fit_shape, fit_x, fit_y, solver)
+            recorded.setdefault(fit_x.tobytes() + fit_y.tobytes(), fit)
+            return fit
+
+        curve_scoring.fit_shape_on_training_touches = spy
+        try:
+            score_curve_set(x_values, y_values, (shape,), SPLITS, SOLVER, np.random.SeedSequence(63))
+        finally:
+            curve_scoring.fit_shape_on_training_touches = real_fit
+        return recorded
+
+    key = x[~is_held_out].tobytes() + y[~is_held_out].tobytes()
+    original = fold_fits(x, y)[key].curve
+    altered = fold_fits(altered_x, altered_y)[key].curve
+    assert np.array_equal(original.theta, altered.theta)
+    assert (original.x_center, original.x_scale) == (altered.x_center, altered.x_scale)
+    assert np.array_equal(original.predict(x[is_held_out]), altered.predict(x[is_held_out]))
+
+
+@pytest.mark.parametrize("shape", CURVE_SHAPES, ids=lambda shape: shape.name)
+def test_score_equals_an_independent_loop_over_training_only_fits(shape):
+    """No hidden state reaches a fold: the score needs nothing beyond each fold's training touches."""
+    rng = np.random.default_rng(64)
+    x = rng.uniform(5.0, 200.0, 60)
+    y = 2.0 + 0.05 * x + rng.normal(0.0, 3.0, 60)
+    scores = score_curve_set(x, y, (shape,), SPLITS, SOLVER, np.random.SeedSequence(65))
+    assignments = draw_fold_assignments(60, SPLITS, np.random.SeedSequence(65))
+    per_repeat = []
+    for assignment in assignments:
+        error = baseline = 0.0
+        for fold in np.unique(assignment):
+            held_out = assignment == fold
+            curve = curve_scoring.fit_shape_on_training_touches(shape, x[~held_out], y[~held_out], SOLVER).curve
+            error += float(np.sum((y[held_out] - curve.predict(x[held_out])) ** 2))
+            baseline += float(np.sum((y[held_out] - np.mean(y[~held_out])) ** 2))
+        per_repeat.append(1.0 - error / baseline)
+    assert by_name(scores)[shape.name].held_out_r2_mean == pytest.approx(np.mean(per_repeat), abs=1e-12)
+
+
+def test_each_repeat_pools_its_errors_across_folds_before_taking_the_ratio():
+    """One repeat's R² is one ratio of sums, not a mean of per-fold ratios."""
+    rng = np.random.default_rng(66)
+    x = rng.uniform(5.0, 200.0, 40)
+    y = 2.0 + 0.05 * x + rng.standard_t(2, 40)
+    shape = select_curve_shapes(("linear",))
+    scores = score_curve_set(x, y, shape, SPLITS, SOLVER, np.random.SeedSequence(67))
+    pooled, per_fold = [], []
+    for assignment in draw_fold_assignments(40, SPLITS, np.random.SeedSequence(67)):
+        error, baseline, ratios = 0.0, 0.0, []
+        for fold in np.unique(assignment):
+            held_out = assignment == fold
+            slope, intercept = np.polyfit(x[~held_out], y[~held_out], 1)
+            fold_error = float(np.sum((y[held_out] - intercept - slope * x[held_out]) ** 2))
+            fold_baseline = float(np.sum((y[held_out] - np.mean(y[~held_out])) ** 2))
+            error += fold_error
+            baseline += fold_baseline
+            ratios.append(1.0 - fold_error / fold_baseline)
+        pooled.append(1.0 - error / baseline)
+        per_fold.append(np.mean(ratios))
+    score = by_name(scores)["linear"].held_out_r2_mean
+    assert score == pytest.approx(np.mean(pooled), abs=1e-9)
+    assert abs(np.mean(per_fold) - np.mean(pooled)) > 1e-3
+
+
+def shuffled_outcome_sigmoid_score(run: int) -> float:
+    rng = np.random.default_rng(np.random.SeedSequence(2031, spawn_key=(run,)))
+    # A small set in two clumps with a few touches apart, as in the case that exposed the leak.
+    x = np.concatenate((rng.uniform(18.0, 30.0, 8), rng.uniform(100.0, 170.0, 43)))
+    y = rng.permutation(rng.lognormal(3.0, 0.6, 51))
+    scores = score_curve_set(
+        x, y, select_curve_shapes(("flat", "sigmoid")), SPLITS, SOLVER, np.random.SeedSequence(2032, spawn_key=(run,))
+    )
+    sigmoid = by_name(scores)["sigmoid"]
+    return np.nan if sigmoid.status is FitStatus.DID_NOT_CONVERGE else sigmoid.held_out_r2_mean
+
+
+def test_shuffled_outcome_gives_no_systematic_positive_held_out_score():
+    with ProcessPoolExecutor(SIMULATION_WORKERS) as pool:
+        values = np.array(list(pool.map(shuffled_outcome_sigmoid_score, range(100))))
+    scored = values[np.isfinite(values)]
+    # Few may fail, so that the check below is not read on a chosen remainder.
+    assert scored.size >= 90, f"only {scored.size} of 100 shuffles scored"
+    assert np.median(scored) < 0.0, f"median {np.median(scored):.4f}"
+    assert np.mean(scored > 0.0) < 0.5, f"share above zero {np.mean(scored > 0.0):.3f}"

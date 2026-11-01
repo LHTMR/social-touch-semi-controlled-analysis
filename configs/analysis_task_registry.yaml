@@ -284,6 +284,15 @@ cross_render_cluster_rf:
     extraction artifacts and renders per-session 2D RF heatmap PNGs using the
     configured projection and disjoint mask distance.
 
+cross_touch_response_curves:
+  label: Touch Response Curves
+  description: >-
+    Fits six candidate curves per neuron x contact type x firing outcome x touch
+    dimension from the frozen per-touch table, scores them on held-out touches, and
+    writes curve_fits.parquet, curve_summary.csv, tally.csv, sentences.md,
+    excluded_touches.csv and run_meta.json under
+    4_analysed/4_cross/10_touch_response_curves.
+
 # ---- Viewers DAG ----
 
 explore_precompute_caches:

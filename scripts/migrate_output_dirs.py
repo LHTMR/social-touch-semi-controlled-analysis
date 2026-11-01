@@ -95,6 +95,7 @@ from analysis.pipeline.output_dirs import (  # noqa: E402
     CROSS_MAP_FEATURE_GRID,
     CROSS_RENDER_GRID_METRICS,
     CROSS_RENDER_SESSIONS,
+    CROSS_TOUCH_RESPONSE_CURVES,
     GROUPS,
     LAYOUT,
     SPATIAL_BUILD_RESPONSE_FIELDS,
@@ -196,6 +197,8 @@ def _check_mapping_covers_layout() -> None:
         SPATIAL_CONFIGURE_SLIM_UV,
         SPATIAL_PRECOMPUTE_SLIM_UV,
         VIEWER_EXPLORE_PRECOMPUTE_CACHES,
+        # Created after the flat layout was retired, so no flat folder maps to it.
+        CROSS_TOUCH_RESPONSE_CURVES,
     }
     for flat in (FLAT_SETTINGS_FILE, FLAT_CAMERA, FLAT_COMPUTE_SERIES, FLAT_RENDER_SESSIONS):
         if flat not in FLAT_TO_LAYOUT:

@@ -139,6 +139,10 @@
     "cross_render_cluster_rf": [
       3060.0,
       2620.0
+    ],
+    "cross_touch_response_curves": [
+      3060.0,
+      2920.0
     ]
   },
   "view": {

@@ -7,6 +7,11 @@ within one standard error of the highest mean over repeats are tied, and the ans
 the simplest tied shape. A low score is not filtered out here: the printed strength is
 the reader's guard against a weak fit.
 
+Every fold's curve comes from a search on that fold's training touches alone: its
+standardisation, grid, limits and starts. Starting a fold from a fit on all touches would
+let the held-out touches choose where the curve looks, which on shuffled firing gives
+positive scores with no relation behind them.
+
 This module must not know about neuron ids, outcomes or files.
 """
 
@@ -24,9 +29,9 @@ from analysis.touch_response_curves.curve_shapes import (
     FittedCurve,
     SolverSettings,
     explain_why_not_computable,
+    fit_shape_on_training_touches,
     fit_shape_with_multiple_starts,
     order_simplest_first,
-    refit_shape_from_warm_start,
 )
 
 
@@ -195,18 +200,16 @@ def _score_one_shape(
     for repeat, assignment in enumerate(fold_assignments):
         for fold in np.unique(assignment):
             is_held_out = assignment == fold
-            fold_fit = refit_shape_from_warm_start(
-                all_touch_fit.curve, x[~is_held_out], y[~is_held_out], solver
-            )
+            fold_fit = fit_shape_on_training_touches(shape, x[~is_held_out], y[~is_held_out], solver)
             if fold_fit.curve is None:
                 first_failure = first_failure or fold_fit.reason
                 continue
             prediction = fold_fit.curve.predict(x[is_held_out])
             if not np.all(np.isfinite(prediction)):
-                raise ValueError(
-                    f"{shape.name} predicted non-finite values within the touches' range, "
-                    "which its search limits should exclude"
-                )
+                # A held-out touch can lie far beyond the training touches, and a limit set
+                # from them does not bound the exponential's value out there.
+                first_failure = first_failure or "prediction for a held-out touch is not finite"
+                continue
             residual = y[is_held_out] - prediction
             with np.errstate(over="ignore"):
                 error_per_repeat[repeat] += float(residual @ residual)
@@ -290,9 +293,10 @@ def score_curve_set(
 ) -> CurveSetScores:
     """Score the given shapes on one x and y, all on the same seeded splits.
 
-    Each shape is first fitted on all touches with multiple starts, and those
-    parameters warm-start its fold fits. A shape needs every fold to converge to enter
-    the comparison, because one repeat's R² sums over all its folds. Otherwise it gets
+    Each shape is fitted on all touches for its reported parameters, its R² on fitted
+    touches and the curve its words describe. Scores come only from separate fits on each
+    fold's training touches. A shape needs every fold to converge to enter the comparison,
+    because one repeat's R² sums over all its folds. Otherwise it gets
     ``did_not_converge`` with its converged folds counted.
 
     Corrupt input raises: NaN or infinite values, unequal lengths, or x <= 0 reaching

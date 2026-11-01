@@ -32,23 +32,33 @@ from scipy.special import expit
 # expm1(c*z)/c and its derivative lose precision as c approaches 0 (the linear limit).
 _EXPONENTIAL_SERIES_LIMIT = 1e-5
 
-# Exponential starts and limit, as total exponent change across the observed x range.
+# Exponential search grid and limit, as total exponent change across the fit's x range.
 # Without a limit the least-squares optimum on noisy data often lies at infinity: c
 # steepens without end to chase one extreme touch. At the limit, exp(30) = 1e13, the
 # whole change already sits at that touch, so the limit removes no readable curve.
-_EXPONENTIAL_START_EXPONENT_SPANS = (-4.0, -1.0, 1.0, 4.0)
+_EXPONENTIAL_GRID_EXPONENT_SPANS = (-30.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 _EXPONENTIAL_MAX_EXPONENT_SPAN = 30.0
 
-# Sigmoid starts and limits, relative to the observed x range. The plateau starts are
-# outcome percentiles. Without limits the optimum on near-straight data lies at infinity:
-# the width grows and the plateaus run off along a ridge of equal fit. At the widest
-# limit the curve is already a straight line within the data, at the narrowest a step,
-# and a centre beyond the range by more than the range itself shows no transition.
-_SIGMOID_START_CENTRE_PERCENTILES = (25.0, 50.0, 75.0)
-_SIGMOID_START_WIDTH_SHARES_OF_RANGE = (0.05, 0.25)
-_SIGMOID_START_PLATEAU_PERCENTILES = (10.0, 90.0)
+# Sigmoid search grid and limits, relative to the fit's x range. Centres follow the
+# touches, so a clump gets as many as it needs, with a few beyond the range. Without
+# limits the optimum on near-straight data lies at infinity: the width grows along a ridge
+# of equal fit. At the widest limit the curve is already a straight line within the data,
+# at the narrowest a step, and a centre beyond the range by more than the range itself
+# shows no transition.
+_SIGMOID_GRID_CENTRE_PERCENTILES = tuple(float(p) for p in np.linspace(2.0, 98.0, 25))
+_SIGMOID_GRID_CENTRES_BEYOND_RANGE_AS_SHARE = (0.25, 0.5, 1.0)
+_SIGMOID_GRID_N_WIDTHS = 9
 _SIGMOID_WIDTH_LIMITS_AS_SHARE_OF_RANGE = (1e-3, 10.0)
 _SIGMOID_CENTRE_MARGIN_AS_SHARE_OF_RANGE = 1.0
+
+# How many separated grid points are refined, and how many grid steps apart they must be
+# in at least one parameter, so that refinement does not spend every start on one optimum.
+_GRID_POINTS_REFINED = 3
+_GRID_POINTS_MINIMUM_SEPARATION = 2
+
+# A nonlinear basis varying by less than this across the touches has no determined slope:
+# the fit would need plateaus millions of times beyond the outcome range. Numerical guard.
+_BASIS_MINIMUM_SPAN = 1e-6
 
 
 class FitStatus(str, Enum):
@@ -134,8 +144,10 @@ def _quadratic_to_raw(theta: np.ndarray, center: float, scale: float) -> tuple[f
     )
 
 
-def _exponential_basis(z: np.ndarray, c: float) -> tuple[np.ndarray, np.ndarray]:
+def _exponential_basis(z: np.ndarray, c) -> tuple[np.ndarray, np.ndarray]:
     """Return ``(exp(c*z) - 1)/c`` and its derivative with respect to c.
+
+    ``c`` is a number, or a column of values giving one row per value.
 
     Writing the exponential as ``A + B*(exp(c*z) - 1)/c`` keeps the fit well
     conditioned when the data are close to a straight line: c can approach 0 without
@@ -143,7 +155,7 @@ def _exponential_basis(z: np.ndarray, c: float) -> tuple[np.ndarray, np.ndarray]
     """
     exponent = c * z
     is_small = np.abs(exponent) < _EXPONENTIAL_SERIES_LIMIT
-    safe_c = c if c != 0.0 else 1.0
+    safe_c = np.where(c == 0.0, 1.0, c)
     with np.errstate(over="ignore", invalid="ignore"):
         basis = np.where(
             is_small,
@@ -168,22 +180,21 @@ def _exponential_jacobian(z: np.ndarray, theta: np.ndarray) -> np.ndarray:
     return np.column_stack((np.ones(z.size), basis, theta[1] * derivative))
 
 
-def _exponential_starts(z: np.ndarray, y: np.ndarray) -> list[np.ndarray]:
-    """One start per exponent span, with A and B solved in closed form for that c."""
-    z_span = np.ptp(z)
-    starts = []
-    for exponent_span in _EXPONENTIAL_START_EXPONENT_SPANS:
-        c = exponent_span / z_span
-        basis, _ = _exponential_basis(z, c)
-        design = np.column_stack((np.ones(z.size), basis))
-        coefficients, *_ = np.linalg.lstsq(design, y, rcond=None)
-        starts.append(np.array([coefficients[0], coefficients[1], c]))
-    return starts
+def _exponential_grid(z: np.ndarray) -> tuple[np.ndarray, ...]:
+    return (np.array(_EXPONENTIAL_GRID_EXPONENT_SPANS) / np.ptp(z),)
 
 
-def _exponential_bounds(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _exponential_nonlinear_bounds(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     c_limit = _EXPONENTIAL_MAX_EXPONENT_SPAN / np.ptp(z)
-    return np.array([-np.inf, -np.inf, -c_limit]), np.array([np.inf, np.inf, c_limit])
+    return np.array([-c_limit]), np.array([c_limit])
+
+
+def _exponential_nonlinear_basis(z: np.ndarray, nonlinear) -> np.ndarray:
+    return _exponential_basis(z, nonlinear[0])[0]
+
+
+def _exponential_theta(intercept: float, slope: float, nonlinear: np.ndarray) -> np.ndarray:
+    return np.array([intercept, slope, nonlinear[0]])
 
 
 def _exponential_to_raw(theta: np.ndarray, center: float, scale: float) -> tuple[float, ...]:
@@ -211,27 +222,34 @@ def _sigmoid_jacobian(z: np.ndarray, theta: np.ndarray) -> np.ndarray:
     return np.column_stack((1.0 - step, step, -slope / width, -slope * scaled))
 
 
-def _sigmoid_starts(z: np.ndarray, y: np.ndarray) -> list[np.ndarray]:
-    """Rising and falling starts across several centres and widths."""
-    low, high = np.percentile(y, _SIGMOID_START_PLATEAU_PERCENTILES)
-    centres = np.percentile(z, _SIGMOID_START_CENTRE_PERCENTILES)
+def _sigmoid_grid(z: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Centres at percentiles of z and beyond its range; log widths evenly spaced."""
     z_span = np.ptp(z)
-    return [
-        np.array([first, second, centre, np.log(width_share * z_span)])
-        for first, second in ((low, high), (high, low))
-        for centre in centres
-        for width_share in _SIGMOID_START_WIDTH_SHARES_OF_RANGE
-    ]
+    beyond = z_span * np.array(_SIGMOID_GRID_CENTRES_BEYOND_RANGE_AS_SHARE)
+    centres = np.concatenate(
+        (z.min() - beyond[::-1], np.percentile(z, _SIGMOID_GRID_CENTRE_PERCENTILES), z.max() + beyond)
+    )
+    narrowest, widest = _SIGMOID_WIDTH_LIMITS_AS_SHARE_OF_RANGE
+    log_widths = np.linspace(np.log(narrowest * z_span), np.log(widest * z_span), _SIGMOID_GRID_N_WIDTHS)
+    return (centres, log_widths)
 
 
-def _sigmoid_bounds(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _sigmoid_nonlinear_bounds(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     z_span = np.ptp(z)
     margin = _SIGMOID_CENTRE_MARGIN_AS_SHARE_OF_RANGE * z_span
     narrowest, widest = _SIGMOID_WIDTH_LIMITS_AS_SHARE_OF_RANGE
     return (
-        np.array([-np.inf, -np.inf, z.min() - margin, np.log(narrowest * z_span)]),
-        np.array([np.inf, np.inf, z.max() + margin, np.log(widest * z_span)]),
+        np.array([z.min() - margin, np.log(narrowest * z_span)]),
+        np.array([z.max() + margin, np.log(widest * z_span)]),
     )
+
+
+def _sigmoid_nonlinear_basis(z: np.ndarray, nonlinear) -> np.ndarray:
+    return expit((z - nonlinear[0]) / np.exp(nonlinear[1]))
+
+
+def _sigmoid_theta(intercept: float, slope: float, nonlinear: np.ndarray) -> np.ndarray:
+    return np.array([intercept, intercept + slope, nonlinear[0], nonlinear[1]])
 
 
 def _sigmoid_to_raw(theta: np.ndarray, center: float, scale: float) -> tuple[float, ...]:
@@ -273,9 +291,15 @@ class CurveShape:
     """One candidate shape.
 
     ``model`` and ``jacobian`` work in the fit's standardised coordinate. A shape with
-    ``start_values=None`` is linear in its parameters: its ``jacobian`` is the design
-    matrix and it is solved in closed form. Otherwise ``parameter_bounds`` gives the
-    limits of the nonlinear search, from the standardised x of all touches.
+    ``nonlinear_grid=None`` is linear in its parameters: its ``jacobian`` is the design
+    matrix and it is solved in closed form.
+
+    Any other shape is an intercept plus a slope times a basis that depends on the
+    nonlinear parameters. Given those, the intercept and slope have a closed form, so the
+    search runs over the nonlinear parameters alone. ``nonlinear_grid`` gives one axis per
+    nonlinear parameter, ``nonlinear_bounds`` their limits, ``nonlinear_basis`` the basis
+    (given columns of parameter values, one row per value), and ``assemble_theta`` the full
+    parameters. All four receive only the z of the touches being fitted.
     """
 
     name: str
@@ -285,8 +309,10 @@ class CurveShape:
     x_transform: Callable[[np.ndarray], np.ndarray]
     model: Callable[[np.ndarray, np.ndarray], np.ndarray]
     jacobian: Callable[[np.ndarray, np.ndarray], np.ndarray]
-    start_values: Optional[Callable[[np.ndarray, np.ndarray], list[np.ndarray]]]
-    parameter_bounds: Optional[Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]]
+    nonlinear_grid: Optional[Callable[[np.ndarray], tuple[np.ndarray, ...]]]
+    nonlinear_bounds: Optional[Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]]
+    nonlinear_basis: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]]
+    assemble_theta: Optional[Callable[[float, float, np.ndarray], np.ndarray]]
     to_raw_parameters: Callable[[np.ndarray, float, float], tuple[float, ...]]
     raw_function: Callable[..., np.ndarray]
 
@@ -307,8 +333,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_identity,
         model=_flat_model,
         jacobian=_flat_design,
-        start_values=None,
-        parameter_bounds=None,
+        nonlinear_grid=None,
+        nonlinear_bounds=None,
+        nonlinear_basis=None,
+        assemble_theta=None,
         to_raw_parameters=_flat_to_raw,
         raw_function=_flat_raw,
     ),
@@ -320,8 +348,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_identity,
         model=_straight_line_model,
         jacobian=_straight_line_design,
-        start_values=None,
-        parameter_bounds=None,
+        nonlinear_grid=None,
+        nonlinear_bounds=None,
+        nonlinear_basis=None,
+        assemble_theta=None,
         to_raw_parameters=_straight_line_to_raw,
         raw_function=_linear_raw,
     ),
@@ -333,8 +363,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_natural_log_of_positive,
         model=_straight_line_model,
         jacobian=_straight_line_design,
-        start_values=None,
-        parameter_bounds=None,
+        nonlinear_grid=None,
+        nonlinear_bounds=None,
+        nonlinear_basis=None,
+        assemble_theta=None,
         to_raw_parameters=_straight_line_to_raw,
         raw_function=_logarithmic_raw,
     ),
@@ -346,8 +378,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_identity,
         model=_quadratic_model,
         jacobian=_quadratic_design,
-        start_values=None,
-        parameter_bounds=None,
+        nonlinear_grid=None,
+        nonlinear_bounds=None,
+        nonlinear_basis=None,
+        assemble_theta=None,
         to_raw_parameters=_quadratic_to_raw,
         raw_function=_quadratic_raw,
     ),
@@ -359,8 +393,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_identity,
         model=_exponential_model,
         jacobian=_exponential_jacobian,
-        start_values=_exponential_starts,
-        parameter_bounds=_exponential_bounds,
+        nonlinear_grid=_exponential_grid,
+        nonlinear_bounds=_exponential_nonlinear_bounds,
+        nonlinear_basis=_exponential_nonlinear_basis,
+        assemble_theta=_exponential_theta,
         to_raw_parameters=_exponential_to_raw,
         raw_function=_exponential_raw,
     ),
@@ -372,8 +408,10 @@ CURVE_SHAPES: tuple[CurveShape, ...] = (
         x_transform=_identity,
         model=_sigmoid_model,
         jacobian=_sigmoid_jacobian,
-        start_values=_sigmoid_starts,
-        parameter_bounds=_sigmoid_bounds,
+        nonlinear_grid=_sigmoid_grid,
+        nonlinear_bounds=_sigmoid_nonlinear_bounds,
+        nonlinear_basis=_sigmoid_nonlinear_basis,
+        assemble_theta=_sigmoid_theta,
         to_raw_parameters=_sigmoid_to_raw,
         raw_function=_sigmoid_raw,
     ),
@@ -409,7 +447,6 @@ class FittedCurve:
     theta: np.ndarray
     x_center: float
     x_scale: float
-    search_bounds: Optional[tuple[np.ndarray, np.ndarray]]
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         with np.errstate(over="ignore", invalid="ignore"):
@@ -484,10 +521,55 @@ def _solve_closed_form(
             None,
             f"design matrix rank {rank} below {shape.n_parameters} parameters",
         )
-    return ShapeFit(shape, FitStatus.CONVERGED, FittedCurve(shape, theta, center, scale, None), "")
+    return ShapeFit(shape, FitStatus.CONVERGED, FittedCurve(shape, theta, center, scale), "")
 
 
-def _run_solver(
+def _basis_varies(g: np.ndarray) -> np.ndarray:
+    """Return whether each row of a basis varies across the touches by enough to fit a slope."""
+    return np.ptp(g, axis=-1) >= _BASIS_MINIMUM_SPAN * np.maximum(1.0, np.max(np.abs(g), axis=-1))
+
+
+def _intercept_and_slope(g: np.ndarray, y: np.ndarray) -> Optional[tuple[float, float]]:
+    """Return the least-squares ``y = intercept + slope * g``, or None if g barely varies."""
+    if not _basis_varies(g):
+        return None
+    g_deviation = g - np.mean(g)
+    slope = float(g_deviation @ (y - np.mean(y))) / float(g_deviation @ g_deviation)
+    return float(np.mean(y)) - slope * float(np.mean(g)), slope
+
+
+def _grid_costs(shape: CurveShape, z: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """Return the residual sum of squares at each grid point, inf where the basis barely varies."""
+    axes = shape.nonlinear_grid(z)
+    mesh = np.meshgrid(*axes, indexing="ij")
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        g = shape.nonlinear_basis(z, [values.reshape(-1, 1) for values in mesh])
+        g_deviation = g - np.mean(g, axis=1, keepdims=True)
+        y_deviation = y - np.mean(y)
+        reduction = (g_deviation @ y_deviation) ** 2 / np.sum(g_deviation**2, axis=1)
+        costs = float(y_deviation @ y_deviation) - reduction
+        costs[~(_basis_varies(g) & np.isfinite(costs))] = np.inf
+    return costs.reshape(mesh[0].shape), axes
+
+
+def _separated_lowest_grid_points(costs: np.ndarray) -> list[tuple[int, ...]]:
+    """Return the lowest-cost grid points, each some grid steps from those already taken."""
+    taken: list[tuple[int, ...]] = []
+    finite = np.flatnonzero(np.isfinite(costs.ravel()))
+    for flat_index in finite[np.argsort(costs.ravel()[finite], kind="stable")]:
+        index = tuple(int(i) for i in np.unravel_index(flat_index, costs.shape))
+        separated = all(
+            max(abs(a - b) for a, b in zip(index, other)) >= _GRID_POINTS_MINIMUM_SEPARATION
+            for other in taken
+        )
+        if separated:
+            taken.append(index)
+        if len(taken) == _GRID_POINTS_REFINED:
+            break
+    return taken
+
+
+def _refine_grid_point(
     shape: CurveShape,
     z: np.ndarray,
     y: np.ndarray,
@@ -495,68 +577,50 @@ def _run_solver(
     bounds: tuple[np.ndarray, np.ndarray],
     solver: SolverSettings,
 ) -> tuple[Optional[np.ndarray], float, str]:
-    """Return ``(theta, cost, reason)``; theta is None when the solver did not converge."""
+    """Refine the nonlinear parameters locally, the intercept and slope solved at each step.
 
-    def residuals(theta: np.ndarray) -> np.ndarray:
-        return shape.model(z, theta) - y
+    Returns ``(theta, cost, reason)``; theta is None when the solver did not converge or
+    stopped where the basis barely varies.
 
-    def jacobian(theta: np.ndarray) -> np.ndarray:
-        return shape.jacobian(z, theta)
+    Residuals are divided by the root of the total sum of squares, so the cost is half the
+    share of variance left unexplained and every tolerance is free of the outcome's unit.
+    The gradient test stops the solver where the fit no longer improves: a step inside a
+    stretch with no touches has an almost zero gradient and would otherwise use up the budget.
+    """
+    y_deviation_norm = float(np.linalg.norm(y - np.mean(y)))
+    # A training fold's outcomes can all be equal. Every curve then fits, with zero residuals.
+    residual_scale = y_deviation_norm if y_deviation_norm > 0 else 1.0
+
+    def residuals(nonlinear: np.ndarray) -> np.ndarray:
+        g = shape.nonlinear_basis(z, nonlinear)
+        solved = _intercept_and_slope(g, y)
+        if solved is None:
+            return (y - np.mean(y)) / residual_scale
+        return (y - solved[0] - solved[1] * g) / residual_scale
 
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         try:
             result = least_squares(
                 residuals,
                 start,
-                jac=jacobian,
                 bounds=bounds,
                 method="trf",
-                x_scale="jac",
                 ftol=solver.relative_tolerance,
                 xtol=solver.relative_tolerance,
-                gtol=None,
+                gtol=solver.relative_tolerance,
                 max_nfev=solver.max_evaluations,
             )
         except np.linalg.LinAlgError as error:
             return None, np.inf, f"solver linear algebra failed: {error}"
     if not result.success:
         return None, np.inf, f"solver stopped without converging: {result.message}"
-    return result.x, float(result.cost), ""
+    solved = _intercept_and_slope(shape.nonlinear_basis(z, result.x), y)
+    if solved is None:
+        return None, np.inf, "solver did not converge on a curve that varies across the touches"
+    return shape.assemble_theta(solved[0], solved[1], result.x), float(result.cost), ""
 
 
-def fit_shape_with_multiple_starts(
-    shape: CurveShape, x: np.ndarray, y: np.ndarray, solver: SolverSettings
-) -> ShapeFit:
-    """Fit a shape on all given touches and keep the lowest-cost converged solution.
-
-    x is standardised here (ln(x) for the logarithmic shape, whose coordinate it is).
-    Failure to converge from every start is returned as ``did_not_converge``, as is a
-    solution with no finite raw-unit parameters. Corrupt input raises.
-    """
-    _validate_x_and_y(x, y)
-    reason = explain_why_not_computable(shape, x)
-    if reason is not None:
-        return ShapeFit(shape, FitStatus.NOT_COMPUTABLE, None, reason)
-
-    center, scale = _standardisation_of(shape, x)
-    z = _to_fit_coordinate(shape, x, center, scale)
-    if shape.start_values is None:
-        fit = _solve_closed_form(shape, z, y, center, scale)
-    else:
-        fit = _fit_from_best_start(shape, z, y, center, scale, solver)
-    if fit.curve is None:
-        return fit
-    if not np.all(np.isfinite(list(fit.curve.raw_parameters().values()))):
-        return ShapeFit(
-            shape,
-            FitStatus.DID_NOT_CONVERGE,
-            None,
-            f"no finite raw-unit parameters: {fit.curve.raw_parameters()}",
-        )
-    return fit
-
-
-def _fit_from_best_start(
+def _search_grid_then_refine(
     shape: CurveShape,
     z: np.ndarray,
     y: np.ndarray,
@@ -564,44 +628,63 @@ def _fit_from_best_start(
     scale: float,
     solver: SolverSettings,
 ) -> ShapeFit:
-    bounds = shape.parameter_bounds(z)
+    """Scan the grid, refine the separated lowest points, keep the lowest converged cost."""
+    costs, axes = _grid_costs(shape, z, y)
+    grid_points = _separated_lowest_grid_points(costs)
+    if not grid_points:
+        return ShapeFit(shape, FitStatus.DID_NOT_CONVERGE, None, "did not converge: no grid point varies across the touches")
+    bounds = shape.nonlinear_bounds(z)
     best_theta = None
     best_cost = np.inf
     last_reason = ""
-    for start in shape.start_values(z, y):
-        theta, cost, reason = _run_solver(shape, z, y, start, bounds, solver)
+    for index in grid_points:
+        start = np.array([axis[i] for axis, i in zip(axes, index)])
+        theta, cost, reason = _refine_grid_point(shape, z, y, start, bounds, solver)
         if theta is None:
             last_reason = reason
         elif cost < best_cost:
             best_theta, best_cost = theta, cost
     if best_theta is None:
-        return ShapeFit(shape, FitStatus.DID_NOT_CONVERGE, None, f"no start converged; {last_reason}")
-    curve = FittedCurve(shape, best_theta, center, scale, bounds)
-    return ShapeFit(shape, FitStatus.CONVERGED, curve, "")
+        return ShapeFit(shape, FitStatus.DID_NOT_CONVERGE, None, f"no grid point converged; {last_reason}")
+    return ShapeFit(shape, FitStatus.CONVERGED, FittedCurve(shape, best_theta, center, scale), "")
 
 
-def refit_shape_from_warm_start(
-    all_touch_curve: FittedCurve, x: np.ndarray, y: np.ndarray, solver: SolverSettings
+def fit_shape_on_training_touches(
+    shape: CurveShape, x: np.ndarray, y: np.ndarray, solver: SolverSettings
 ) -> ShapeFit:
-    """Refit a shape on a subset of touches, starting from its all-touch parameters.
+    """Fit a shape from the given touches alone, and from nothing else.
 
-    The subset reuses the all-touch standardisation and search limits, so the warm start
-    applies directly. No information leaks to held-out touches: every shape is closed under a
-    shift and rescale of its coordinate, so the fitted curve is the same under any
-    standardisation, and the standardisation only helps the solver.
+    Standardisation, grid, limits and starts all come from this x and y, so a fold's fit
+    cannot depend on its held-out touches. A shape linear in its parameters is solved in
+    closed form. Failing to converge is returned as ``did_not_converge``; corrupt input
+    raises.
     """
     _validate_x_and_y(x, y)
-    shape = all_touch_curve.shape
     reason = explain_why_not_computable(shape, x)
     if reason is not None:
         return ShapeFit(shape, FitStatus.NOT_COMPUTABLE, None, reason)
-
-    center, scale = all_touch_curve.x_center, all_touch_curve.x_scale
+    center, scale = _standardisation_of(shape, x)
     z = _to_fit_coordinate(shape, x, center, scale)
-    if shape.start_values is None:
+    if shape.nonlinear_grid is None:
         return _solve_closed_form(shape, z, y, center, scale)
-    bounds = all_touch_curve.search_bounds
-    theta, _, solver_reason = _run_solver(shape, z, y, all_touch_curve.theta, bounds, solver)
-    if theta is None:
-        return ShapeFit(shape, FitStatus.DID_NOT_CONVERGE, None, solver_reason)
-    return ShapeFit(shape, FitStatus.CONVERGED, FittedCurve(shape, theta, center, scale, bounds), "")
+    return _search_grid_then_refine(shape, z, y, center, scale, solver)
+
+
+def fit_shape_with_multiple_starts(
+    shape: CurveShape, x: np.ndarray, y: np.ndarray, solver: SolverSettings
+) -> ShapeFit:
+    """Fit a shape for reporting: as above, and its raw-unit parameters must be finite.
+
+    A fold's fit predicts through the standardised coordinate and needs no raw parameters.
+    """
+    fit = fit_shape_on_training_touches(shape, x, y, solver)
+    if fit.curve is None:
+        return fit
+    if not np.all(np.isfinite(list(fit.curve.raw_parameters().values()))):
+        return ShapeFit(
+            shape,
+            FitStatus.DID_NOT_CONVERGE,
+            None,
+            f"did not converge on finite raw-unit parameters: {fit.curve.raw_parameters()}",
+        )
+    return fit

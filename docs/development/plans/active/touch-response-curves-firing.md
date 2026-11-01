@@ -121,7 +121,7 @@ Each is mine, not yet the researcher's. Each is one config value or one small ru
   - **rises (falls) steadily:** any other monotonic curve.
   - The 25% and 10% values live in config (proposed, P8).
 - **Math name in a sentence:** shown only when its feature is visible. "Sigmoidal" requires `x0 ± 2s` inside the 5th to 95th percentile, and both plateaus inside the observed outcome range. Otherwise the table column keeps the name and the sentence uses words only.
-- **Coverage gap:** the largest run of adjacent bins (10 equal-width bins between the 1st and 99th percentile) each holding under 2% of touches. It is reported with its limits and touch count. A sentence mentions it when the curve's largest change falls inside it (ST18-01 stroke: about 15–25 mm/s and 100–280 mm/s, few between).
+- **Coverage gap:** the largest run of adjacent bins (10 equal-width bins between the 1st and 99th percentile) each holding under 2% of touches. It is reported with its limits and touch count. A sentence mentions it when the curve's largest change falls inside it (ST14-01 stroke: 68–104 mm/s, 1 of 88 touches). The definition gives ST18-01 stroke a gap at 303–335 mm/s (12 of 1065 touches), where the curve changes little, so its sentence names none. Its sparsest stretch below that, 47–79 mm/s with 22 touches, is just over the 2% limit of 21.3.
 - **Tally:** per outcome × contact type × dimension: in how many neuron × contact types this dimension has the highest held-out R² among non-flat curves, the neuron × contact types where all three are flat, and the behaviour words. It also reports counts per strength band (under 10%, 10–25%, 25–50%, over 50%), so a win at 1.44% stays visible as weak. Bands are descriptive, not verdicts.
 
 ---
@@ -132,7 +132,9 @@ Each is mine, not yet the researcher's. Each is one config value or one small ru
 
 System type: batch, per-neuron analytics with reporting. The quality bar is reproducibility and traceability, not throughput. Three stages, with imports flowing one way: figures → tables → fitting → input.
 
-**Scoring:** 5-fold random splits repeated 10 times, seeded per curve set with `SeedSequence`, so results do not depend on run order. Each shape is first fitted on all touches with multiple starts. Those parameters then warm-start the fold fits, which is what makes 50 × 462 × 6 fits feasible.
+**Scoring:** 5-fold random splits repeated 10 times, seeded per curve set with `SeedSequence`, so results do not depend on run order. Each fold's fit depends only on its training touches: its standardisation, search grid, limits and starts. A nonlinear shape scans a grid over its nonlinear parameters, with its intercept and slope in closed form, then refines the three lowest separated grid points locally. The fit on all touches gives only the reported parameters, the R² on fitted touches and the curve the words describe. It never reaches a fold. One repeat's held-out R² pools its squared errors across all folds before taking the ratio.
+
+**Correction, 2026-11-01:** this paragraph first said that fits on all touches warm-start the fold fits, "which is what makes 50 × 462 × 6 fits feasible". That was a design error in this plan, found by the independent hand trace. A start computed from all touches has already seen the held-out touches, so those touches were not unseen as the Definitions require. On ST16-03 stroke, mean core firing and velocity, it gave sigmoid +2.2%. Searching on training touches alone gives −6.9%, with flat named. On shuffled firing the tracer found a median of +2.47% when the location was chosen on all touches and −10.73% when chosen on training touches. On simulated noise, sigmoid was named in 32.4% of runs with the warm start and 2.7% without. The grid search keeps the run feasible without it.
 
 **A failed fit is a recorded result.** A nonlinear shape that does not converge gets status `did_not_converge` with its folds counted. It leaves the comparison for that curve set, visibly. Corrupt input raises.
 
@@ -206,32 +208,32 @@ New package `src/analysis/touch_response_curves/`.
 **Goal:** shapes, scoring and description, proven on simulated data before real data.
 
 - [x] 2.1 `curve_shapes.py`, registry and multi-start fitting.
-- [x] 2.2 `curve_scoring.py`, seeded repeated splits with warm starts.
+- [x] 2.2 `curve_scoring.py`, seeded repeated splits, each fold fitted on its training touches alone (corrected from warm starts, see Technical Design).
 - [x] 2.3 `curve_description.py`, words, feature checks, gap.
 - [x] 2.4 Tests below, including the known-shape and no-effect simulations. The tests are written and run, and all pass at the 85% bar.
-- [x] 2.5 Measure seconds per curve set. Set the worker count from it: at most 12 workers in total across concurrent jobs, Idle priority. Result: 1.58 s mean, 0.89 s median, 8.44 s maximum per set, over 42 of the 462 real curve sets, timing only. Workers: 6 at Idle priority, projected about 2 minutes (729 s on one worker). Set one BLAS thread per worker.
+- [x] 2.5 Measure seconds per curve set. Set the worker count from it: at most 12 workers in total across concurrent jobs, Idle priority. First result, with the warm start: 1.58 s mean, 0.89 s median, 8.44 s maximum per set, over 42 of the 462 real curve sets, timing only. Result after removing it (Phase 3): 3.34 s mean, 1.67 s median, 16.39 s maximum per set, over the same 42 sets on one worker, projected 1544 s for all 462. The full run took 11 min on 6 workers while 6 other Idle workers ran simulations. Workers: 6 at Idle priority. Set one BLAS thread per worker.
 
-**Measured results, 1000 simulated runs per row, 200 touches, true curve explains half the outcome variance. The test itself uses the first 200 of these runs:**
+**Measured results, re-measured on 2026-11-01 after the warm start was removed. 1000 simulated runs per row, 200 touches, true curve explains half the outcome variance. The test itself uses the first 200 of these runs:**
 
 | True shape | Best or tied | Named (simplest tied) | Best or tied, test's 200 runs | Bar (≥ 85%) |
 |---|---|---|---|---|
 | Linear | 89.3% | 89.3% | 88.0% | Met |
 | Logarithmic | 88.1% | 88.1% | 89.5% | Met |
 | Quadratic | 100.0% | 100.0% | 100.0% | Met |
-| Exponential, levelling off | 91.2% | 88.2% | 90.0% | Met |
-| Exponential, speeding up | 90.5% | 86.3% | 90.5% | Met |
-| Sigmoid | 98.8% | 96.4% | 98.5% | Met |
+| Exponential, levelling off | 91.6% | 88.5% | 90.5% | Met |
+| Exponential, speeding up | 91.9% | 87.6% | 91.5% | Met |
+| Sigmoid | 97.8% | 94.9% | 97.5% | Met |
 
 The bar applies to "best or tied"; the named share is reported, not tested.
 
-At 20% signal (100 runs per row, about ±4 points, not tested): best or tied is linear 82%, logarithmic 77%, quadratic 100%, exponential levelling off 62%, exponential speeding up 77%, sigmoid 62%. Only quadratic reaches 85%, so at weak signal the named shape is often not the true one.
+At 20% signal (100 runs per row, about ±4 points, not tested): best or tied is linear 82%, logarithmic 84%, quadratic 100%, exponential levelling off 47%, exponential speeding up 82%, sigmoid 54%. Only quadratic reaches 85%, so at weak signal the named shape is often not the true one. Named shares: 82%, 82%, 100%, 35%, 57%, 46%.
 
-No effect, same size: median best held-out R² 0.0017 (bar ≤ 0.02, met; 0.0027 over the test's 200 runs), 90th percentile 0.022. Named shape: flat 53.5%, sigmoid 32.4%, exponential 6.5%, linear 3.8%, logarithmic 2.8%, quadratic 1.0%. So on pure noise 46.5% of curve sets name a non-flat shape, and the printed strength is the guard (decision 13).
+No effect, same size: median best held-out R² 0.0000 (bar ≤ 0.02, met, also over the test's 200 runs), 90th percentile 0.0127. Named shape: flat 76.9%, linear 7.8%, logarithmic 5.3%, exponential 5.1%, sigmoid 2.7%, quadratic 2.2%. Before the correction these were flat 53.5% and sigmoid 32.4%. On pure noise 23.1% of curve sets still name a non-flat shape, and the printed strength is the guard (decision 13). Sigmoid did not converge in 15 of the 1000 runs.
 
 **Choices the plan did not fix, made in Phase 2:**
 - One repeat's held-out R² pools all its folds, so there is one R² per repeat. The standard error is taken over repeats, using the best shape's value.
-- A shape needs all its folds to converge to enter the comparison.
-- Nonlinear search limits in `curve_shapes.py`: exponential total exponent change at most 30 across the x range; sigmoid width from 0.001 to 10 ranges, centre at most one range beyond the data. Without them, in a 20-run trial with a 200-evaluation budget, sigmoid fits failed in 70 to 100% of runs on linear, logarithmic and exponential curves.
+- A shape needs all its folds to converge to enter the comparison. On the real data, sigmoid leaves in 5 of 462 curve sets (50 with the warm start and its old search). No other shape leaves.
+- Nonlinear search limits in `curve_shapes.py`, each computed from the touches being fitted: exponential total exponent change at most 30 across the x range; sigmoid width from 0.001 to 10 ranges, centre at most one range beyond the data. Without them, in a 20-run trial with a 200-evaluation budget, sigmoid fits failed in 70 to 100% of runs on linear, logarithmic and exponential curves.
 - Solver budget 1000 evaluations, relative tolerance 1e-6, as `SolverSettings`. Phase 3 config needs these two values.
 - A shape also needs as many distinct x values as parameters, otherwise `not_computable`.
 - Fewer touches than folds gives status `too_few_touches_for_folds`.
@@ -242,13 +244,15 @@ No effect, same size: median best held-out R² 0.0017 (bar ≤ 0.02, met; 0.0027
 **Dependencies:** none, can run alongside Phase 1.
 
 ### Phase 3: Real run, tables, sentences
+**Started:** 2026-11-01T20:11+01:00
+**Completed:** 2026-11-02T00:14+01:00, after the correction to the scoring in Technical Design. Every number here comes from the corrected run.
 **Goal:** all 462 curve sets and their sentences.
 
-- [ ] 3.1 `touch_table.py`, `run_curves.py`, `tally.py`, config.
-- [ ] 3.2 Run in full. Report status counts first.
-- [ ] 3.3 Sentence check script: re-read each number from `curve_summary.csv`, stop on mismatch.
-- [ ] 3.4 Hand-trace the 3 worked examples from raw rows to sentence, in a fresh agent that has not seen the fitting code's notes.
-- [ ] 3.5 Register the node (`output_dirs.py`, DAG YAML, layout JSON, registry, flow script).
+- [x] 3.1 `touch_table.py`, `run_curves.py`, `tally.py`, config.
+- [x] 3.2 Run in full. Report status counts first.
+- [x] 3.3 Sentence check script: re-read each number from `curve_summary.csv`, stop on mismatch.
+- [x] 3.4 Hand-trace the 3 worked examples from raw rows to sentence, in a fresh agent that has not seen the fitting code's notes. Record: `<scratchpad>`, searching each fold on training touches only. All three reproduce after the correction: ST14-01 linear (pipeline 75.0%, tracer pooled 75.6% and 75.4% on its two seeds), ST18-01 sigmoid (10.1%, tracer 10.1% and 10.0%, exponential close behind) and ST16-03 flat.
+- [x] 3.5 Register the node (`output_dirs.py`, DAG YAML, layout JSON, registry, flow script).
 
 **Files:** the modules, `configs/touch_response_curves.yaml`, the integration files, `tests/test_touch_table.py`, `tests/test_tally.py`.
 **Dependencies:** Phases 1 and 2.
@@ -281,26 +285,29 @@ No effect, same size: median best held-out R² 0.0017 (bar ≤ 0.02, met; 0.0027
 - [x] Each shape recovers known parameters from noisy simulated data.
 - [x] Exponential recovers both levelling-off and speeding-up forms.
 - [x] Held-out R² is computed against the training mean and can go negative, unclipped.
+- [x] Altering a fold's held-out touches leaves its fit and its predictions unchanged, for every shape. The score equals an independent loop over training-only fits.
+- [x] One repeat's R² pools its errors across folds.
+- [x] Shuffled outcome on a small set gives no systematic positive held-out R².
 - [x] Known shape best or tied in at least 85% of runs at 200 touches. The 85% is hand-set. Tested at 50% signal.
-- [x] No-effect data: median best held-out R² at most 0.02. There is no bar on how often flat is named, because the printed strength is the guard (decision 13).
+- [x] No-effect data: median best held-out R² at most 0.02. Flat is named in most runs (over 50%, hand-set; measured 76.9%) and a sigmoid in at most 10% (hand-set; measured 2.7%). These bars catch the leak; for real data the printed strength stays the guard (decision 13).
 - [x] Each behaviour word on a hand-built curve, including peak vs "rises then levels off".
 - [x] Sigmoid name withheld when a plateau is outside the observed range (the −7.7 Hz case).
 - [x] Coverage gap found on two clumps, absent on uniform data.
 - [x] Same seed gives identical scores regardless of order and worker count.
 - [x] Failed fit yields `did_not_converge`, never a low score or NaN.
-- [ ] `touch_table` raises on a duplicate id, wrong count or missing column.
+- [x] `touch_table` raises on a duplicate id, wrong count or missing column.
 
 ### Integration Tests
-- [ ] Small simulated table through input → fits → summary → tally → sentences.
-- [ ] Sentence check script catches a deliberately altered number.
+- [x] Small simulated table through input → fits → summary → tally → sentences.
+- [x] Sentence check script catches a deliberately altered number.
 
 ### Manual Verification
-- [ ] The 3 worked examples.
-- [ ] Compare with the probe in `shape_probe.py`: ST14-01 stroke velocity should stay high and ST16-03 stroke flat. Explain any large change.
-- [ ] Held-out R² is at or below R² on fitted touches in nearly all curve sets.
+- [x] The 3 worked examples. See 3.4.
+- [x] Compare with the probe in `shape_probe.py`: ST14-01 stroke velocity should stay high and ST16-03 stroke flat. Explain any large change. Result: ST14-01 stays high (75.0%) and ST16-03 stroke is flat, as expected, after the correction.
+- [x] Held-out R² is at or below R² on fitted touches in nearly all curve sets. Result: all 462 for the named shape and all 2767 scored shape rows, ignoring differences below 1e-9 on flat curves.
 
 ### Edge Cases
-- [ ] ST16-02 tap with mean core firing: 8 touches. Training folds hold 6 touches, more than any shape's parameters (at most 4), so every shape is computed, with `n` shown. Only 5 or 6 touches make the sigmoid `not_computable` by count. Tested on simulated data; the real case is checked in Phase 3.
+- [x] ST16-02 tap with mean core firing: 8 touches. Training folds hold 6 touches, more than any shape's parameters (at most 4), so every shape is computed, with `n` shown. Only 5 or 6 touches make the sigmoid `not_computable` by count. Tested on simulated data; the real case is checked in Phase 3.
 - [x] All firing values equal: R² undefined, explicit status.
 - [x] Depth values near 0 (minimum 0.010 mm) with a logarithmic fit.
 - [x] Many tied x values.

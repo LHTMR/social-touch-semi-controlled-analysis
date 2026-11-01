@@ -11,8 +11,8 @@ from analysis.touch_response_curves.curve_shapes import (
     FitStatus,
     SolverSettings,
     fit_shape_with_multiple_starts,
+    fit_shape_on_training_touches,
     order_simplest_first,
-    refit_shape_from_warm_start,
     select_curve_shapes,
 )
 
@@ -196,12 +196,10 @@ def test_unequal_lengths_raise():
         fit_shape_with_multiple_starts(shape("linear"), np.arange(5.0), np.arange(4.0), SOLVER)
 
 
-def test_warm_start_reaches_the_same_answer_as_a_full_multi_start_fit():
-    for name in ("exponential", "sigmoid"):
-        candidate = shape(name)
-        x, y = noisy_x_y(lambda v: 2.0 + 8.0 * expit((v - 100.0) / 20.0), seed=22, noise_sd=0.3, n=400)
-        all_touches = fit_shape_with_multiple_starts(candidate, x, y, SOLVER).curve
-        subset = np.arange(320)
-        warm = refit_shape_from_warm_start(all_touches, x[subset], y[subset], SOLVER).curve
-        full = fit_shape_with_multiple_starts(candidate, x[subset], y[subset], SOLVER).curve
-        assert warm.predict(x) == pytest.approx(full.predict(x), rel=1e-3, abs=1e-3)
+@pytest.mark.parametrize("name", ["exponential", "sigmoid"])
+def test_search_does_not_stop_above_a_fit_started_at_the_truth(name):
+    candidate = shape(name)
+    truth = {"exponential": {"a": 10.0, "b": -8.0, "c": -1.0 / 30.0}, "sigmoid": {"L": 2.0, "U": 10.0, "x0": 100.0, "s": 12.0}}[name]
+    x, y = noisy_x_y(lambda v: candidate.raw_function(v, **truth), seed=22, noise_sd=1.0, n=300)
+    curve = fit_shape_on_training_touches(candidate, x, y, SOLVER).curve
+    assert np.sum((y - curve.predict(x)) ** 2) <= np.sum((y - candidate.raw_function(x, **truth)) ** 2)
