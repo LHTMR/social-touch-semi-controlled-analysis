@@ -1,0 +1,330 @@
+# Plan: Touch response curves for the 7 firing outcomes
+
+**Date:** 2026-11-01
+**Author:** the repository author
+**Status:** In Progress
+**Base Branch:** `feature/analysed-layout-branches`
+**Branch:** `feature/touch-response-curves-firing`
+
+---
+
+## Overview
+
+**What:** for each neuron × contact type × firing outcome × touch dimension (velocity, depth, area), fit candidate curves and report the shape in words, how strongly the curve predicts the outcome, and where touches exist along the range.
+**Why:** to write two sentences: "ST14-01 × stroke: mean core firing rises with velocity, then levels off (range 19–173 mm/s, predicts X% on unseen touches)" and "mean core firing follows velocity in N of 11 strokes". Friday's pass/fail tests cannot say this.
+**How:** a new repository stage reads one validated per-touch table, fits six shapes per dimension, scores them on held-out random touches, then writes tables, sentences and figure galleries.
+
+Design record: `docs/development/brainstorms/touch-dimension-drivers.md`. The 9 group-map outcomes follow in a later plan.
+
+## Problem Statement
+
+The results from 2026-10-30 (`docs/rf_stats_hub/`) count significance passes, and pass counts grow with touch number. They assume straight-line velocity and test depth and area jointly. They also lack 72 touches. None of this says which dimension predicts an outcome, how strongly, or with what shape.
+
+All per-touch inputs are produced by scripts outside git, under `<figure-review folder>\rf_boundary_methods_investigation\`.
+
+## Decisions already taken by the researcher (2026-11-01)
+
+These are fixed. Implementation must not reopen them.
+
+1. Depth and area are always two separate dimensions. Merging them into "contact" is forbidden.
+2. The only measure of importance is how weakly or strongly the fit predicts the outcome.
+3. Sentences use behaviour words backed by fitted curves, allow "flat" and "several shapes fit", and state the range and the fit strength.
+4. Logarithmic is a candidate shape.
+5. Block and touch order are irrelevant to the neuron: no block or order terms, no splitting by block.
+6. Touch position (contact centre on the forearm) is left out.
+7. Skin location is one value per neuron, so it belongs to the between-neuron stage.
+8. Results stay per neuron. A count across neuron × contact types is a tally, not a statement about a neuron type.
+9. Combinations of dimensions (pairs, triplets) are parked, not rejected.
+10. No arbitrary touch minimum. A result is left out only when it cannot be computed.
+11. Measured values only, never protocol condition labels.
+
+## Choices proposed in this plan, for the researcher to accept or change
+
+Each is mine, not yet the researcher's. Each is one config value or one small rule, so changing it is cheap.
+
+| # | Choice | Proposed | Why |
+|---|---|---|---|
+| P1 | 35 taps with approach speed ≤ 0 mm/s (minimum −530.8) | Left out of velocity curves only, kept for depth and area, counted in the output | A logarithm cannot use them, and every shape must be compared on the same touches. No reason column explains them |
+| P2 | 4 touches with no contact (depth and area 0): ST13-03 taps 16 and 21, ST14-04 tap 12, ST16-05 tap 1156 | Left out, listed by id | A touch with no contact has no depth, area or firing to attribute |
+| P3 | Which touches each curve uses | Each dimension uses every touch valid for that dimension and outcome, so `n` differs slightly by dimension | The probes dropped velocity-less touches from all three dimensions, which wastes 217 ST18-01 strokes for depth and area |
+| P4 | Axis scale | Raw mm/s, mm and mm² | Logarithmic is its own candidate shape, so a log axis is not needed. Friday used log2 area |
+| P5 | "Several shapes fit" | Shapes whose held-out R² is within one standard error of the best, over repeats. The simplest is named first | Avoids a fixed margin chosen by hand |
+| P6 | Perimeter behind the 6 region outcomes | Keep Friday's: one fixed perimeter per neuron, from the all-touch map of both contact types | Inherited from Friday's teammate design, never explicitly approved. It already includes the 72 touches, so nothing rebuilds |
+| P7 | Input table | Freeze a validated snapshot of today's outputs, read through a declared path | See Alternatives. Porting all producers is a separate plan |
+| P8 | Thresholds for behaviour words and coverage gaps | 25% and 10% of the curve's change; 10 bins, under 2% of touches | Needed to turn a curve into words. Chosen by hand, with no basis in the data |
+
+## Goals
+
+### In Scope
+1. Add the 72 missing touches to a single validated per-touch input table.
+2. Fit flat, linear, quadratic, logarithmic, exponential and sigmoid curves per neuron × contact type × outcome × dimension: 22 × 7 × 3 = 462 curve sets.
+3. Report per curve set: best shape, tied shapes, behaviour words, held-out R², R² on the fitted touches, `n`, range, and coverage gaps.
+4. Report a tally per outcome × contact type × dimension.
+5. Generate one sentence per curve set from the table, with no hand-edited numbers.
+6. Produce figure galleries with the `scientific-article-writing` figure procedure, for the researcher to choose from.
+
+### Out of Scope
+- The 9 group-map outcomes.
+- Pairs and triplets of dimensions.
+- Significance testing, multiple-comparison correction, or any trust assessment. The researcher moved these to a later stage.
+- Between-neuron analysis, skin location, statements about neuron types.
+- Porting the producers outside git into the repository.
+- Changing Friday's hub page.
+- Curves "adjusted for" other dimensions. Each curve uses one dimension alone.
+
+## Success Criteria
+
+- [ ] The input table holds exactly 7156 touches: Friday's 7084 plus the 72. The 4 no-contact touches are listed separately (7160 total, matching the all-touch map count).
+- [ ] Every one of the 462 curve sets has a row with an explicit status. A row left out says why.
+- [ ] On simulated data with a known shape, the known shape is named best or tied in at least 90% of runs at 200 touches.
+- [ ] On simulated data with no effect, the median best held-out R² is at most 0.02.
+- [ ] Every sentence's numbers re-read from the summary table with no mismatch, checked by a script.
+- [ ] Rerunning with the same seed gives identical tables.
+- [ ] `ST14-01 stroke`, `ST18-01 stroke` and `ST16-03 stroke` are traced by hand from input to sentence, as worked examples.
+- [ ] One gallery per result sits in the review folder, with `index.html` and `proposals.md`.
+
+## Definitions
+
+- **Neuron × contact type:** one neuron with its taps or its strokes (11 neurons, 22 combinations). Never "cell".
+- **Curve set:** the six shapes fitted for one neuron × contact type × outcome × dimension.
+- **Firing outcomes:**
+
+| Outcome | Column | Touches with no value |
+|---|---|---|
+| Mean core firing | `fix__mean_core_iff_hz__basic` | 1657 |
+| Max core firing | `fix__peak_core_iff_hz__basic` | 1657 |
+| Mean mid-band firing | `fix__mean_ring_mid_iff_hz__basic` | 1200 |
+| Max mid-band firing | `fix__peak_ring_mid_iff_hz__basic` | 1200 |
+| Mean outer-band firing | `fix__mean_ring_foot_iff_hz__basic` | 412 |
+| Max outer-band firing | `fix__peak_ring_foot_iff_hz__basic` | 412 |
+| Max raw IFF | `own__max_iff_raw_hz` | 0 |
+
+  Counts are before adding the 72 touches. A touch with no value pressed no skin in that region. It is absent for that outcome, never zero. A real 0 Hz stays 0.
+- **Velocity:** tap = `tap_approach_w100`, approach speed over the 100 ms before contact. Stroke = `stroke_tangential`, speed along the skin during contact. Taps and strokes are never pooled, since they are different quantities.
+- **Depth, area:** `touch_depth` (mm) and `touch_area` (mm²), means over contact frames.
+- **Shapes:** with x standardised inside the fit and reported back in raw units:
+  - flat: `a`
+  - linear: `a + b·x`
+  - quadratic: `a + b·x + c·x²`
+  - logarithmic: `a + b·ln(x)`
+  - exponential: `a + b·exp(c·x)`, levelling off for `c < 0`, speeding up for `c > 0`
+  - sigmoid: `L + (U−L)/(1 + exp(−(x−x0)/s))`
+- **Held-out R²:** `1 − Σ(y − pred)² / Σ(y − mean_train)²`, on touches the curve did not see. It can be negative, meaning worse than guessing the average. It is never clipped.
+- **Best shape:** highest mean held-out R² over repeats. If flat is best or tied, the answer is "flat".
+- **Behaviour words:** computed from the best curve on a grid between the 5th and 95th percentile of x. Total change `Δ` = max − min of the curve.
+  - **flat:** best shape is flat.
+  - **peak / valley:** an interior extreme exceeds both ends by at least 25% of `Δ`.
+  - **rises (falls), then levels off:** monotonic, and the last quarter of the range holds under 10% of `Δ`.
+  - **rises (falls) slowly, then quickly:** monotonic, and the first quarter holds under 10% of `Δ`.
+  - **rises (falls) steadily:** any other monotonic curve.
+  - The 25% and 10% values live in config (proposed, P8).
+- **Math name in a sentence:** shown only when its feature is visible. "Sigmoidal" requires `x0 ± 2s` inside the 5th to 95th percentile, and both plateaus inside the observed outcome range. Otherwise the table column keeps the name and the sentence uses words only.
+- **Coverage gap:** the largest run of adjacent bins (10 equal-width bins between the 1st and 99th percentile) each holding under 2% of touches. It is reported with its limits and touch count. A sentence mentions it when the curve's largest change falls inside it (ST18-01 stroke: about 15–25 mm/s and 100–280 mm/s, few between).
+- **Tally:** per outcome × contact type × dimension: in how many neuron × contact types this dimension has the highest held-out R² among non-flat curves, the neuron × contact types where all three are flat, and the behaviour words. Strength bands (10%, 25%, 50%) are descriptive, not verdicts.
+
+---
+
+## Technical Design
+
+### Approach
+
+System type: batch, per-neuron analytics with reporting. The quality bar is reproducibility and traceability, not throughput. Three stages, with imports flowing one way: figures → tables → fitting → input.
+
+**Scoring:** 5-fold random splits repeated 10 times, seeded per curve set with `SeedSequence`, so results do not depend on run order. Each shape is first fitted on all touches with multiple starts. Those parameters then warm-start the fold fits, which is what makes 50 × 462 × 6 fits feasible.
+
+**A failed fit is a recorded result.** A nonlinear shape that does not converge gets status `did_not_converge` with its folds counted. It leaves the comparison for that curve set, visibly. Corrupt input raises.
+
+**Cannot compute:** a shape is `not_computable` when a training fold holds no more touches than the shape has parameters, or when x has no variation. Logarithmic is `not_computable` if any `x ≤ 0` reaches it, which P1 prevents and an assertion guards. A small but computable result is reported with its `n`.
+
+### Alternatives Considered
+
+| Approach | Pros | Cons | Decision |
+|---|---|---|---|
+| Choose shape by held-out R² | Directly measures prediction, the researcher's stated criterion | Slower; slight optimism from picking the best, bounded by the no-effect test | Chosen |
+| Choose shape by AICc (used in the probes) | Fast | Favours extra bends as touches grow, gave no warning of poor prediction | Rejected; R² on fitted touches stays as a column |
+| Nested splits for an unbiased best-shape score | No selection optimism | About 5× the fits, harder to explain | Rejected unless the no-effect test fails |
+| Regression with all dimensions together | Separates correlated dimensions | the researcher asked for fit strength per dimension | Rejected. Correlated dimensions share credit, stated in output |
+| PCA | Shows how features vary together | Has no target; firing loads weakly (median 0.24) | Rejected as method |
+| Freeze a validated snapshot of Friday's outputs | Small, immediate, hash recorded | The producers stay outside git | Chosen (P7) |
+| Port all producers into the repo first | Fully reproducible from raw data | Large separate job, delays the answer | Later plan |
+| Reuse `rendering/fit_models.py` | Registry already exists | Sits in the rendering layer, so importing it into fitting points upward; its exponential only levels off; no flat or quadratic spec | New registry; `fit_models.py` left unchanged |
+
+### Architecture & Module Contracts
+
+New package `src/analysis/touch_response_curves/`.
+
+| Module | Responsibility | Inputs → Outputs | Must NOT know about |
+|---|---|---|---|
+| `touch_table.py` | Load and validate the input table | path, expected counts → validated DataFrame; raises on any mismatch | Shapes, scoring, figures |
+| `curve_shapes.py` | Registry of frozen shape specs (function, parameter count, start values) | x, y → fitted parameters or explicit non-convergence | Outcomes, neurons, splits, column names |
+| `curve_scoring.py` | Repeated held-out scoring for one curve set | x, y, shapes, split settings, seed → per-shape scores | Neuron ids, outcomes, files |
+| `curve_description.py` | Behaviour words, feature checks, coverage gaps | fitted curve, x, y, thresholds → words, flags, gap | Files, figures |
+| `run_curves.py` | Loop over curve sets; write tables and run metadata | table, config, workers → `curve_fits`, `curve_summary`, `run_meta.json` | Plotting |
+| `tally.py` | Tally and sentences from the summary | `curve_summary` → `tally.csv`, `sentences.md` | Fitting, raw touches |
+| `presentation.py` | House style, palette, single `save_figure` | figure, fixed width and height → PNG, later SVG and EPS | Statistics |
+| `figures/common.py` + gallery scripts | Prototypes from tables only, asserting denominators | tables → PNG, `index.html`, `proposals.md` | Fitting |
+
+**Outputs** (under the node's folder, via `output_dirs.py`, not hard-coded):
+- `curve_fits.parquet`: long table, one row per curve set × shape: status, parameters, `n`, R² on fitted touches, held-out R² mean and standard error, converged folds.
+- `curve_summary.csv`: one row per curve set: best shape, tied shapes, words, held-out R², `n`, 5th and 95th percentile, gap, flags, correlation with the other two dimensions.
+- `tally.csv`, `sentences.md`, `excluded_touches.csv`, `run_meta.json` (input hash, config, seed, library versions, timestamp).
+
+**Config** (`configs/touch_response_curves.yaml`, read with ruamel.yaml at the entry point only): input path, outcomes, dimensions, shapes, folds, repeats, seed, word thresholds, coverage bins, workers.
+
+**Integration:**
+- `src/analysis/pipeline/output_dirs.py` — `LayoutEntry` for a `cross_touch_response_curves` node.
+- `configs/analyse_workflow_processing_dag.yaml` and `.layout.json` — node.
+- `configs/analysis_task_registry.yaml` — entry, enforced by `tests/test_task_registry.py`.
+- `scripts/analysis_workflow_processing.py` — `@flow` and task entry.
+
+**Environment:** the project env `social-touch-analysis` has scipy, scikit-learn and pyarrow. No new dependency. Friday's outside scripts need `<conda env>` for statsmodels, in Phase 1 only.
+
+---
+
+## Implementation Plan
+
+### Phase 1: Complete the input table
+**Started:** 2026-11-01T18:28+01:00
+**Completed:** 2026-11-01T18:39+01:00
+**Goal:** one validated table with the 72 touches. Runs outside the repo, on Friday's scripts.
+
+- [x] 1.1 Run `av1_add72.py own --workers 4` under `...\stats_design\analysis_v1\code\`. The stopped job left only `refcheck.json` and `rawmax_72.csv`. About 2.5 CPU-minutes by scaling, unmeasured for session loading.
+- [x] 1.2 Read the six region outcomes for the 72 from the existing fixed perimeters, unchanged.
+- [x] 1.3 Compute velocity for the 72 with `av2_velocity.py`. It takes touch ids from `_own.csv`, so extend its touch list. Confirm the 7084 existing velocities are unchanged.
+- [x] 1.4 Write the merge step, which does not exist yet, as a script beside `av1_add72.py`, producing the snapshot and a hash. Do not touch `load_touches`.
+- [x] 1.5 Check: 7156 rows, unique touch ids, the 7084 existing rows identical to Friday's values, 72 new rows per neuron × contact type matching `missing_touches.csv` (50 taps, 22 strokes).
+- [x] 1.6 Report the 72's real velocities, since Friday's "fastest" is contradicted on the old velocity (tap median 92.6 vs 189.8 mm/s). Correct `docs/rf_stats_hub/TRANSPARENCY.md` in Phase 5.
+
+**Files:** outside git only, under `...\stats_design\`.
+**Dependencies:** none.
+
+### Phase 2: Fitting core
+**Goal:** shapes, scoring and description, proven on simulated data before real data.
+
+- [ ] 2.1 `curve_shapes.py`, registry and multi-start fitting.
+- [ ] 2.2 `curve_scoring.py`, seeded repeated splits with warm starts.
+- [ ] 2.3 `curve_description.py`, words, feature checks, gap.
+- [ ] 2.4 Tests below, including the known-shape and no-effect simulations.
+- [ ] 2.5 Measure seconds per curve set. Set the worker count from it: at most 12 workers in total across concurrent jobs, Idle priority.
+
+**Files:** the three modules, `tests/test_curve_shapes.py`, `tests/test_curve_scoring.py`, `tests/test_curve_description.py`.
+**Dependencies:** none, can run alongside Phase 1.
+
+### Phase 3: Real run, tables, sentences
+**Goal:** all 462 curve sets and their sentences.
+
+- [ ] 3.1 `touch_table.py`, `run_curves.py`, `tally.py`, config.
+- [ ] 3.2 Run in full. Report status counts first.
+- [ ] 3.3 Sentence check script: re-read each number from `curve_summary.csv`, stop on mismatch.
+- [ ] 3.4 Hand-trace the 3 worked examples from raw rows to sentence, in a fresh agent that has not seen the fitting code's notes.
+- [ ] 3.5 Register the node (`output_dirs.py`, DAG YAML, layout JSON, registry, flow script).
+
+**Files:** the modules, `configs/touch_response_curves.yaml`, the integration files, `tests/test_touch_table.py`, `tests/test_tally.py`.
+**Dependencies:** Phases 1 and 2.
+
+### Phase 4: Figure galleries
+**Goal:** candidates for the researcher to choose from. This phase ends when galleries are delivered; iteration then follows the researcher's picks and only ends on the researcher's words about a named version.
+
+- [ ] 4.1 `presentation.py`. The repo has no shared presentation layer and the figure procedure requires one. Reuse the Okabe-Ito order in `rendering/neuron_type_colors.py` for colours only, never to label neuron types.
+- [ ] 4.2 Claim check per result, in one or two sentences, before any drawing.
+- [ ] 4.3 One gallery per result, about 14 distinct encodings each, ids `P01`, PNG only, with `index.html`, `proposals.md`, and `common.py` asserting denominators:
+  - **Result A:** one neuron × contact type × outcome × dimension: touches, best curve, words, strength, coverage.
+  - **Result B:** all 22 × 7 × 3 strengths and shapes at a glance.
+  - **Result C:** the tally per outcome and contact type.
+- [ ] 4.4 Put galleries in a durable folder, `<figure-review folder>\touch_response_curves_gallery_<date>\`, not in Temp and not in staged figures.
+
+**Files:** `presentation.py`, `figures/`; gallery output outside git.
+**Dependencies:** Phase 3.
+
+### Phase 5: Documentation
+- [ ] 5.1 Add the method and how to run it, below.
+- [ ] 5.2 Update the brainstorm's status and open questions.
+
+**Dependencies:** Phase 3.
+
+---
+
+## Testing Plan
+
+### Unit Tests
+- [ ] Each shape recovers known parameters from noisy simulated data.
+- [ ] Exponential recovers both levelling-off and speeding-up forms.
+- [ ] Held-out R² is computed against the training mean and can go negative, unclipped.
+- [ ] Known shape named best or tied in at least 90% of runs at 200 touches.
+- [ ] No-effect data: median best held-out R² at most 0.02, and flat best or tied in most runs.
+- [ ] Each behaviour word on a hand-built curve, including peak vs "rises then levels off".
+- [ ] Sigmoid name withheld when a plateau is outside the observed range (the −7.7 Hz case).
+- [ ] Coverage gap found on two clumps, absent on uniform data.
+- [ ] Same seed gives identical scores regardless of order and worker count.
+- [ ] Failed fit yields `did_not_converge`, never a low score or NaN.
+- [ ] `touch_table` raises on a duplicate id, wrong count or missing column.
+
+### Integration Tests
+- [ ] Small simulated table through input → fits → summary → tally → sentences.
+- [ ] Sentence check script catches a deliberately altered number.
+
+### Manual Verification
+- [ ] The 3 worked examples.
+- [ ] Compare with the probe in `shape_probe.py`: ST14-01 stroke velocity should stay high and ST16-03 stroke flat. Explain any large change.
+- [ ] Held-out R² is at or below R² on fitted touches in nearly all curve sets.
+
+### Edge Cases
+- [ ] ST16-02 tap with mean core firing: 8 touches. Simple shapes computed, larger ones `not_computable`, with `n` shown.
+- [ ] All firing values equal: R² undefined, explicit status.
+- [ ] Depth values near 0 (minimum 0.010 mm) with a logarithmic fit.
+- [ ] Many tied x values.
+
+---
+
+## Documentation Plan
+
+- [ ] `docs/touch_response_curves/README.md`: the question, how to read a sentence, one worked example, every file and column, the glossary terms.
+- [ ] `docs/claude/architecture.md`: add the package and node.
+- [ ] `docs/rf_stats_hub/TRANSPARENCY.md`: correct "fastest" for the 72 touches and add the 4 no-contact touches.
+- [ ] Docstrings cite the definitions above.
+
+---
+
+## Rollback Plan
+
+1. All work is on its own branch, and outputs sit in the new node's folder. Delete the branch and folder to revert.
+2. The snapshot is a new file. Friday's outputs are read only and stay unchanged, confirmed by 1.5.
+3. Integration edits are one commit, revertible alone.
+
+---
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| The base branch holds about 34 uncommitted files, including the untracked 2×2 store | High | Med | Land them with `/wrap-up` before branching, or branch knowing they stay in the tree. This plan needs only the layout files, so it must not sweep them in. Decide at `/plan-implement` |
+| Correlated dimensions share credit, so a dimension can look strong through another (depth and area rank correlation median 0.86) | High | High | Inherent to single-dimension curves and accepted by the researcher. Every row shows the correlations with the other dimensions |
+| Random splits look optimistic if nearby touches resemble each other | Med | Med | Accepted, since order is irrelevant by the researcher's decision. Reported as "unseen touches", with both R² columns |
+| Curves bridge two speed clumps, so the shape in the gap is unsupported | High | High | Coverage gap column and sentence wording; Result A figure shows touches |
+| Sigmoid and exponential fits unstable at few touches | Med | Med | Convergence counted, tied shapes shown, `n` shown |
+| Region outcomes differ in which touches they use, so strengths across outcomes rest on different touches | High | Low | `n` per row |
+| Snapshot drifts from the producers outside git | Low | Med | Hash in `run_meta.json`; porting is a later plan |
+| Stopped 72-touch job or Friday's scripts behave differently now | Low | Med | Step 1.5 stops on any change to the existing 7084 rows |
+| CPU contention | Med | Low | At most 12 workers in total, Idle priority |
+
+---
+
+## Timeline
+
+| Phase | Effort | Dependencies |
+|---|---|---|
+| 1 Input table | Half a session; compute minutes | None |
+| 2 Fitting core | One session | None |
+| 3 Real run | One session; compute measured in 2.5 | 1, 2 |
+| 4 Galleries | One session per result, then the researcher's rounds | 3 |
+| 5 Docs | Part of a session | 3 |
+
+---
+
+## References
+
+- Brainstorm: `docs/development/brainstorms/touch-dimension-drivers.md`
+- Friday's hub: `docs/rf_stats_hub/rf_stats_hub.html`, `docs/rf_stats_hub/TRANSPARENCY.md`
+- Figure procedure: `<claude config folder>`
+- Engineering guidance: `<claude config folder>`
+- Trial scripts, temporary, to copy if wanted: `<scratchpad>`
