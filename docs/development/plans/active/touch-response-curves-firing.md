@@ -83,7 +83,7 @@ Each is mine, not yet the researcher's. Each is one config value or one small ru
 - [ ] Every sentence's numbers re-read from the summary table with no mismatch, checked by a script.
 - [ ] Rerunning with the same seed gives identical tables.
 - [ ] `ST14-01 stroke`, `ST18-01 stroke` and `ST16-03 stroke` are traced by hand from input to sentence, as worked examples.
-- [ ] One gallery per result sits in the review folder, with `index.html` and `proposals.md`.
+- [x] One gallery per result sits in the review folder, with `index.html` and `proposals.md`.
 
 ## Definitions
 
@@ -258,15 +258,24 @@ No effect, same size: median best held-out R² 0.0000 (bar ≤ 0.02, met, also o
 **Dependencies:** Phases 1 and 2.
 
 ### Phase 4: Figure galleries
+**Started:** 2026-11-02T00:36+01:00
+**Completed:** 2026-11-02T00:49+01:00, galleries delivered. No figure is final; that is the researcher's choice.
 **Goal:** candidates for the researcher to choose from. This phase ends when galleries are delivered; iteration then follows the researcher's picks and only ends on the researcher's words about a named version.
 
-- [ ] 4.1 `presentation.py`. The repo has no shared presentation layer and the figure procedure requires one. Reuse the Okabe-Ito order in `rendering/neuron_type_colors.py` for colours only, never to label neuron types.
-- [ ] 4.2 Claim check per result, in one or two sentences, before any drawing.
-- [ ] 4.3 One gallery per result, about 14 distinct encodings each, ids `P01`, PNG only, with `index.html`, `proposals.md`, and `common.py` asserting denominators:
+- [x] 4.1 `presentation.py`. The repo has no shared presentation layer and the figure procedure requires one. Reuse the Okabe-Ito order in `rendering/neuron_type_colors.py` for colours only, never to label neuron types.
+- [x] 4.2 Claim check per result, in one or two sentences, before any drawing.
+- [x] 4.3 One gallery per result, about 14 distinct encodings each, ids `P01`, PNG only, with `index.html`, `proposals.md`, and `common.py` asserting denominators:
   - **Result A:** one neuron × contact type × outcome × dimension: touches, best curve, words, strength, coverage.
   - **Result B:** all 22 × 7 × 3 strengths and shapes at a glance.
   - **Result C:** the tally per outcome and contact type.
-- [ ] 4.4 Put galleries in a durable folder, `<figure-review folder>\touch_response_curves_gallery_<date>\`, not in Temp and not in staged figures.
+- [x] 4.4 Put galleries in a durable folder, `<figure-review folder>\touch_response_curves_gallery_<date>\`, not in Temp and not in staged figures. Delivered in `...\touch_response_curves_gallery_2026-11-02\`: `result_A` 15 prototypes, `result_B` 15, `result_C` 14.
+
+**Choices the plan did not fix, made in Phase 4:**
+- Width 456 pt, taken from the figure procedure, because no journal is chosen. It is one value in `figures/build_galleries.py`.
+- Strength levels on figures: flat apart from the band under 10%, since a flat curve prints 0.0% and is a different statement from a shape word at low strength. Under 10% is grey and hatched wherever fills allow.
+- `save_figure` raises on transparency, on content past the canvas, on a text with an underscore, and on overwriting a file unless `--redraw` is given. `figures/common.py` also raises on the sentences' forbidden terms in figure text and on the pages.
+- Loading the tables also recomputes, for all 462 curve sets, the touch count, the R² on fitted touches and the curve's total change from the reported parameters. All agree with the summary. No fit runs.
+- The claim check was a script over the tables, run before drawing, not a separate agent as the figure procedure describes.
 
 **Files:** `presentation.py`, `figures/`; gallery output outside git.
 **Dependencies:** Phase 3.
