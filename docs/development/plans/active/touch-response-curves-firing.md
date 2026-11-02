@@ -11,7 +11,7 @@
 ## Overview
 
 **What:** for each neuron × contact type × firing outcome × touch dimension (velocity, depth, area), fit candidate curves and report the shape in words, how strongly the curve predicts the outcome, and where touches exist along the range.
-**Why:** to write two sentences: "ST14-01 × stroke: mean core firing rises with velocity, then levels off (range 19–173 mm/s, predicts X% on unseen touches)" and "mean core firing follows velocity in N of 11 strokes". Friday's pass/fail tests cannot say this.
+**Why:** to write two sentences: "ST14-01 × stroke: mean core firing rises with velocity, then levels off (range 19–175 mm/s, predicts X% on unseen touches)" and "mean core firing follows velocity in N of 11 strokes". Friday's pass/fail tests cannot say this.
 **How:** a new repository stage reads one validated per-touch table, fits six shapes per dimension, scores them on held-out random touches, then writes tables, sentences and figure galleries.
 
 Design record: `docs/development/brainstorms/touch-dimension-drivers.md`. The 9 group-map outcomes follow in a later plan.
@@ -76,13 +76,13 @@ Each is mine, not yet the researcher's. Each is one config value or one small ru
 
 ## Success Criteria
 
-- [ ] The input table holds exactly 7156 touches: Friday's 7084 plus the 72. The 4 no-contact touches are listed separately (7160 total, matching the all-touch map count).
-- [ ] Every one of the 462 curve sets has a row with an explicit status. A row left out says why.
+- [x] The input table holds exactly 7156 touches: Friday's 7084 plus the 72. The 4 no-contact touches are listed separately (7160 total, matching the all-touch map count). Rechecked 2026-11-02: `load_touch_table` passes its hash and counts, sources 7084 and 72, 4 no-contact touches.
+- [x] Every one of the 462 curve sets has a row with an explicit status. A row left out says why. Rechecked 2026-11-02: 462 rows, all `scored`.
 - [x] On simulated data with a known shape, the known shape is best or tied in at least 85% of runs at 200 touches. The 85% is hand-set, as the earlier 90% was.
 - [x] On simulated data with no effect, the median best held-out R² is at most 0.02.
-- [ ] Every sentence's numbers re-read from the summary table with no mismatch, checked by a script.
-- [ ] Rerunning with the same seed gives identical tables.
-- [ ] `ST14-01 stroke`, `ST18-01 stroke` and `ST16-03 stroke` are traced by hand from input to sentence, as worked examples.
+- [x] Every sentence's numbers re-read from the summary table with no mismatch, checked by a script. Rerun 2026-11-02 on the delivered folder: 462 curve-set and 42 tally sentences, no mismatch.
+- [x] Rerunning with the same seed gives identical tables. Compared 2026-11-02, delivered run (6 workers) with the rerun of the same code (4 workers): all five tables byte-identical, `run_meta.json` differs only in worker count and timestamp.
+- [x] `ST14-01 stroke`, `ST18-01 stroke` and `ST16-03 stroke` are traced by hand from input to sentence, as worked examples. The independent trace was rerun 2026-11-02 and reproduced the plan's figures in 3.4. On its second seed ST18-01 stroke names exponential, tied with sigmoid, at 10.0%, so the shape name there depends on the split. ST14-01 stroke is also traced in `docs/touch_response_curves/README.md`, where the ten repeat scores reproduce the table's 0.749668.
 - [x] One gallery per result sits in the review folder, with `index.html` and `proposals.md`.
 
 ## Definitions
@@ -281,8 +281,16 @@ No effect, same size: median best held-out R² 0.0000 (bar ≤ 0.02, met, also o
 **Dependencies:** Phase 3.
 
 ### Phase 5: Documentation
-- [ ] 5.1 Add the method and how to run it, below.
-- [ ] 5.2 Update the brainstorm's status and open questions.
+**Started:** 2026-11-02T00:52+01:00
+**Completed:** 2026-11-02T01:02+01:00
+- [x] 5.1 Add the method and how to run it, below.
+- [x] 5.2 Update the brainstorm's status and open questions.
+
+**Choices and checks the plan did not fix, made in Phase 5:**
+- The ST14-01 stroke clump numbers were rechecked by rerunning `oddities.py` from the scratchpad against the delivered tables: 0.341, 0.274, 0.653.
+- Split-seed sensitivity had no measurement, so all 462 curve sets were run once more with seed 20261102, into the scratchpad folder `p5\other_seed_run`, leaving the delivered outputs untouched. Named shape changes in 60 of 462, words in 33, flat versus non-flat in 10, strength band in 11. Median strength move 0.22 points, largest 10.0 points, at n = 8. Sigmoid fails to converge in 10 curve sets instead of 5. One extra seed only.
+- The percentiles for the 72 touches were recomputed from the frozen table: each added touch ranked among the earlier touches of its neuron × contact type. Ranking among all touches, the 72 included, gives different values (depth 91.7 and 98.6).
+- The depth and area correlation on the method page is 0.87, the median over the 154 rows of the delivered summary. The 0.86 in Risks is the earlier probe's.
 
 **Dependencies:** Phase 3.
 
@@ -325,10 +333,10 @@ No effect, same size: median best held-out R² 0.0000 (bar ≤ 0.02, met, also o
 
 ## Documentation Plan
 
-- [ ] `docs/touch_response_curves/README.md`: the question, how to read a sentence, one worked example, every file and column, the glossary terms.
-- [ ] `docs/claude/architecture.md`: add the package and node.
-- [ ] `docs/rf_stats_hub/TRANSPARENCY.md`: correct "fastest" for the 72 touches and add the 4 no-contact touches.
-- [ ] Docstrings cite the definitions above.
+- [x] `docs/touch_response_curves/README.md`: the question, how to read a sentence, one worked example, every file and column, the glossary terms.
+- [x] `docs/claude/architecture.md`: add the package and node.
+- [x] `docs/rf_stats_hub/TRANSPARENCY.md`: correct "fastest" for the 72 touches and add the 4 no-contact touches.
+- [x] Docstrings cite the definitions above. Checked 2026-11-02: `curve_shapes.py`, `curve_scoring.py`, `curve_description.py`, `run_curves.py` and `tally.py` already do, and nothing changed.
 
 ---
 
