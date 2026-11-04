@@ -126,7 +126,7 @@ class TestPopulation:
         np.testing.assert_array_equal(warm.cp_vertex_idx, cold.cp_vertex_idx)
         assert warm.coordinate_spaces == cold.coordinate_spaces
         assert tpop._load_population_cache(env["csv_path"], env["ply_path"],
-                                           env["tmp_path"] / "elsewhere") is None
+                                           env["tmp_path"] / "elsewhere", None) is None
 
     def test_rf_npz_keys_with_padded_block_ids_match(self, env, tmp_path):
         data = self._load(env)

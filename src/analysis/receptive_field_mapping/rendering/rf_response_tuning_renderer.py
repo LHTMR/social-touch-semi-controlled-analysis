@@ -44,6 +44,7 @@ def _cat_display(col_name: str) -> str:
 _DISPLAY_NAMES: dict[str, str] = {
     "contact_area_mean":            "Contact Area (mm²)",
     "contact_depth_mean":           "Depth (mm)",
+    "contact_depth_along_normal_mean": "Depth along normal (mm)",
     "pressure_mean":                "Pressure (N/mm²)",
     "hand_velocity_amplitude_mean": "Hand Velocity (mm/s)",
     "hand_velocity_signed_mean":    "Signed Velocity (mm/s)",

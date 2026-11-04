@@ -53,12 +53,13 @@ tasks:
     options:
       force_processing: false
       preparation:
-        # true (default when absent): overwrite contact_area, contact_depth and
-        # contact_location_{x,y,z} with their upstream <col>_1khz columns, drop the
-        # _1khz columns, and do NOT interpolate those five within touches (NaN stays
-        # NaN). Raises if any _1khz column is missing. false: keep the 30 Hz columns
-        # with per-touch linear interpolation (the _1khz columns are then excluded
-        # from feature extraction). This is the only key: any other raises.
+        # true (default when absent): overwrite contact_area, contact_depth,
+        # contact_depth_along_normal and contact_location_{x,y,z} with their upstream
+        # <col>_1khz columns, drop the _1khz columns, and do NOT interpolate those six
+        # within touches (NaN stays NaN). Raises if any _1khz column is missing. false:
+        # keep the 30 Hz columns with per-touch linear interpolation (the _1khz columns
+        # are then excluded from feature extraction). This is the only key: any other
+        # raises.
         contact_from_1khz: true
     depends_on: []
 
@@ -519,6 +520,15 @@ tasks:
             - mean_during_iff
             hand_velocity_amplitude:
             - mean_during_iff
+        canonical_iff_depth_along_normal:
+          enabled: true
+          features:
+            contact_area:
+            - mean_during_iff
+            contact_depth_along_normal:
+            - mean_during_iff
+            hand_velocity_amplitude:
+            - mean_during_iff
     depends_on: [stimulus_extract_features]
 
   stimulus_compare_sessions:
@@ -541,6 +551,18 @@ tasks:
             - mean_during_iff
             pressure:
             - mean_during_iff
+        canonical_iff_depth_along_normal:
+          enabled: true
+          features:
+            contact_area:
+            - mean_during_iff
+            contact_depth_along_normal:
+            - mean_during_iff
+            hand_velocity_amplitude:
+            - mean_during_iff
+            # Pressure stays computed from old depth (contact_depth), not from new depth.
+            pressure:
+            - mean_during_iff
     depends_on: [stimulus_extract_features]
 
   stimulus_response_tuning:
@@ -555,6 +577,7 @@ tasks:
       - pressure_mean
       - hand_velocity_amplitude_mean
       - contact_depth_mean
+      - contact_depth_along_normal_mean
       n_bins: 25
       clip_percentile: 1.0
       smoothing_sigma: 1.5
@@ -570,10 +593,12 @@ tasks:
         hand_velocity_amplitude_mean: speed_metadata
         pressure_mean: force_metadata
         contact_depth_mean: force_metadata
+        contact_depth_along_normal_mean: force_metadata
       normalize_per_neuron: false          # raw_dots: extra normalized output images (Y in [0, 1])
       secondary_color_by:  # raw_dots only: primary feature -> secondary feature for dot coloring
         hand_velocity_amplitude_mean: contact_depth_mean
         contact_depth_mean: hand_velocity_amplitude_mean
+        contact_depth_along_normal_mean: hand_velocity_amplitude_mean
     depends_on: [stimulus_extract_features, touch_prepare_sessions]
   stimulus_response_instruction_tuning:
     category: stimulus_sensitivity
@@ -660,6 +685,19 @@ tasks:
           compute_baseline: true
           features:
             contact_depth_mean: {min: 0.0, max: 10.0, step: 0.1, span: 0.2}
+            hand_velocity_amplitude_mean: {min: 0.0, max: 500.0, step: 5.0, span: 
+                10.0}
+        velocity_depth_along_normal_2d:
+          enabled: true
+          neuron_mode: iff
+          per_gesture_type: true
+          vertex_threshold_ratio: 0.25
+          compute_baseline: true
+          features:
+            # Limit is a proposal: 40 mm is the producer's flag limit, and 100 steps
+            # match the old grid's count. Touches above 40 mm are reported, not clipped.
+            contact_depth_along_normal_mean: {min: 0.0, max: 40.0, step: 0.4, 
+                span: 0.8}
             hand_velocity_amplitude_mean: {min: 0.0, max: 500.0, step: 5.0, span: 
                 10.0}
     depends_on: [spatial_map_single_touch, stimulus_extract_features, 

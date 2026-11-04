@@ -59,6 +59,7 @@ _TOUCH_ID_COLS = list(TOUCH_ID_COLS_WITH_SESSION)
 DATA_TYPE_TO_COLUMNS = {
     'contact_area':           ['contact_area'],
     'contact_depth':          ['contact_depth'],
+    'contact_depth_along_normal': ['contact_depth_along_normal'],
     'hand_velocity':           ['hand_velocity_x', 'hand_velocity_y', 'hand_velocity_z'],
     'hand_velocity_amplitude': ['hand_velocity_amplitude'],
     'hand_acceleration':       ['hand_acceleration_x', 'hand_acceleration_y', 'hand_acceleration_z'],

@@ -5,6 +5,7 @@ __all__ = ["DATA_TYPES"]
 DATA_TYPES: list[str] = [
     "contact_area",
     "contact_depth",
+    "contact_depth_along_normal",
     "hand_velocity",
     "hand_velocity_amplitude",
     "hand_velocity_signed",

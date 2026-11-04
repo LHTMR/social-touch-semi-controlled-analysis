@@ -267,24 +267,33 @@ Commits are authored solely by the repository author, with no `Co-Authored-By` t
 **Dependencies:** None
 
 ### Phase 2: Config, feature names, catalogue, DAG limits, tests
+**Started:** 2026-11-04 08:48
+**Completed:** 2026-11-04 09:44
 **Goal:** New depth has a name, a label and its own limit; existing figure groups keep their content.
 
-- [ ] 2.1 Add new depth to the six sites, unit mm, label "Depth along normal (mm)" (Decision 10): `_feature_catalog.py:7`, `clustering_pipeline.py:60`, `rf_touch_feature_radar_pipeline.py:54`, `touch_population_explorer.py:128`, `task_detail_panel.py:79` and `rf_response_tuning_renderer.py:46`. Old depth labels are unchanged.
-- [ ] 2.2 Edit `configs/analyse_workflow_processing_dag.yaml` by ruamel round trip. New groups, leaving existing groups unchanged so their outputs stay comparable:
+- [x] 2.1 Add new depth to the six sites, unit mm, label "Depth along normal (mm)" (Decision 10): `_feature_catalog.py:7`, `clustering_pipeline.py:60`, `rf_touch_feature_radar_pipeline.py:54`, `touch_population_explorer.py:128`, `task_detail_panel.py:79` and `rf_response_tuning_renderer.py:46`. Old depth labels are unchanged.
+  - *Note:* only two of the six hold a label, the radar and tuning-renderer maps. The explorer holds the unit. The other three hold the name. The session comparison imports the radar map.
+  - *Gap, not closed here:* Decision 10 and the Risks table say figure text carries the rigid-model caveat, and only task 5.7 adds it, for the curve figures. Radar, session-comparison and tuning figures will show the label alone. No task covers them.
+- [x] 2.2 Edit `configs/analyse_workflow_processing_dag.yaml` by ruamel round trip. New groups, leaving existing groups unchanged so their outputs stay comparable:
   - `stimulus_render_radar.radar_groups.canonical_iff_depth_along_normal`
   - `stimulus_compare_sessions.comparison_groups.canonical_iff_depth_along_normal`
   - each with area, new depth and velocity under `mean_during_iff`; pressure stays in the comparison group on old depth, labelled so in its comment.
-- [ ] 2.3 Add `contact_depth_along_normal_mean` to `stimulus_response_tuning.tuning_features`, `count_category_by` (`force_metadata`, as old depth) and `secondary_color_by` (velocity).
-- [ ] 2.4 Add `cross_map_feature_grid.grid_groups.velocity_depth_along_normal_2d`, with `contact_depth_along_normal_mean: {min: 0.0, max: 40.0, step: 0.4, span: 0.8}` and the same velocity axis as `:664`. **Proposal:** 40 mm is the producer's flag limit, and 100 steps match the old grid's count. The old `{0, 10, 0.1, 0.2}` at `:663` stays. Phase 3 and Phase 6 report the share of touches above 40 mm. The task stays disabled.
-- [ ] 2.5 Update comments at `:57-62` ("five" to "six" columns).
-- [ ] 2.6 `_load_population_cache` gains `touch_features_dir`, schema version bumped (see Module Contracts).
-- [ ] 2.7 Tests.
+  - *Note:* the file has CRLF line endings, and ruamel drops 29 blank lines when it reads CRLF. Read as LF, the round trip is byte-identical, so the edit went through LF and CRLF was restored. The Phase 4 rebuild config (4.4) needs the same handling. `DagConfigModel` opens the file in text mode, so universal newlines give it the LF form.
+  - *Note:* the radar, comparison and tuning tasks now raise on a summary with no new-depth column, so they can't run until `stimulus_extract_features` has rerun. This is intended. The committed DAG has that task disabled, so they give `SKIPPED_DEP`.
+- [x] 2.3 Add `contact_depth_along_normal_mean` to `stimulus_response_tuning.tuning_features`, `count_category_by` (`force_metadata`, as old depth) and `secondary_color_by` (velocity).
+- [x] 2.4 Add `cross_map_feature_grid.grid_groups.velocity_depth_along_normal_2d`, with `contact_depth_along_normal_mean: {min: 0.0, max: 40.0, step: 0.4, span: 0.8}` and the same velocity axis as `:664`. **Proposal:** 40 mm is the producer's flag limit, and 100 steps match the old grid's count. The old `{0, 10, 0.1, 0.2}` at `:663` stays. Phase 3 and Phase 6 report the share of touches above 40 mm. The task stays disabled.
+- [x] 2.5 Update comments at `:57-62` ("five" to "six" columns).
+- [x] 2.6 `_load_population_cache` gains `touch_features_dir`, schema version bumped (see Module Contracts).
+  - *Correction:* "a CSV in it newer than the cache" is narrowed to CSVs of this session, the same files `_merge_stage3_features` reads, through one shared helper `_stage3_csv_paths`. Otherwise rewriting one session would invalidate all 11. The argument is required, with `None` meaning no features are needed. `load_population_data` is the only production caller.
+  - *Side effect:* the bump to version 8 makes `load_viewer_session_data` show the mesh with no heatmap, with a warning, until the population cache is rebuilt. This is existing behaviour on a version mismatch, and it is not changed here.
+- [x] 2.7 Tests.
+  - *DAG layout and wiring:* no change needed. The layout file holds task coordinates only and this phase adds no task. `tests/test_rf_boundary_dag_wiring.py` and `tests/test_task_registry.py` read tasks, not groups.
 
 **Files Modified:**
 - The six catalogue files above
 - `configs/analyse_workflow_processing_dag.yaml`
 - `src/analysis/receptive_field_mapping/data/touch_population_data.py`
-- `tests/test_depth_along_normal_catalogue.py` (new), `tests/test_population_cache_stage3_staleness.py` (new)
+- `tests/test_depth_along_normal_catalogue.py` (new), `tests/test_population_cache_stage3_staleness.py` (new), `tests/test_population_explorer_interpolated.py` (call updated for the new argument)
 
 **Dependencies:** Phase 1
 

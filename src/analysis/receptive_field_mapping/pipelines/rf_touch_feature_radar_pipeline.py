@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 _DISPLAY_NAMES: dict[str, str] = {
     "contact_area":            "Contact Area (mm²)",
     "contact_depth":           "Depth (mm)",
+    "contact_depth_along_normal": "Depth along normal (mm)",
     "hand_velocity":           "Hand Velocity (mm/s)",
     "hand_velocity_amplitude": "Hand Velocity (mm/s)",
     "hand_acceleration":       "Hand Accel. (mm/s²)",

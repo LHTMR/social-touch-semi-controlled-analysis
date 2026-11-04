@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 # v7: contact vertices come off the interpolated contact depth field instead of
 # KDTree snapping of forward-filled contact_points (15 mm cut-off); a v6 cache is a
 # different answer on every gap row and at every touch boundary.
-_CACHE_SCHEMA_VERSION = 7
+# v8: a Stage 3 summary newer than the cache now invalidates it, so a v7 cache may
+# hold features from before contact_depth_along_normal existed.
+_CACHE_SCHEMA_VERSION = 8
 
 _REQUIRED_COLUMNS = (
     "block_order_id",
@@ -153,10 +155,17 @@ def _save_population_cache(series_csv_path: Path, data: PopulationData) -> None:
     )
 
 
+def _stage3_csv_paths(touch_features_dir: Path, series_csv_path: Path) -> list[Path]:
+    """Return the Stage 3 summary CSVs of the session of *series_csv_path*."""
+    session_stem = series_csv_path.stem.removesuffix('_series_augmented')
+    return list(touch_features_dir.rglob(f"{session_stem}*.csv"))
+
+
 def _load_population_cache(
     series_csv_path: Path,
     forearm_ply_path: Path,
     depth_blocks_dir: Path,
+    touch_features_dir: Optional[Path],
 ) -> Optional[PopulationData]:
     """Load the .npz sidecar cache for *series_csv_path* when it is fresh.
 
@@ -164,7 +173,12 @@ def _load_population_cache(
     - the cache file does not exist,
     - the cache is older than either source file or any depth-field parquet it
       was built from (mtime check), or was built from another blocks directory,
+    - *touch_features_dir* is given and a Stage 3 CSV of this session in it is
+      newer than the cache,
     - the schema version does not match.
+
+    ``None`` for *touch_features_dir* means the caller needs no Stage 3 features,
+    so their file times are not compared.
 
     Raises ``ValueError`` on shape mismatches (corrupt cache).
     """
@@ -174,10 +188,17 @@ def _load_population_cache(
         return None
 
     cache_mtime = cache_path.stat().st_mtime
-    csv_mtime = series_csv_path.stat().st_mtime
-    ply_mtime = forearm_ply_path.stat().st_mtime
+    source_mtimes = [
+        series_csv_path.stat().st_mtime,
+        forearm_ply_path.stat().st_mtime,
+    ]
+    if touch_features_dir is not None:
+        source_mtimes.extend(
+            p.stat().st_mtime
+            for p in _stage3_csv_paths(touch_features_dir, series_csv_path)
+        )
 
-    if cache_mtime < max(csv_mtime, ply_mtime):
+    if cache_mtime < max(source_mtimes):
         logger.debug(
             "_load_population_cache: stale cache for %s — recomputing",
             series_csv_path.name,
@@ -393,14 +414,13 @@ def _merge_stage3_features(
     because Stage 3 enrichment is explicitly optional. The exception is a summary
     holding a non-feature column: it was written by older code, so that raises.
     """
-    session_stem = series_csv_path.stem.removesuffix('_series_augmented')
     T = len(touch_keys)
 
-    candidates = list(touch_features_dir.rglob(f"{session_stem}*.csv"))
+    candidates = _stage3_csv_paths(touch_features_dir, series_csv_path)
     if not candidates:
         logger.debug(
-            "_merge_stage3_features: no Stage 3 CSVs matching '%s' in %s",
-            session_stem, touch_features_dir,
+            "_merge_stage3_features: no Stage 3 CSVs for '%s' in %s",
+            series_csv_path.name, touch_features_dir,
         )
         return [], np.empty((T, 0), dtype=np.float64)
 
@@ -517,7 +537,9 @@ def load_population_data(
     t_session = time.perf_counter()
     depth_blocks_dir = Path(depth_blocks_dir)
 
-    cached = _load_population_cache(series_csv_path, forearm_ply_path, depth_blocks_dir)
+    cached = _load_population_cache(
+        series_csv_path, forearm_ply_path, depth_blocks_dir, touch_features_dir,
+    )
     if cached is not None:
         needs_features = (
             touch_features_dir is not None
