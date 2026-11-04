@@ -35,6 +35,8 @@ Numbers behind the flag decision, from a subagent's recheck and the producer's r
 
 None of these is on the current 7145 valid touches. Phase 6 computes that figure.
 
+*Added at Stage 1, measured read-only on all 11:* on the current 7145 the share is 901 of 97,770 contact frames, 0.92%, and the worst neuron × contact type is ST13-01 × tap at 258 of 2771, 9.31%, no longer ST14-02 × tap (4.93%). The 0.73% and its 4.60% are reproduced exactly on the 6723 list, where ST13-01 × tap is 66 of 1885, 3.50%: the taps returned by fall speed bring 192 flagged frames in 886 contact frames. A contact frame here is a Kinect row with new depth above 0. File: `<REVIEW>depth_along_normal_one_session_2026-11-04\tables_for_readme\point5_flag_share_all_sessions.csv`.
+
 ## Goals
 
 ### In Scope
@@ -79,6 +81,11 @@ Taken by the researcher on 2026-11-04. Not reopened by this plan.
    - The column equals new depth except on rows excluded with flagged frames (Definitions), which are empty whether their value is zero or not, so flagged no-contact frames also leave the mean. This refines Decision 8: rows go from depth only, and a flagged no-contact 0 goes with them. Rows that have no number stay empty, and rows never bridge two blocks.
    - A missing `implausible_geometry` raises. A flag other than 0, 1 or empty raises. A touch with every row excluded gets an empty `_mean`, never 0.
    - It produces `contact_depth_along_normal_unflagged_<agg>` in every family, so it stays out of the non-feature set. Its figure label is "Depth along normal, flagged ignored (mm)". No default radar, comparison or tuning group names it.
+12. Added 2026-11-04 by the researcher. Staged rollout, each stage gated on his review:
+   - **Stage 1:** ST13-01 full single-session pass in the scratch folder (Phase 3, tasks 3.1 to 3.15), then STOP for his review.
+   - **Stage 2:** two more neurons in parallel in scratch (proposed: ST14-02 and ST18-01; he may swap), only after he agrees Stage 1 looks good; then stop again.
+   - **Stage 3:** Phase 4 backup and rebuild for all sessions, only after checking with him.
+   - An `auto` run no longer reaches the PR automatically: it stops at each gate.
 
 The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at Idle priority.
 
@@ -351,24 +358,56 @@ Commits are authored solely by the repository author, with no `Co-Authored-By` t
 **Dependencies:** Phase 2
 
 ### Phase 3: One-session test on ST13-01
+**Started:** 2026-11-04 10:48
 **Goal:** Old depth reproduces existing outputs. A scratch folder only; nothing under `4_analysed`.
+
+*Scratch used:* `fsutil dirty query G:` reported dirty at start, so the folder is `<figure-review folder>\depth_along_normal_one_session_2026-11-04\`. Results for the researcher: its `README.md`.
 
 Scratch: `<temp folder>` if `fsutil dirty query G:` reports clean, otherwise `<REVIEW>depth_along_normal_one_session_2026-11-04\` (see Storage). Stages are called directly with scratch output folders (`run_preparation`, `run_series_transforms`, `run_feature_extraction`, `run_single_touch_rf_mapping` all take them). `precompute_forearm_slim_uv` needs an explicit `cache_path`, because its default writes beside the PLY in `3_merged` (`forearm_slim_uv.py:864-867`).
 
-- [ ] 3.1 Preflight, read-only, all 11 sessions: new columns present; `contact_depth_1khz` and new twin have the same empty rows; no row where one is 0 and the other above 0; no negative value. Flag filled only on Kinect rows, and only 0 or 1. `contact_depth_along_normal_unflagged` is not expected in `3_merged`; prepare writes it. Any failure raises.
-- [ ] 3.2 Write file lists with size and time for `<DATA>4_analysed` and `<DATA>3_merged\2022-06-14_ST13-01`.
-- [ ] 3.3 Prepare, series and all ten aggregation families in scratch, with DAG options read from the committed DAG.
-- [ ] 3.4 Compare by name with `<DATA>4_analysed` on: prepared CSV, series CSV, each `<family>\2022-06-14_ST13-01_semicontrolled_touch_summary.csv` (file name corrected during Phase 1, from the listing on disk). Row count, key order, every shared column. Allowed extra columns: `contact_depth_along_normal`, `contact_depth_along_normal_unflagged`, the aggregations of both, and the flags or counts on frame files. Every old column must still reproduce strictly. Anything else fails. Report the share of touches with new depth mean above 40 mm.
-- [ ] 3.5 **Tracing differences.** Existing outputs were built on 10-04 with older code. For each different column:
+- [x] 3.1 Preflight, read-only, all 11 sessions: new columns present; `contact_depth_1khz` and new twin have the same empty rows; no row where one is 0 and the other above 0; no negative value. Flag filled only on Kinect rows, and only 0 or 1. `contact_depth_along_normal_unflagged` is not expected in `3_merged`; prepare writes it. Any failure raises.
+  - *Result:* passed on all 11. So the clamp expectation in Technical Design holds on all 11 for what this checks: no negative value, no row where one depth is 0 and the other above 0. File: `preflight_all_sessions.csv`.
+- [x] 3.2 Write file lists with size and time for `<DATA>4_analysed` and `<DATA>3_merged\2022-06-14_ST13-01`.
+  - *Addition:* the lists cover all of `3_merged`, `2_processed`, `backup_before_rerun` and the review folder outside scratch, not only the two named.
+- [x] 3.3 Prepare, series and all ten aggregation families in scratch, with DAG options read from the committed DAG.
+  - *Correction:* stages run through the real flows on a scratch copy, not called directly with scratch folders. The session's `3_merged` folder and `1_manual_settings` are copied to `<scratch>\data_root\`, laid out as the real root, and the flows get that as database path. Every default path, those beside the aggregated CSV included, then resolves inside scratch by construction, and the flow wiring the rebuild will use gets tested. SLIM's `cache_path` comes from its flow, inside scratch. A Python audit hook raises on any write under the data root, the backup or the review folder outside scratch.
+  - *Note for Phase 4:* the configured root `<team folder>` is a link resolving to `<cloud folder> - <university>\...`, so a path guard must protect both spellings.
+  - *Note for Phase 4:* with output redirected, `path_tools.py:40` raises `UnicodeEncodeError` on its check mark under cp1252. Set `PYTHONUTF8=1`, as the launcher here does.
+  - *Note for Phases 4 and 5:* `PYTHONDONTWRITEBYTECODE=1` must be set before importing an external builder (`vt_compute` does not set it), or `__pycache__` lands in existing folders. The script refuses to run without it.
+- [x] 3.4 Compare by name with `<DATA>4_analysed` on: prepared CSV, series CSV, each `<family>\2022-06-14_ST13-01_semicontrolled_touch_summary.csv` (file name corrected during Phase 1, from the listing on disk). Row count, key order, every shared column. Allowed extra columns: `contact_depth_along_normal`, `contact_depth_along_normal_unflagged`, the aggregations of both, and the flags or counts on frame files. Every old column must still reproduce strictly. Anything else fails. Report the share of touches with new depth mean above 40 mm.
+  - *Result:* every shared column of the prepared file, series file and all ten families is exactly equal, with no tolerance; row counts and key order equal. No extra column outside the allowed ones. No touch mean is above 40 mm (largest 31.07 mm).
+- [x] 3.5 **Tracing differences.** Existing outputs were built on 10-04 with older code. For each different column:
   - Rerun the scratch stages with the same code on the pre-rerun aggregated file in `<overnight folder>\backup_before_rerun\3_merged\` (read only). This separates a data cause from a code cause.
   - Check the aggregated backup's file time against the prepared file's time.
   - Read the code path of that column.
   - Write the column, size, cause and evidence into `comparison.csv`.
-- [ ] 3.6 **Stop condition.** An unexplained difference halts the rebuild. Phases 4 to 6 don't start; the finding goes to the researcher. An explained difference that changes the meaning of an old result also goes to him before Phase 4.
-- [ ] 3.7 Run the single-touch map on ST13-01 in scratch; compare per array with `<DATA>4_analysed\2_spatial\10_map_single_touch`.
-- [ ] 3.8 SLIM UV on ST13-01 in scratch with its own `slim_uv_config.yaml`; the config hash must equal the cached one. Compare the UV arrays with `<DATA>4_analysed\2_spatial\20_precompute_slim_uv`, exact then by largest difference in mm. A difference is an unexplained difference unless shown otherwise, since all map geometry downstream rests on it. Record the time.
-- [ ] 3.9 **Trace the missing frames.** The aggregated file lacks 46,614 frames (27,968 contact) that `_unified.csv` has, all at block ends. ST13-01's row count equals the backup; the cause is unknown. On ST13-01, follow frames by `(block, frame_index)` through `<sid>_unified.csv`, `blocks_merged`, `blocks_filtered`, `blocks_rf_centered`, `blocks_contact_interpolated`, the aggregated file, and name the stage that drops them and the condition. Then count per session. This doesn't block the rebuild, since old outputs were built on the same rows, unless it shows the rerun dropped them. Then it halts like 3.6. Report in Phase 6.
-- [ ] 3.10 Repeat the file lists; diff against 3.2. Any change under `4_analysed` or `3_merged` halts.
+  - *Result:* no old column differs, so the rerun on the pre-rerun file was not needed and did not run. Other rows that are not equal (figures, time stamps, viewer caches, folders) carry their cause in `comparison.csv`.
+- [x] 3.6 **Stop condition.** An unexplained difference halts the rebuild. Phases 4 to 6 don't start; the finding goes to the researcher. An explained difference that changes the meaning of an old result also goes to him before Phase 4.
+  - *Result:* not triggered. `code\dn9_assemble.py` exits 1 on any row with no cause, and it exits 0.
+- [x] 3.7 Run the single-touch map on ST13-01 in scratch; compare per array with `<DATA>4_analysed\2_spatial\10_map_single_touch`.
+  - *Result:* every map array equal. The `metadata` text differs in two keys only, the PLY path and the commit.
+- [x] 3.8 SLIM UV on ST13-01 in scratch with its own `slim_uv_config.yaml`; the config hash must equal the cached one. Compare the UV arrays with `<DATA>4_analysed\2_spatial\20_precompute_slim_uv`, exact then by largest difference in mm. A difference is an unexplained difference unless shown otherwise, since all map geometry downstream rests on it. Record the time.
+  - *Result:* `V`, `F`, `uv`, `center_vid`, `boundary_vid`, `centroid_3d`, `ply_hash`, `mesh_method` and `config_hash` are exactly equal, so the largest difference is 0 mm. Only `ply_mtime` and `rf_npz_mtime` differ, which are file times. 18.6 s. Deterministic on this session; other sessions are unmeasured.
+- [x] 3.9 **Trace the missing frames.** The aggregated file lacks 46,614 frames (27,968 contact) that `_unified.csv` has, all at block ends. ST13-01's row count equals the backup; the cause is unknown. On ST13-01, follow frames by `(block, frame_index)` through `<sid>_unified.csv`, `blocks_merged`, `blocks_filtered`, `blocks_rf_centered`, `blocks_contact_interpolated`, the aggregated file, and name the stage that drops them and the condition. Then count per session. This doesn't block the rebuild, since old outputs were built on the same rows, unless it shows the rerun dropped them. Then it halts like 3.6. Report in Phase 6.
+  - *Result:* `filter_by_neural_quality`, from `blocks_merged` to `blocks_filtered`, cuts each block at the first row whose forward-filled `trial_id` reaches its lowest Not2Use trial (`filter_merged_by_neural_quality.py:146-152` in the producing repository, on by `discard_from_first_not2use: true`). This predicts rows and frames on 99 of 99 blocks. 46,614 frames, 27,968 contact, 34 of 99 blocks; ST13-01 has 1,689 and 1,272, block 4 only. **The rerun did not drop them:** row counts and per-block frame sets equal the backup. No halt. Files: `missing_frames\`.
+- [x] 3.10 Repeat the file lists; diff against 3.2. Any change under `4_analysed` or `3_merged` halts.
+  - *Result:* no file added, removed or changed under any listed folder: `4_analysed` 15,552, `3_merged` 2,649, `2_processed` 7,293, `backup_before_rerun` 2,285, review folder outside scratch 180,792. File: `writes_check.csv`.
+
+**Full pass, Stage 1 (Decision 12).** Same scratch folder, same stop rules. Every stage's output path is checked before it runs, and the script refuses any output inside `<DATA>`. No window opens.
+
+- [x] 3.11 Extend the script to every remaining single-session stage the rebuild would run for ST13-01: baseline, response fields, boundary extraction, profiles, per-session rendering, on top of prepare, series, all families, single-touch map and SLIM UV. Compare each with `<DATA>4_analysed` where a counterpart exists.
+  - *Finding for Phase 4:* `<DATA>4_analysed\2_spatial\50_extract_boundaries`, `60_extract_rf_profiles` and the `60_compare_*` folders hold `area_curve` and `nested_levels` subfolders from boundary methods that this branch does not have. `d7acc39` (`feature/rf-boundary-area-curve`) is not an ancestor of HEAD. The rebuild as written leaves them with their old file times, or a clean step could remove them; the rebuild's table in 4.4 names only three methods. To settle with the researcher before Phase 4.
+- [x] 3.12 A stage that can't run on one session is listed as NOT TESTED with the reason, never skipped silently. Cross-session figures are expected in that list. Record time per stage.
+  - *Result:* the five cross-session stages all ran on one session, as crash checks only, and stay listed as not tested for their cross-session result. Script raises if a DAG task is neither run nor listed. File: `stage_list.csv`.
+- [x] 3.13 External builders, ST13-01 only, in scratch, importing the Phase 5 builders unedited (sandbox wrapper in scratch where a builder hard-codes the whole-session list): touch depth under old, new and unflagged; valid touches; depth boxes; group maps; curves on new depth, kept and flagged-ignored, for ST13-01 × tap and ST13-01 × stroke.
+  - *Wrapper:* `<scratch>\code\dn_one_session.py`. It also runs old depth as a control against the current run.
+  - *Limit:* the new-depth box axis starts at ST13-01's own smallest value, because the other 10 neurons' new depth does not exist until the rebuild. Velocity and area axes are the real pooled ones. So box placement on new depth moves when the other neurons are added.
+  - *Controls passed:* old depth through the same path reproduces, for this neuron, the current groups (515 of 515), all 6 map outcomes on all 515, and all 78 curve sets exactly (shape, fit, both predictions). Firing curves on velocity and area are unchanged (28 of 28).
+  - *Valid touches:* 564 under all three depths, the current list, so references, perimeters and firing values are reused with no change. Group counts: 515 old, 943 kept, 949 flagged ignored, so 5.5's reuse of same-member maps covers much less. Maps took 82 s for 703 new at 9 workers, far under the earlier 2146 s for 2400 implies; time at scale stays to be measured.
+  - *Correction to task 5.1's control:* recomputed old depth differs from frozen `touch_depth` on 35 of 565 touches, at most 8.9e-16 mm, so 5.1 needs a stated cause rather than strict equality. Rounding is inferred, not traced to the frozen table's code path. The script used a limit of 1e-9 mm to halt. Decide the limit before Phase 5.
+- [x] 3.14 Write `README.md` in the scratch folder for the researcher: the ten points of Stage 1, the three required statements, every path absolute, each result tied to a file; time per stage and an estimate per session for the rollout, stating ST13-01 is among the smaller files.
+- [ ] 3.15 **STOP for the researcher's review.** Stage 2 does not start until he agrees Stage 1 looks good. Stage 2: ST14-02 and ST18-01 in parallel in scratch (proposed; he may swap), then stop again.
+  - *Stage 1 ended 2026-11-04 11:25, awaiting his review.* Targeted tests: 248 passed, 1 skipped. No code in `src` changed, so the full suite was not rerun.
 
 **Files Modified:**
 - `scripts/check_depth_along_normal_one_session.py` — new
@@ -377,6 +416,8 @@ Scratch: `<temp folder>` if `fsutil dirty query G:` reports clean, otherwise `<R
 
 ### Phase 4: Back up and rebuild
 **Goal:** `4_analysed` rebuilt with a verified backup and measured time. No window opens.
+
+**Gate (Decision 12):** this phase does not start without the researcher's say-so, given after Stages 1 and 2. An `auto` run stops here.
 
 - [ ] 4.1 Measure: `<DATA>4_analysed` is 20 GB, 15,552 files, and F: has 332 GB free (measured 2026-11-04). Repeat immediately before copying. **Raise if free space is under 3 × the size of `4_analysed`** (the copy, a rebuild of similar size, and Phase 5 tables and group maps). The factor is a proposal.
 - [ ] 4.2 Copy to `<data root>/4_analysed - backup - 2026-11-04`, same naming and whole-tree layout as `4_analysed - backup - 2026-10-02`. Raise if the destination exists. Use `robocopy /E /COPY:DAT /DCOPY:T /R:1 /W:1 /XJ`; any exit code ≥ 8 fails. File times must survive (`docs/claude/architecture.md`).
