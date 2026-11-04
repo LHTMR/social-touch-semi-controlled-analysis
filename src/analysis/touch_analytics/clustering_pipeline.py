@@ -33,6 +33,7 @@ from .clustering import get_clusterer
 from .clustering.base import ClusteringContext
 from .clustering.feature_space_renderer import render_gmm_feature_space
 from .clustering.cartesian_binning_renderer import render_cartesian_bin_partition
+from .non_feature_columns import raise_on_non_feature_summary_columns
 from .reporting import VisualReportingStrategy
 from .pipeline_shared import (
     SHARED_COLUMNS,
@@ -833,6 +834,7 @@ def _cluster_combination(
         numeric non-shared columns.  Used by the cluster_groups code path to
         restrict features to exactly those requested in the group spec.
     """
+    raise_on_non_feature_summary_columns(pooled.columns, f"clustering '{combination_name}'")
     if feature_cols_override is not None:
         feature_cols = [c for c in feature_cols_override if c in pooled.columns]
     else:

@@ -2,8 +2,7 @@
 import pandas as pd
 import numpy as np
 from .base import FeatureExtractor
-from analysis.pipeline.shared_constants import NERVE_SPIKE_COL
-from analysis.touch_analytics.preparation.interpolation import CONTACT_1KHZ_COLUMNS
+from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 
 try:
     from scipy.stats import skew as _scipy_skew
@@ -11,38 +10,6 @@ except ImportError:
     _scipy_skew = None
 
 _DEFAULT_AGGREGATIONS = ['mean', 'median', 'std', 'min', 'max', 'range', 'skewness']
-
-_EXCLUDE_FROM_AGGREGATION = frozenset({
-    # Orchestrator / touch-ID columns
-    'block_order_id', 'trial_id', 'single_touch_id',
-    'type_metadata', 'gesture_type',
-    'mean_contact_x', 'mean_contact_y', 'mean_contact_z',
-    'spike_elicited', 'session_id',
-    # Frame indexing
-    'frame', 'frame_id', 'Unnamed: 0',
-    # Join keys to the contact depth fields: the Kinect frame key and the
-    # per-block positional CSV row (``block_row``, the interpolated parquet's
-    # ``row``). Row numbers, not measurements.
-    'frame_index', 'block_row',
-    # Provenance flag of the contact interpolation stage (bool, which counts as
-    # numeric in pandas): says whether a row's contact was filled, not what it was.
-    'contact_points_is_interpolated',
-    # Per-frame contact-point list (text, set on Kinect rows only). If a file's
-    # cells were all empty it would read as float; never a feature.
-    'contact_points',
-    # Source metadata
-    'source_block_file', 'contact_area_metadata',
-    # 1 kHz contact twins (``<col>_1khz``). With preparation.contact_from_1khz
-    # true they are copied into the 30 Hz columns and dropped; with it false they
-    # would duplicate the 30 Hz contact features, so they never become features.
-    *CONTACT_1KHZ_COLUMNS,
-    # Nerve event marker (binary, not a continuous signal)
-    NERVE_SPIKE_COL,
-    # Raw sticker positions (consumed by hand_position transform)
-    'sticker_blue_position_x', 'sticker_blue_position_y', 'sticker_blue_position_z',
-    'sticker_green_position_x', 'sticker_green_position_y', 'sticker_green_position_z',
-    'sticker_yellow_position_x', 'sticker_yellow_position_y', 'sticker_yellow_position_z',
-})
 
 
 class StatisticalExtractor(FeatureExtractor):
@@ -56,7 +23,7 @@ class StatisticalExtractor(FeatureExtractor):
 
         numeric_cols = [
             col for col in group.columns
-            if col not in _EXCLUDE_FROM_AGGREGATION
+            if col not in FRAME_NON_FEATURE_COLUMNS
             and pd.api.types.is_numeric_dtype(group[col])
         ]
 

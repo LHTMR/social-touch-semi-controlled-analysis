@@ -16,6 +16,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from analysis.pipeline.output_dirs import STIMULUS_EXTRACT_FEATURES, analysed_dir
+from analysis.touch_analytics.non_feature_columns import raise_on_non_feature_summary_columns
 from _vendor import path_tools
 
 TOUCH_KEYS = {"block_order_id", "trial_id", "single_touch_id"}
@@ -65,6 +66,8 @@ def main() -> None:
         except Exception as exc:
             print(f"  WARN: could not read {csv_path.name}: {exc}")
             continue
+
+        raise_on_non_feature_summary_columns(df.columns, str(csv_path))
 
         numeric_cols = [
             c for c in df.columns

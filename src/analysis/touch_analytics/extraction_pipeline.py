@@ -25,7 +25,7 @@ from tqdm import tqdm
 from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .feature_extraction import get_feature_extractor, AGGREGATION_NAMES
 from .pipeline_shared import SHARED_COLUMNS, _TqdmLineWrapper, filter_enabled_profiles, session_id_from_path
-from .representation.feature_characterization.statistical import _EXCLUDE_FROM_AGGREGATION
+from .non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 from analysis.pipeline.shared_constants import TOUCH_ID_COLS, NERVE_SPIKE_COL
 
 # Backward-compat alias — use TOUCH_ID_COLS from analysis.pipeline.shared_constants directly.
@@ -419,7 +419,7 @@ def _extract_statistical_batch(
     """
     numeric_cols = [
         col for col in df.columns
-        if col not in _EXCLUDE_FROM_AGGREGATION
+        if col not in FRAME_NON_FEATURE_COLUMNS
         and pd.api.types.is_numeric_dtype(df[col])
     ]
 

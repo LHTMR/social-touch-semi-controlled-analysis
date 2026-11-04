@@ -32,6 +32,7 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
     load_extraction_summary,
 )
 from analysis.touch_analytics.clustering_pipeline import DATA_TYPE_TO_COLUMNS
+from analysis.touch_analytics.non_feature_columns import raise_on_non_feature_summary_columns
 from analysis.pipeline.shared_constants import GESTURE_TYPES, NERVE_SPIKE_COL, CONTACT_POINTS_COL
 from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES, analysed_dir
 from analysis.touch_analytics.pipeline_shared import (
@@ -271,6 +272,7 @@ def _build_cluster_description(
         vc = rows['gesture_type'].value_counts(normalize=True)
         desc['gesture_type_distribution'] = {str(k): round(float(v), 3) for k, v in vc.items()}
 
+    raise_on_non_feature_summary_columns(rows.columns, "clustered touch summary")
     feature_cols = [
         c for c in rows.columns
         if c not in SHARED_COLUMNS

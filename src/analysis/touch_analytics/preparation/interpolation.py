@@ -14,11 +14,11 @@ clamp guards against any residual linear undershoot.
 
 Contact columns from the 1 kHz source (``preparation.contact_from_1khz``)
 -------------------------------------------------------------------------
-Upstream postprocessing writes a ``<col>_1khz`` twin of each of the five contact
+Upstream postprocessing writes a ``<col>_1khz`` twin of each of the six contact
 columns in :data:`CONTACT_1KHZ_BASE_COLUMNS`: equal to the 30 Hz value on Kinect
 rows, linearly interpolated inside interpolated contact gaps, NaN elsewhere.
 When the option is on, :func:`replace_contact_with_1khz` overwrites each 30 Hz
-column with its ``_1khz`` twin and drops the twin, and those five columns are
+column with its ``_1khz`` twin and drops the twin, and those six columns are
 then excluded from the per-touch interpolation. :func:`prepare_touch_columns`
 is the single entry point used by every stage that prepares a session.
 """
@@ -35,10 +35,15 @@ from analysis.pipeline.shared_constants import (
 )
 
 
+# Overlap between rigid models along one direction per scan, not how far the skin
+# was pressed. Carried beside ``contact_depth``, whose meaning does not change.
+CONTACT_DEPTH_ALONG_NORMAL_COL = 'contact_depth_along_normal'
+
 # All Kinect-sampled columns that receive linear NaN-gap interpolation.
-# 14 columns: 2 scalar (depth, area) + 9 sticker positions + 3 contact location.
+# 15 columns: 3 scalar (old depth, new depth, area) + 9 sticker positions + 3 contact location.
 INTERPOLATED_COLUMNS = [
     'contact_depth',
+    CONTACT_DEPTH_ALONG_NORMAL_COL,
     'contact_area',
     'sticker_blue_position_x',
     'sticker_blue_position_y',
@@ -63,6 +68,7 @@ CONTACT_1KHZ_BASE_COLUMNS = (
     'contact_location_x',
     'contact_location_y',
     'contact_location_z',
+    CONTACT_DEPTH_ALONG_NORMAL_COL,
 )
 CONTACT_1KHZ_SUFFIX = '_1khz'
 CONTACT_1KHZ_COLUMNS = tuple(f'{c}{CONTACT_1KHZ_SUFFIX}' for c in CONTACT_1KHZ_BASE_COLUMNS)
@@ -143,7 +149,9 @@ def interpolate_touch_columns(
 
     All Kinect-sampled columns in :data:`INTERPOLATED_COLUMNS` are filled with
     linear interpolation. After interpolation, ``contact_depth`` and
-    ``contact_area`` are clamped to ≥ 0 to guard against linear undershoot.
+    ``contact_area`` are clamped to ≥ 0 to guard against linear undershoot, and
+    :data:`CONTACT_DEPTH_ALONG_NORMAL_COL` is set to 0 on the same rows. A negative
+    value in that column raises ``ValueError``.
 
     Parameters
     ----------
@@ -185,6 +193,16 @@ def interpolate_touch_columns(
         df.loc[interpolated.index] = interpolated
 
 
+    has_new_depth = CONTACT_DEPTH_ALONG_NORMAL_COL in df.columns
+    if has_new_depth:
+        # A maximum of distances: negative means a broken input, not undershoot.
+        n_negative = int((df[CONTACT_DEPTH_ALONG_NORMAL_COL] < 0).sum())
+        if n_negative:
+            raise ValueError(
+                f"{CONTACT_DEPTH_ALONG_NORMAL_COL}: {n_negative} row(s) hold a negative "
+                f"value; it is a maximum of distances, so the input is broken."
+            )
+
     cols = ['contact_depth', 'contact_area']
     existing = [c for c in cols if c in df.columns]
 
@@ -195,6 +213,11 @@ def interpolate_touch_columns(
         # physically consistent.
         mask = (df[existing] < 0).any(axis=1)
         df.loc[mask, existing] = 0
+        # New depth follows the old pair's mask so zeroed rows match and the two means
+        # stay comparable. It stays out of the mask: a value of its own must never
+        # zero old depth or area, or old depth would stop reproducing.
+        if has_new_depth:
+            df.loc[mask, CONTACT_DEPTH_ALONG_NORMAL_COL] = 0
 
     return df
 
@@ -254,6 +277,8 @@ def prepare_touch_columns(df: pd.DataFrame, contact_from_1khz: bool) -> pd.DataF
     ``contact_from_1khz=True``: :func:`replace_contact_with_1khz`, then
     :func:`interpolate_touch_columns` skipping :data:`CONTACT_1KHZ_BASE_COLUMNS`.
     ``contact_from_1khz=False``: :func:`interpolate_touch_columns` unchanged.
+    Either way a session without :data:`CONTACT_DEPTH_ALONG_NORMAL_COL` raises
+    ``ValueError``: on, through its missing twin; off, here.
     """
     if not isinstance(contact_from_1khz, bool):
         raise ValueError(
@@ -262,4 +287,9 @@ def prepare_touch_columns(df: pd.DataFrame, contact_from_1khz: bool) -> pd.DataF
     if contact_from_1khz:
         df = replace_contact_with_1khz(df)
         return interpolate_touch_columns(df, skip_columns=CONTACT_1KHZ_BASE_COLUMNS)
+    if CONTACT_DEPTH_ALONG_NORMAL_COL not in df.columns:
+        raise ValueError(
+            f"Session is missing column '{CONTACT_DEPTH_ALONG_NORMAL_COL}'. Re-run the "
+            f"upstream postprocessing that writes it."
+        )
     return interpolate_touch_columns(df)

@@ -1,8 +1,9 @@
 """``preparation.contact_from_1khz``: contact columns from the upstream 1 kHz twins.
 
-ON (default): each of ``contact_area``, ``contact_depth`` and
-``contact_location_{x,y,z}`` is overwritten by its ``<col>_1khz`` twin, the twin is
-dropped, and those five columns are not interpolated within a touch (NaN stays
+ON (default): each of ``contact_area``, ``contact_depth``,
+``contact_depth_along_normal`` and ``contact_location_{x,y,z}`` is overwritten by its
+``<col>_1khz`` twin, the twin is dropped, and those six columns are not interpolated
+within a touch (NaN stays
 NaN); sticker columns are still interpolated. OFF: the old 30 Hz per-touch linear
 interpolation, and the ``_1khz`` twins never become features. The series stage
 has no inline preparation: it reads only Stage 1 output and fails loudly
@@ -30,9 +31,9 @@ from analysis.touch_analytics.preparation.interpolation import (  # noqa: E402
     replace_contact_with_1khz,
     resolve_contact_from_1khz,
 )
+from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS  # noqa: E402
 from analysis.touch_analytics.preparation_pipeline import run_preparation  # noqa: E402
 from analysis.touch_analytics.representation.feature_characterization.statistical import (  # noqa: E402
-    _EXCLUDE_FROM_AGGREGATION,
     StatisticalExtractor,
 )
 from analysis.touch_analytics.series_pipeline import run_series_transforms  # noqa: E402
@@ -66,6 +67,7 @@ def _session(with_1khz: bool = True) -> pd.DataFrame:
         "contact_points": ["[]"] * N,
         "contact_points_is_interpolated": [False] * N,
         "contact_depth": _sparse([1.0, 2.0, 4.0]),
+        "contact_depth_along_normal": _sparse([3.0, 6.0, 12.0]),
         "contact_area": _sparse([10.0, 20.0, 40.0]),
         "contact_location_x": _sparse([0.0, 3.0, 6.0]),
         "contact_location_y": _sparse([0.0, 3.0, 6.0]),
@@ -77,13 +79,14 @@ def _session(with_1khz: bool = True) -> pd.DataFrame:
     if with_1khz:
         # Rows 1-2: an interpolated contact gap (values); rows 4-5: NaN.
         data["contact_depth_1khz"] = [1.0, 1.5, 1.8, 2.0, NAN, NAN, 4.0]
+        data["contact_depth_along_normal_1khz"] = [3.0, 3.5, 3.8, 6.0, NAN, NAN, 12.0]
         data["contact_area_1khz"] = [10.0, 15.0, 18.0, 20.0, NAN, NAN, 40.0]
         for axis in "xyz":
             data[f"contact_location_{axis}_1khz"] = [0.0, 1.0, 2.0, 3.0, NAN, NAN, 6.0]
     return pd.DataFrame(data)
 
 
-def test_constants_pair_the_five_columns():
+def test_constants_pair_the_six_columns():
     assert CONTACT_1KHZ_COLUMNS == tuple(f"{c}_1khz" for c in CONTACT_1KHZ_BASE_COLUMNS)
     assert set(CONTACT_1KHZ_BASE_COLUMNS) <= set(INTERPOLATED_COLUMNS)
 
@@ -145,7 +148,7 @@ def test_on_copies_1khz_into_30hz_and_drops_twins():
 
 def test_on_does_not_interpolate_contact_but_still_interpolates_stickers():
     out = prepare_touch_columns(_session(), contact_from_1khz=True)
-    # NaN inside the touch stays NaN for the five contact columns.
+    # NaN inside the touch stays NaN for the six contact columns.
     for col in CONTACT_1KHZ_BASE_COLUMNS:
         assert out[col].iloc[4:6].isna().all(), col
     for sticker in ("blue", "green", "yellow"):
@@ -207,7 +210,7 @@ def test_off_interpolates_30hz_and_leaves_twins_untouched():
 
 def test_off_twins_are_excluded_from_features():
     out = prepare_touch_columns(_session(), contact_from_1khz=False)
-    assert set(CONTACT_1KHZ_COLUMNS) <= _EXCLUDE_FROM_AGGREGATION
+    assert set(CONTACT_1KHZ_COLUMNS) <= FRAME_NON_FEATURE_COLUMNS
     row = StatisticalExtractor().extract(out, {"aggregations": ["mean"]})
     assert "contact_depth_mean" in row
     assert [k for k in row if "_1khz" in k] == []

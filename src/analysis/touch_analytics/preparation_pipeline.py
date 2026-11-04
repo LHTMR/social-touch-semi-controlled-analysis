@@ -5,7 +5,7 @@ Stage 1: preparation pipeline.
 Loads raw session CSVs, synthesises the block-ID column, records the
 positional per-block row key ``block_row``, and fills NaN gaps in touch columns
 via linear interpolation within each touch. With ``preparation.contact_from_1khz``
-(default true) the five contact columns are first replaced by their ``_1khz``
+(default true) the six contact columns are first replaced by their ``_1khz``
 twins and are not interpolated. Saves the cleaned DataFrame as
 ``<session_id>_prepared.csv``.
 

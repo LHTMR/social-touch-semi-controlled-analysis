@@ -30,6 +30,7 @@ from analysis.pipeline.shared_constants import (
     NERVE_FREQ_COL,
     require_single_touch_rf_estimator,
 )
+from analysis.touch_analytics.non_feature_columns import raise_on_non_feature_summary_columns
 
 logger = logging.getLogger(__name__)
 
@@ -389,7 +390,8 @@ def _merge_stage3_features(
     Touch keys are matched on ``(trial_id, single_touch_id)`` columns.
     Rows in Stage 3 CSVs that do not match a touch key are silently skipped.
     On any error, logs a warning and returns an empty result rather than raising,
-    because Stage 3 enrichment is explicitly optional.
+    because Stage 3 enrichment is explicitly optional. The exception is a summary
+    holding a non-feature column: it was written by older code, so that raises.
     """
     session_stem = series_csv_path.stem.removesuffix('_series_augmented')
     T = len(touch_keys)
@@ -411,6 +413,8 @@ def _merge_stage3_features(
                 "_merge_stage3_features: could not read %s — %s", csv_path, exc
             )
             continue
+
+        raise_on_non_feature_summary_columns(df.columns, str(csv_path))
 
         if "trial_id" not in df.columns or "single_touch_id" not in df.columns:
             logger.warning(

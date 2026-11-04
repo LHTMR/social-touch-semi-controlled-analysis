@@ -4,7 +4,7 @@
 numeric, so every "all numeric columns" feature path would aggregate it into
 ``contact_points_is_interpolated_mean`` & co. The positional join key
 ``block_row`` and the Kinect ``frame_index`` are row numbers. All three are
-denylisted in ``_EXCLUDE_FROM_AGGREGATION``, which every numeric-discovery path
+denylisted in ``FRAME_NON_FEATURE_COLUMNS``, which every numeric-discovery path
 (statistical extractor, batched extraction, IFF-windowed extractors) consults;
 clustering discovers its features from the extracted columns, so it inherits the
 exclusion. Synthetic frames only.
@@ -22,8 +22,8 @@ _SRC = Path(__file__).parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS  # noqa: E402
 from analysis.touch_analytics.representation.feature_characterization.statistical import (  # noqa: E402
-    _EXCLUDE_FROM_AGGREGATION,
     StatisticalExtractor,
 )
 from analysis.touch_analytics.extraction_pipeline import (  # noqa: E402
@@ -54,7 +54,7 @@ def _touch_frame() -> pd.DataFrame:
 
 @pytest.mark.parametrize("column", _KEYS_AND_FLAGS)
 def test_the_column_is_denylisted(column):
-    assert column in _EXCLUDE_FROM_AGGREGATION
+    assert column in FRAME_NON_FEATURE_COLUMNS
 
 
 def test_bool_flag_would_otherwise_count_as_numeric():

@@ -53,7 +53,7 @@ def _session() -> pd.DataFrame:
         CONTACT_POINTS_COL: _sparse(["[[1, 2.0]]", "[[3, 4.0]]", "[[5, 6.0]]"]),
         "contact_points_is_interpolated": [False] * N,
     }
-    for col in ("contact_depth", "contact_area",
+    for col in ("contact_depth", "contact_depth_along_normal", "contact_area",
                 "contact_location_x", "contact_location_y", "contact_location_z"):
         data[col] = _sparse([1.0, 2.0, 4.0])
         data[f"{col}_1khz"] = _sparse([1.0, 2.0, 4.0])

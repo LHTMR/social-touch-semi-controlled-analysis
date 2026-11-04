@@ -1,0 +1,507 @@
+# Plan: Contact depth along the normal in the analysis pipeline
+
+**Date:** 2026-11-04
+**Author:** the repository author
+**Status:** In Progress
+**Base Branch:** `feature/touch-response-curves-firing`
+**Branch:** `feature/contact-depth-along-normal`
+
+Repo-relative paths are under `<repo>\`. `<DATA>` is `<data root>/`. `<REVIEW>` is `<figure-review folder>\`. `<INV>` is `<REVIEW>rf_boundary_methods_investigation\`.
+
+---
+
+## Overview
+
+**What:** Carry `contact_depth_along_normal` through this repository beside the old `contact_depth`, rebuild `<DATA>4_analysed`, and fit the touch response curves on new depth in new folders.
+**Why:** Old nearest-surface depth stops following the hand above about 5 mm, so curves on depth may be reading a saturated measure.
+**How:** Extract the new depth at prepare with the same 1 kHz treatment as the old, keep flags and counts out of features, test on ST13-01 in a scratch folder, back up, rebuild with the DAG runner, rebuild the curve inputs outside the frozen tables, and report old against new per neuron × contact type.
+
+New depth is overlap between rigid models, not how far the skin was pressed. No text produced by this plan may say otherwise.
+
+## Problem Statement
+
+1. `<DATA>3_merged` was rewritten on 2026-11-04 with new columns. Nothing in this repository reads them, and three of them would become features by accident: `statistical.py:57-61` aggregates every numeric column not on its exclusion list.
+2. The curves take depth from a frozen table built outside this repository, so no repository step can move them onto new depth.
+3. `4_analysed` predates the rewrite, and file-time checks now read much of it as stale.
+
+Numbers behind the flag decision, from a subagent's recheck and the producer's report, on different denominators:
+
+| Share of contact frames flagged | Touch list or file | Source |
+|---|---|---|
+| 0.73% (worst 4.60%, ST14-02 × tap) | 6723 valid touches, aggregated file | Subagent recheck, 2026-11-04 |
+| 0.92% | 7156-touch list, aggregated file | Subagent recheck, 2026-11-04 |
+| 1.45% | Inside a validated touch, `_unified.csv` | Handover |
+| 7.64% of 145,223 | All contact frames | Handover |
+
+None of these is on the current 7145 valid touches. Phase 6 computes that figure.
+
+## Goals
+
+### In Scope
+1. Add new depth under its own name through prepare, series and feature extraction.
+2. Keep `implausible_geometry`, `implausible_geometry_reasons`, both `_count` columns and `contact_depth_along_normal_1khz` out of features, under one shared definition.
+3. Name new depth in catalogues, labels and DAG feature lists; give it its own DAG limit.
+4. Test on ST13-01 in a scratch folder, with a stop condition.
+5. Back up and rebuild `4_analysed`; measure the time.
+6. Fit new-depth curves in new folders, both with flagged frames kept and excluded.
+7. Report old against new per neuron × contact type.
+
+### Out of Scope
+- **Pressure and MOS on new depth.** They stay on old depth (Decision 1).
+- **Per-vertex maps on new depth.** `signed_depth_mm` and `contact_depth_field_io.py` layouts are untouched; 3_merged sidecars keep the old schema (Decision 4).
+- **Stored group IDs** (Decision 5).
+- **Curves on ranks.** See Decision 3 below.
+- **Tasks with no output on disk today:** `stimulus_cluster_touches`, `stimulus_compare_clusters`, `stimulus_analyse_efficacy`, `spatial_tuning_rf_metrics`, `cross_map_feature_grid`, `cross_extract_grid_metrics`, `cross_render_grid_metrics`, the three `cross_*cluster*` tasks.
+- `touch_summarize_blocks`: its folder stays as built, because it was not named in the rebuild scope. `<DATA>4_analysed\0_foundation\10_summarize_blocks` is listed in the report as not rebuilt.
+- Label-against-measured figures, the group viewer config, and the depth label comparison. They stay on old depth.
+- Changes to `<DATA>3_merged`, `<DATA>2_processed` or the producing repository.
+
+## Decisions Recorded
+
+Taken by the researcher on 2026-11-04. Not reopened by this plan.
+
+1. New depth is added beside old as `contact_depth_along_normal`. `contact_depth` keeps its meaning. Pressure and MOS stay on old depth until he says otherwise; reports state this.
+2. Flagged frames are kept. Results are reported both ways. Touches containing at least one flagged frame are counted before anything is excluded.
+3. Whole hand stays in millimetres. The depth-area association is reported per neuron × contact type, old and new. Ranks only if it is strong. Depth and area always stay separate dimensions.
+   - *Implementation reading (this plan's assumption):* "strong" is |Spearman ρ| ≥ 0.7. **This threshold is a proposal and every table labels it so.** Where it is met, the report lists the neuron × contact type and proposes a rank-based follow-up. No rank curves are built here.
+4. Per-vertex RF maps stay on the old field; `signed_depth_mm` is untouched. Reports say curves use new depth while map weighting uses old.
+5. Stored group IDs: later.
+6. The uncommitted work is committed on the base branch; the new branch starts from that commit. Confirmed: `b50d2aa`, tree clean at 2026-11-04.
+7. Depth boxes stay ±0.5 mm for the first run; the report gives how many boxes fall below 10 touches.
+   - Since 2026-11-02 the box builder applies no minimum (`docs/development/plans/active/touch-response-curves-state.md` section 4; `fs2_valid_groups.build` filters nothing). So this is a count only; no box is removed.
+
+8. Flagged-excluded runs remove flagged rows from new depth only. Area and velocity keep them, so any difference between the two runs comes from depth alone. A touch is dropped only if all its contact rows are excluded.
+9. The maps and the forearm flattening are rebuilt, after the ST13-01 test in Phase 3.
+10. The figure label is "Depth along normal (mm)". Figure text states it is overlap between rigid models, not how far the skin was pressed.
+
+The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at Idle priority.
+
+**Storage (measured 2026-11-04).** F: is NTFS with 328 GB free. G: (`KinectBckup`, USB, exFAT) has 362 GB free and holds other backups, and Windows reports the volume as dirty, so its last unmount was unclean; the repair needs the researcher's admin rights and is his to run.
+- Nothing is written to G: while `fsutil dirty query G:` reports dirty. The researcher offered G: for temporary copies, but writing to an unrepaired volume could damage what is already there.
+- The `4_analysed` backup stays on F: in every case. It is the only copy of the old results, 20 GB fits, and NTFS keeps exact file times.
+- Phase 3 scratch uses `<temp folder>` if G: is clean when Phase 3 starts, otherwise the `<REVIEW>` folder named in Phase 3. Exact file times don't matter for scratch. The folder and any other temporary copy are listed in the Phase 6 report as safe to delete.
+
+## Success Criteria
+
+- [ ] No column named `implausible_geometry*`, `*_no_value_count*`, `*_incomplete_count*` or `*_1khz*` appears in any file under `<DATA>4_analysed\3_stimulus\10_extract_features\`.
+- [ ] `contact_depth_along_normal_<agg>` appears in every aggregation family.
+- [ ] ST13-01: every old feature value equals existing `4_analysed`, or each difference has a traced cause written down. Writing nothing under `4_analysed` is shown by a before-and-after file list.
+- [ ] Backup verified: same file count and total bytes as `4_analysed`; free space checked first.
+- [ ] Rebuild exit code 0, 11 sessions, wall-clock time recorded.
+- [ ] Old-named feature columns, single-touch maps, response fields, SLIM UV and boundaries are compared with the backup per file; every difference is listed.
+- [ ] `<DATA>4_analysed\1_manual_settings\`, the existing `4_cross\10_touch_response_curves*` folders, `<DATA>3_merged\` and every frozen table named by the 13 pinned lines are byte-identical before and after.
+- [ ] `git diff` shows no change to the 13 SHA lines or `tests/test_firing_results_unchanged.py`, and that test still passes.
+- [ ] New curve outputs exist for 13 outcomes, with flagged frames kept and excluded.
+- [ ] The report answers each question in Phase 6 with a file and a worked example, and states the three required sentences.
+
+## Definitions
+
+- **Old depth:** `contact_depth`, nearest-surface, overwritten by `contact_depth_1khz` at prepare.
+- **New depth:** `contact_depth_along_normal`, overwritten by `contact_depth_along_normal_1khz` at prepare. Overlap between rigid models along one direction per scan.
+- **Non-feature column:** a numeric or text column of the prepared or series CSV that must never produce `<col>_<agg>`. The set lives in one module (Technical Design).
+- **Flagged frame:** a Kinect frame with `implausible_geometry == 1`. Verified on ST13-01 and ST14-02: the flag is filled only on Kinect rows (10646 and 14870 rows), and empty on rows between.
+- **Row excluded with flagged frames:** a flagged Kinect row, or a filled 1 kHz row between two Kinect rows where at least one is flagged, since its value depends on the flagged value. Rows with no number stay as they are.
+- **Touch containing a flagged frame:** a touch with at least one flagged Kinect row.
+- **Touch depth:** mean of rows holding a number in the series CSV, grouped on `(block_order_id, trial_id, single_touch_id)`, as `<col>_mean`. These are contact rows plus one 0 per no-contact frame (`depth_force_investigation_2026-11-03\touch_depth_code_check\README.md`). The docstring of `export_touch_features.py` says "mean over contact frames", which that check found wrong.
+- **Valid touch, new-depth runs:** `touch_depth_along_normal > 0`, `touch_area > 0`, velocity above 0, velocity being tap fall speed or stroke contact speed. Same rule as `valid_touch_rebuild.py:146` with depth swapped. The count is measured, not assumed; today it is 7145 of 7156 on old depth.
+- **Reproduces:** two values are equal after CSV reading with `float_precision="round_trip"`, comparing by column name and touch key. Any non-zero difference is listed. No tolerance applies until a cause has been written down.
+- **Unexplained difference:** a difference with no cause shown by rerunning, inspecting the code, or comparing data.
+- **Strong (proposal):** |Spearman ρ| ≥ 0.7 between touch depth and touch area over the valid touches of one neuron × contact type.
+
+---
+
+## Technical Design
+
+### Approach
+
+**System class (guide 01):** a file-based batch pipe-and-filter ETL under a DAG runner, with a sandbox stage outside the repository for the curves. No streaming, no warehouse.
+
+**Prepare.** `contact_depth_along_normal` joins `CONTACT_1KHZ_BASE_COLUMNS` and `INTERPOLATED_COLUMNS` in `interpolation.py`. This gives identical treatment by construction: same `_1khz` overwrite, same `NaN` rows, same strict raise on a missing twin (`:238-244`), same skip at interpolation, and `CONTACT_1KHZ_COLUMNS` then excludes the twin from features automatically (`statistical.py:38`). No new `preparation` key is added; `:216` stays strict with one allowed key. New depth is not optional, and a session without it raises.
+
+**The clamp (`interpolation.py:188-197`): applies to new depth by following old, and new depth does not feed it.**
+- *Premise:* the mask decides when both `contact_depth` and `contact_area` go to 0 together. Comparing means is only sound when zeroed rows match.
+- *So:* the mask stays computed from the old pair, and new depth is set to 0 on those same rows.
+- *New depth stays out of the mask*, because a negative new value would otherwise zero old depth and area, and old depth would stop reproducing.
+- *A negative new depth raises `ValueError`.* It is a maximum of distances, so negative means a broken input.
+- *Measured on ST13-01 and ST14-02:* no negative value in the four depth columns, 0 mask mismatches between old and new at either rate, and no row where one is 0 and the other is above 0. Phase 3 repeats this on all 11. So I expect the clamp never to act on real data here (plausible, not proven until that check).
+
+**Depth source as a config choice, and Decision 1.** The handover asks for a config choice rather than hard-coding. A single global `depth_source` switch would conflict with Decision 1, since it would make `contact_depth` or its features mean something else, and pressure and MOS must not move. So the choice sits at each consumer, where a YAML key already names a column:
+
+| Consumer | Key |
+|---|---|
+| Curves | `dimensions[depth].columns` in the curve configs |
+| Group curves | `dimensions[depth].column` and `touch_columns` |
+| Radar, session comparison | `radar_groups.*.features`, `comparison_groups.*.features` |
+| Tuning | `tuning_features` |
+| Grids | `grid_groups.*.features` |
+
+Both columns always exist. Pressure and MOS stay fixed in code on old depth (`pressure.py:6`, `mechanics.py:7`), and a test pins this.
+
+**Non-feature columns: one definition.** Three of the seven sites already share one set: `extraction_pipeline.py:28` and `iff_windowed_mean.py:5` import `_EXCLUDE_FROM_AGGREGATION` from `statistical.py`. The other four (`touch_population_data.py:449-452`, `clustering_pipeline.py:839-843`, `rf_cluster_pipeline.py:274-280`, `inspect_touch_feature_ranges.py:69`) read touch summaries, whose columns are `<col>_<agg>`, so a set of frame-column names cannot filter them.
+
+Chosen: move the set to `touch_analytics/non_feature_columns.py`, public, and add the four new columns there. Exclusion at the source means the four readers never see them. These readers call one guard that **raises** if a summary holds such a column, so a stale summary fails loudly rather than being filtered quietly. Old feature columns are unaffected: `Nerve_TTL`, `led_on`, `speed_metadata` and the like keep producing features, because changing them would break reproduction and is a separate question.
+
+`implausible_geometry_reasons` is added too, though the brief did not name it: it is text, but a file with no flagged frame reads as all-empty float, the same trap noted at `statistical.py:30-31` for `contact_points`. Observed: 441 and 1329 non-empty values on ST13-01 and ST14-02, so it could be all empty only on a session with no flagged frame.
+
+**Curves.** Depth reaches the curves from `<INV>stats_design\touch_response_curves_input\touch_table_7156.csv`, a frozen table, then `touch_response_curves_input_fall_speed`, then `touch_response_curves_input_contact_speed`. Following that practice, a new sandbox folder holds numbered scripts that import the earlier builders unedited (`fs2_valid_groups.build`, `valid_touch_rebuild`, `vt_compute`). No code in the repository reads depth by name: `grep` in `src/analysis/touch_response_curves` finds only config-driven use, so **new configs alone switch the depth dimension**. Consistent with the sandbox phase (`touch-curves-sandbox-phase` memory), no repository builder is written. Printed numbers must still be right.
+
+The new table keeps `touch_depth` (old) and adds `touch_depth_along_normal`, and the excluded variant's table holds `touch_depth_along_normal_flagged_excluded`. Velocities come from existing tables, pinned by hash.
+
+**Rebuild.** The default DAG cannot rebuild, a finding that changes this plan's scope (Corrections item 5). A separate config, committed for provenance, is used: `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml`. Its name deliberately does not match `analyse_workflow*_dag.yaml`, so the DAG wiring tests that glob on that pattern do not treat it as a shipped config.
+
+### Corrections to the Brief
+
+Each of these was checked by hand on 2026-11-04 on commit `b50d2aa`.
+
+1. **Knowledge base location.** `docs/development/knowledge-base/` does not exist in this repository. The index and notes are at `<parent repo>\docs\development\knowledge-base\`, as `docs/claude/architecture.md` says.
+2. **File paths.** `statistical.py` and `iff_windowed_mean.py` are under `src/analysis/touch_analytics/representation/feature_characterization/`. `should_process_task.py` is under `src/_vendor/`.
+3. **Forearm PLY: all 11 sessions, not only ST16-05.** Every session's `<sid>_forearm.ply` is newer than the `ply_mtime` stored in its SLIM UV cache, by 2.78 to 2.82 million seconds. `forearm_slim_uv.py:1125-1127` therefore raises on all 11 until `spatial_precompute_slim_uv` reruns. PLY content is unchanged: SHA-256 of all 11 matches `backup_manifest.csv`. So the rerun is required by the file-time check, not by new content.
+4. **`9_viewer` does not exist on disk.** The viewer caches actually live beside their source: `*_prepared_playback_cache.npz` in `0_foundation\10_prepare_sessions`, `*_series_augmented_population_cache.npz` in `0_foundation\20_compute_series`. `explore_precompute_caches` writes under `9_viewer` when run.
+5. **The committed DAG cannot perform the rebuild.** `stimulus_extract_features`, `spatial_set_camera` and `spatial_configure_slim_uv` are `enabled: false`. A dependency that did not complete gives `SKIPPED_DEP` (`dag_execution.py` rows 2 and 4), which cascades to most spatial, stimulus and cross tasks.
+6. **`3_stimulus/*` and `4_cross/*` hold less than the DAG lists.** On disk: `3_stimulus\` has `10_extract_features`, `20_compare_sessions`, `20_render_radar`, `20_response_instruction_tuning`, `20_response_tuning`. `4_cross\` has `10_render_sessions` and the curve folders. The rebuild covers those; curve folders are protected.
+7. **The DAG limit at `:663` is inside a disabled task.** `cross_map_feature_grid` does not run in this rebuild. The new limit is added and parsed by tests, but no output exercises it.
+8. **`configure_slim_uv` has no `interactive` key in the DAG, and its flow defaults to `True`** (`analysis_workflow_processing.py:236`). `spatial_set_camera` has no such option. Setting `interactive: false` is not enough for these two; see the rebuild config in Phase 4.
+9. **`touch_population_data.py:442-444` swallows a join failure** with a warning, returning no features. The guard is placed outside that `try`. The swallowing itself is not changed here and is reported as debt.
+
+Locations confirmed as cited: `statistical.py:15-45`, `:64-68`; `extraction_pipeline.py:420-424`; `iff_windowed_mean.py:29-33`; `touch_population_data.py:175-179,221,449-452`; `clustering_pipeline.py:60,839-843`; `rf_cluster_pipeline.py:274-280`; `inspect_touch_feature_ranges.py:69`; `interpolation.py:60-68,188-197,202-228,216,245-248`; `preparation_pipeline.py:105,127,180`; DAG `:56-63,:663`; `should_process_task.py:100-101`; `rf_explorer_data.py:151-182`; `touch_playback_data.py:296-323`; the six catalogue sites; `valid_touch_rebuild.py:146`; `export_touch_features.py:30,70`; 13 SHA lines in 8 configs; `tests/test_firing_results_unchanged.py:37`.
+
+### Unverified
+
+- Whether the external chain (`valid_touch_rebuild`, `stg_common`, `vt_compute`) reads anything the rebuild rewrites, and whether it raises on changed file times. No `4_analysed` path was found in `valid_touch_rebuild.py` or `vt_compute.py`, but their imports were not followed. Task 5.3 checks this.
+- The path from `touch_features.csv` to `touch_table_7156.csv`, not traced link by link. The manifest names `analysis_v1\out\per_touch_fixed.csv` and the 72 added touches. Nothing depends on it, because task 5.1 reads depth from the series CSVs and compares.
+- Whether SLIM UV rerun is deterministic, and whether a `spatial_*` task spawns workers. Phases 3 and 4 measure these.
+- Old-to-new behaviour on sessions other than ST13-01 and ST14-02: column checks ran on those two only.
+- The subagent recheck's numbers in the Problem Statement and its whole-hand typical gap of 13.3 mm were not recomputed for this plan. The worked example was: ST14-02 block 2, trial 3, touch 11, frame 879, old 10.59 mm, new 39.63 mm, not flagged.
+- 4_analysed provenance: `git log` cannot show the code that built it on 10-04, because that code was uncommitted until `b50d2aa`.
+
+### Alternatives Considered
+
+| Approach | Pros | Cons | Decision |
+|---|---|---|---|
+| Copy new depth at prepare with a dedicated function | Leaves the 1 kHz tuples alone | A second path that can drift, and the two means stop being comparable by construction | Rejected |
+| Join `CONTACT_1KHZ_BASE_COLUMNS` | Same rows, zeros and raises; twin exclusion is automatic | Fixtures with no new twin must be updated | **Chosen** |
+| New depth inside the clamp mask | Shortest edit | A negative new value would change old depth and area | Rejected |
+| No clamp on new depth | Simplest | A row zeroed for old could stay above 0 for new | Rejected |
+| Global `depth_source` setting | One place to change | Conflicts with Decision 1; one name would hold two meanings | Rejected |
+| Per-consumer column naming | Fits existing keys; both stay visible | More lines when switching everything | **Chosen** |
+| Add every new name to each of the seven sites' lists | No new module | Knowledge repeated seven times; summary names differ from frame names | Rejected |
+| One frame-level set, guard on summary readers | One source; stale summaries raise | One small module, four one-line calls | **Chosen** |
+| Filter on summary readers rather than raising | Never fails | A silent fallback, forbidden by `docs/claude/fail-fast-pipeline.md` | Rejected |
+| Edit the committed DAG for the rebuild | One file | Mixes GUI state with a one-off run | Rejected |
+| Rely on file times without forcing | Skips fresh work | A partial skip is hard to see (KB §5: oldest output against newest input) | Rejected |
+| Rewrite frozen tables and pinned SHAs | Fewer folders | Breaks the record and `test_firing_results_unchanged.py` | Rejected |
+| Add curve folders to `LAYOUT` | Tracked | `analysed_dir` isn't used by these runs; earlier `*_contact_speed` folders aren't listed either (state file item 16) | Deferred |
+| Restore PLY file times instead of rerunning SLIM | No recompute | Writes into `3_merged`, and hides that the check fired | Rejected |
+
+### Knowledge Base Constraints
+
+From `<parent repo>\docs\development\knowledge-base\`:
+
+- **`note-artifact-serialization-formats.md` §5:** staleness compares the newest input with the **oldest** output, and a full reprocessing sweep is an intended, flagged cost. *Effect on design:* the rebuild forces every executed task and then checks that each expected output has a time after the run's start. Skip logic is not trusted to decide scope.
+- **`note-rf-camera-settings-connections.md`:** camera JSON is the single source of orientation, and its time invalidates downstream outputs and the explorer cache. *Effect:* the backup is a copy, not a move, and keeps file times; `1_manual_settings` must come out byte- and time-identical. The note's path predates the current layout (`1_manual_settings\10_set_camera`).
+- **`bug-slim-uv-non-manifold-flip.md`, `note-igl-slim-api-version-mismatch.md`:** SLIM has failed on specific sessions and depends on the installed library. *Effect:* the SLIM rerun is tested on ST13-01 first and compared with the existing cache. Per-session `slim_uv_config.yaml` applies (`forearm-ply-camera-frame` memory: ST18-01 alone uses delaunay).
+- **`note-somatosensory-units-and-calculations.md`:** pressure is depth over area as a proportional proxy. *Effect:* confirms pressure's definition rests on old depth; Decision 1 keeps it there.
+
+No approach rejected in the notes overlaps this work.
+
+### Design Principles Applied
+
+**Guide 02.** Stages stay independently callable; orchestration resolves folders; only `output_dirs.py` knows the layout. Reruns are idempotent because outputs are overwritten only after `clean_task_outputs`, and sandbox scripts open files with mode `x`, so they refuse to overwrite. Config is read once at the entry point with ruamel.yaml round-trip mode (`YAML(typ='rt')`); no PyYAML. Reports only render tables already computed.
+
+**Guide 03.** Every run records code commit, config, input SHA-256 and seed (`seed: 20261101`, as the current configs). Associations are effect sizes with `n`, no p-value battery, so no multiple-comparison correction is needed. Zero and absent stay distinct: 0 means no contact and blank means no value. Dropped units are counted, never silently removed. A neuron × contact type whose ρ can't be computed is reported as not computable with its reason. Spearman uses average ranks for ties.
+
+**Guide 05.** One definition for one piece of knowledge. No speculative switch: no `depth_source`, no flag filter in the pipeline, no new preparation key. Tests are pinned on known answers.
+
+**Fail-fast.** Missing twin, negative new depth, unknown key, hash mismatch and summary columns that should not exist all raise. No version detection for old files: fixtures are updated and code is unconditional.
+
+### Architecture & Module Contracts
+
+| Module / layer | Responsibility | Inputs → Outputs | Must NOT know about |
+|---|---|---|---|
+| `touch_analytics/non_feature_columns.py` (new) | The set of non-feature frame columns; guard on summaries | Column names → `FRAME_NON_FEATURE_COLUMNS`; `raise_on_non_feature_summary_columns(columns, where)` raises `ValueError` | File paths, DAG, pandas frames |
+| `preparation/interpolation.py` | Same treatment for new and old depth | Session frame → filled frame | Features, flags, curves |
+| `feature_characterization/statistical.py`, `iff_windowed_mean.py`, `extraction_pipeline.py` | Aggregate numeric columns | Series frame → per-touch rows; import the set | What each excluded column means |
+| `scripts/check_depth_along_normal_one_session.py` (new) | Run prepare, series, features, one map and SLIM in scratch; compare | Session, scratch dir → `comparison.csv`, `writes_check.csv` | Curves. Refuses a scratch dir inside `<DATA>4_analysed` |
+| `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml` (new) | One run's toggles | Read by the runner | Not read by the GUI list |
+| `<INV>stats_design\touch_response_curves_input_depth_along_normal\code\dn*.py` (new, outside the repository) | Touch depth, valid list, boxes, group maps, tables, report | Rebuilt series CSVs, frozen velocity tables → new tables, group outcomes | Must not write to any existing input or result folder |
+| `configs/touch_response_*_depth_along_normal*.yaml` (new) | Choose new depth; pin new SHAs | Read by existing runners | Existing configs stay byte-identical |
+
+Interfaces changing: `_load_population_cache(series_csv_path, forearm_ply_path, depth_blocks_dir)` gains `touch_features_dir`, because its check at `:175-179` compares only the series CSV and the PLY, so a cache written before `stimulus_extract_features` keeps stale features (features are only supplemented when none are cached, `:518-521`). When the directory is given, a CSV in it newer than the cache means a miss. Callers already hold this directory (`:516`, `:531`). Cache schema version is bumped so existing caches are rebuilt rather than read.
+
+---
+
+## Implementation Plan
+
+Commits are authored solely by the repository author, with no `Co-Authored-By` trailer, per `docs/claude/authorship.md`. One commit per phase on `feature/contact-depth-along-normal`, opened from `b50d2aa`. Conventional Commits; merge with `--no-ff`.
+
+### Phase 1: Exclude non-feature columns and carry new depth through prepare
+**Started:** 2026-11-04 07:43
+**Completed:** 2026-11-04 08:47
+**Goal:** New depth reaches the series CSV with old depth's treatment, and no flag or count becomes a feature.
+
+- [x] 1.1 Run the full test suite on the base commit. Record passing and failing tests as the baseline (`branch-broken-imports` memory: earlier collection errors may persist).
+  - *Baseline on `b50d2aa`:* 1765 passed, 4 skipped, no failures and no collection errors, in 32 min 39 s. The earlier collection errors no longer occur. File: `<scratchpad>`.
+- [x] 1.2 Create `non_feature_columns.py`: move the set from `statistical.py:15-45`, add `implausible_geometry`, `implausible_geometry_reasons`, `contact_depth_along_normal_no_value_count`, `contact_depth_along_normal_incomplete_count`. Twin exclusion stays derived from `CONTACT_1KHZ_COLUMNS`.
+  - *Addition:* the guard matches `<col>_<agg>` exactly, with a literal list of nine suffixes that a test pins to the extractor registry. `spike_count` is left out, because `Nerve_spike_count` is a real feature. Bare key columns pass. The guard passed on all 110 summary headers now on disk.
+- [x] 1.3 Point `statistical.py`, `extraction_pipeline.py:28`, `iff_windowed_mean.py:5` to it. Remove the private name.
+- [x] 1.4 Add `raise_on_non_feature_summary_columns` and call it in `touch_population_data._merge_stage3_features` (outside the `try` at `:440-445`), `clustering_pipeline.py:839`, `rf_cluster_pipeline.py:274`, `inspect_touch_feature_ranges.py:69` (after the read, outside its `try`).
+  - *Correction:* the join `try` in `_merge_stage3_features` spans `:430-445`, with the `except` at `:443-445`. The guard runs per file, straight after each read, so a failing join can't skip it. In `clustering_pipeline.py` it sits before the `feature_cols_override` branch, so it covers both paths.
+- [x] 1.5 `interpolation.py`: add `contact_depth_along_normal` to `INTERPOLATED_COLUMNS` and `CONTACT_1KHZ_BASE_COLUMNS`; update the "14 columns" comment and module docstring ("five" to "six"), and the matching text in `preparation_pipeline.py:7-10`.
+- [x] 1.6 Clamp at `:188-197`: mask from the old pair only; zero new depth on the same rows; raise `ValueError` naming the row count if new depth holds a negative value, checked before the clamp.
+  - *Addition:* the twin raise only covers `contact_from_1khz: true`, so `prepare_touch_columns` also raises on a missing `contact_depth_along_normal` when it is false. `interpolate_touch_columns` still tolerates absent columns, as it does for every column.
+  - *Note:* the negative check runs after interpolation, so with the option off the count includes filled rows.
+- [x] 1.7 Search for column-position reads. Already run: `iloc[:, n]`, `usecols=[n]`, `header=None`, `.columns[n]` in `src` and `scripts` gives one hit, `neuron_type_colors.py:72`, on an unrelated spreadsheet. Record it. Readers of the two old names found by the handover stay on old depth.
+  - *Rerun 2026-11-04:* same single hit, `neuron_type_colors.py:72`.
+- [x] 1.8 Tests (Testing Plan). Update fixtures needing the new twin.
+  - *Fixtures updated:* `test_contact_from_1khz_preparation.py`, `test_contact_points_not_ffilled.py`, `test_preparation_block_row.py`. The private name also changed in `test_contact_interp_feature_exclusion.py`.
+
+**Files Modified:**
+- `src/analysis/touch_analytics/non_feature_columns.py` — new
+- `src/analysis/touch_analytics/preparation/interpolation.py` — columns, clamp
+- `src/analysis/touch_analytics/preparation_pipeline.py` — docstring
+- `src/analysis/touch_analytics/representation/feature_characterization/statistical.py`, `iff_windowed_mean.py` — import
+- `src/analysis/touch_analytics/extraction_pipeline.py` — import
+- `src/analysis/touch_analytics/clustering_pipeline.py`, `src/analysis/receptive_field_mapping/pipelines/rf_cluster_pipeline.py`, `src/analysis/receptive_field_mapping/data/touch_population_data.py`, `scripts/inspect_touch_feature_ranges.py` — guard
+- `tests/test_contact_from_1khz_preparation.py`, `tests/test_contact_interp_feature_exclusion.py`, `tests/test_contact_depth_along_normal_preparation.py` (new), `tests/test_non_feature_columns.py` (new), and any fixture task 1.1 and 1.8 show as needing the twin
+
+**Dependencies:** None
+
+### Phase 2: Config, feature names, catalogue, DAG limits, tests
+**Goal:** New depth has a name, a label and its own limit; existing figure groups keep their content.
+
+- [ ] 2.1 Add new depth to the six sites, unit mm, label "Depth along normal (mm)" (Decision 10): `_feature_catalog.py:7`, `clustering_pipeline.py:60`, `rf_touch_feature_radar_pipeline.py:54`, `touch_population_explorer.py:128`, `task_detail_panel.py:79` and `rf_response_tuning_renderer.py:46`. Old depth labels are unchanged.
+- [ ] 2.2 Edit `configs/analyse_workflow_processing_dag.yaml` by ruamel round trip. New groups, leaving existing groups unchanged so their outputs stay comparable:
+  - `stimulus_render_radar.radar_groups.canonical_iff_depth_along_normal`
+  - `stimulus_compare_sessions.comparison_groups.canonical_iff_depth_along_normal`
+  - each with area, new depth and velocity under `mean_during_iff`; pressure stays in the comparison group on old depth, labelled so in its comment.
+- [ ] 2.3 Add `contact_depth_along_normal_mean` to `stimulus_response_tuning.tuning_features`, `count_category_by` (`force_metadata`, as old depth) and `secondary_color_by` (velocity).
+- [ ] 2.4 Add `cross_map_feature_grid.grid_groups.velocity_depth_along_normal_2d`, with `contact_depth_along_normal_mean: {min: 0.0, max: 40.0, step: 0.4, span: 0.8}` and the same velocity axis as `:664`. **Proposal:** 40 mm is the producer's flag limit, and 100 steps match the old grid's count. The old `{0, 10, 0.1, 0.2}` at `:663` stays. Phase 3 and Phase 6 report the share of touches above 40 mm. The task stays disabled.
+- [ ] 2.5 Update comments at `:57-62` ("five" to "six" columns).
+- [ ] 2.6 `_load_population_cache` gains `touch_features_dir`, schema version bumped (see Module Contracts).
+- [ ] 2.7 Tests.
+
+**Files Modified:**
+- The six catalogue files above
+- `configs/analyse_workflow_processing_dag.yaml`
+- `src/analysis/receptive_field_mapping/data/touch_population_data.py`
+- `tests/test_depth_along_normal_catalogue.py` (new), `tests/test_population_cache_stage3_staleness.py` (new)
+
+**Dependencies:** Phase 1
+
+### Phase 3: One-session test on ST13-01
+**Goal:** Old depth reproduces existing outputs. A scratch folder only; nothing under `4_analysed`.
+
+Scratch: `<temp folder>` if `fsutil dirty query G:` reports clean, otherwise `<REVIEW>depth_along_normal_one_session_2026-11-04\` (see Storage). Stages are called directly with scratch output folders (`run_preparation`, `run_series_transforms`, `run_feature_extraction`, `run_single_touch_rf_mapping` all take them). `precompute_forearm_slim_uv` needs an explicit `cache_path`, because its default writes beside the PLY in `3_merged` (`forearm_slim_uv.py:864-867`).
+
+- [ ] 3.1 Preflight, read-only, all 11 sessions: new columns present; `contact_depth_1khz` and new twin have the same empty rows; no row where one is 0 and the other above 0; no negative value. Flag filled only on Kinect rows. Any failure raises.
+- [ ] 3.2 Write file lists with size and time for `<DATA>4_analysed` and `<DATA>3_merged\2022-06-14_ST13-01`.
+- [ ] 3.3 Prepare, series and all ten aggregation families in scratch, with DAG options read from the committed DAG.
+- [ ] 3.4 Compare by name with `<DATA>4_analysed` on: prepared CSV, series CSV, each `<family>\2022-06-14_ST13-01_semicontrolled_touch_summary.csv` (file name corrected during Phase 1, from the listing on disk). Row count, key order, every shared column. Allowed extra columns: `contact_depth_along_normal`, its aggregations and the flags or counts on frame files. Anything else fails. Report the share of touches with new depth mean above 40 mm.
+- [ ] 3.5 **Tracing differences.** Existing outputs were built on 10-04 with older code. For each different column:
+  - Rerun the scratch stages with the same code on the pre-rerun aggregated file in `<overnight folder>\backup_before_rerun\3_merged\` (read only). This separates a data cause from a code cause.
+  - Check the aggregated backup's file time against the prepared file's time.
+  - Read the code path of that column.
+  - Write the column, size, cause and evidence into `comparison.csv`.
+- [ ] 3.6 **Stop condition.** An unexplained difference halts the rebuild. Phases 4 to 6 don't start; the finding goes to the researcher. An explained difference that changes the meaning of an old result also goes to him before Phase 4.
+- [ ] 3.7 Run the single-touch map on ST13-01 in scratch; compare per array with `<DATA>4_analysed\2_spatial\10_map_single_touch`.
+- [ ] 3.8 SLIM UV on ST13-01 in scratch with its own `slim_uv_config.yaml`; the config hash must equal the cached one. Compare the UV arrays with `<DATA>4_analysed\2_spatial\20_precompute_slim_uv`, exact then by largest difference in mm. A difference is an unexplained difference unless shown otherwise, since all map geometry downstream rests on it. Record the time.
+- [ ] 3.9 **Trace the missing frames.** The aggregated file lacks 46,614 frames (27,968 contact) that `_unified.csv` has, all at block ends. ST13-01's row count equals the backup; the cause is unknown. On ST13-01, follow frames by `(block, frame_index)` through `<sid>_unified.csv`, `blocks_merged`, `blocks_filtered`, `blocks_rf_centered`, `blocks_contact_interpolated`, the aggregated file, and name the stage that drops them and the condition. Then count per session. This doesn't block the rebuild, since old outputs were built on the same rows, unless it shows the rerun dropped them. Then it halts like 3.6. Report in Phase 6.
+- [ ] 3.10 Repeat the file lists; diff against 3.2. Any change under `4_analysed` or `3_merged` halts.
+
+**Files Modified:**
+- `scripts/check_depth_along_normal_one_session.py` — new
+
+**Dependencies:** Phase 2
+
+### Phase 4: Back up and rebuild
+**Goal:** `4_analysed` rebuilt with a verified backup and measured time. No window opens.
+
+- [ ] 4.1 Measure: `<DATA>4_analysed` is 20 GB, 15,552 files, and F: has 332 GB free (measured 2026-11-04). Repeat immediately before copying. **Raise if free space is under 3 × the size of `4_analysed`** (the copy, a rebuild of similar size, and Phase 5 tables and group maps). The factor is a proposal.
+- [ ] 4.2 Copy to `<data root>/4_analysed - backup - 2026-11-04`, same naming and whole-tree layout as `4_analysed - backup - 2026-10-02`. Raise if the destination exists. Use `robocopy /E /COPY:DAT /DCOPY:T /R:1 /W:1 /XJ`; any exit code ≥ 8 fails. File times must survive (`docs/claude/architecture.md`).
+- [ ] 4.3 Verify file count and total bytes on both sides, by Python walk. Any mismatch stops. Also write a file list with SHA-256 of `1_manual_settings`, `4_cross\10_touch_response_curves*`, `3_merged` session roots and the frozen tables.
+- [ ] 4.4 Write `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml` from the committed DAG by ruamel, with only these differences:
+
+| Tasks | Setting |
+|---|---|
+| `touch_prepare_sessions`, `touch_compute_series`, `spatial_map_single_touch`, `spatial_precompute_slim_uv`, `spatial_map_baseline`, `spatial_build_response_fields`, `spatial_extract_boundary__{radial,gradient,inflection}`, `spatial_extract_boundaries`, `spatial_compare_boundaries`, `spatial_compare_proximal_distal`, `spatial_compare_tap_stroke`, `spatial_extract_rf_profiles`, `stimulus_extract_features`, `stimulus_render_radar`, `stimulus_compare_sessions`, `stimulus_response_tuning`, `stimulus_response_instruction_tuning`, `cross_render_sessions` | `enabled: true`, `force_processing: true`, `bypass: false` |
+| `spatial_set_camera`, `spatial_configure_slim_uv`, `spatial_configure_stroke_axis`, `spatial_tune_rf_contours` | `enabled: true`, `bypass: true`; `interactive: false` where the option exists. Bypass makes the runner skip the flow, so no window can open |
+| `touch_summarize_blocks` and all out-of-scope tasks, including `cross_touch_response_curves` | `enabled: false` |
+
+  Before running: bypass does no file check, so a preflight confirms that `1_manual_settings` has camera, stroke axis, SLIM config and tuned contour files for all 11. Boundaries read tuned JSONs independently of the flag (`analysis_workflow_processing.py:652,671`).
+- [ ] 4.5 Print the DAG plan's statuses and confirm every row above is as intended, and `input_count` is 11. `discover_input_items` skips a session silently, so raise unless exactly the 11 are found.
+- [ ] 4.6 Run `scripts/analysis_workflow_processing.py` with the rebuild config (`args.dag_config`, `:1919-1925`) in env `social-touch-analysis`, as a background process at Idle priority (PowerShell `PriorityClass = 'Idle'` on the started process; children inherit). No worktree, so import shadowing does not apply. Log start, end, per-task time from the run's events, and peak Python process count sampled every 60 s. If peak exceeds 12, stop and lower it. Handover's 1 to 1.5 h is unmeasured; the measured time replaces it.
+- [ ] 4.7 Exit code must be 0 and every enabled task completed. Each expected output is newer than the run's start, listed by `LAYOUT` folder.
+- [ ] 4.8 Run the viewers DAG with only `explore_precompute_caches` enabled (`max_workers: 1`). Viewer tasks stay disabled, so no window opens. Playback and population caches rebuild when next loaded; those built during the run are checked to hold `contact_depth_along_normal_mean` where features are present.
+- [ ] 4.9 Compare with the backup, per session: old-named columns of `3_stimulus\10_extract_features`, arrays of `10_map_single_touch`, `20_precompute_slim_uv`, `40_build_response_fields`, boundary outputs. **Map values are expected unchanged, and this is what verifies it.** Any difference: stop before Phase 5, and trace it as in 3.5.
+- [ ] 4.10 Re-hash the protected list of 4.3; any change stops.
+
+**Files Modified:**
+- `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml` — new
+- `scripts/compare_analysed_with_backup.py` — new, used by 4.3, 4.9, 4.10
+
+**Dependencies:** Phase 3 passed
+
+### Phase 5: New-depth curves in new folders
+**Goal:** The 13 outcomes on new depth, kept and excluded, with no existing folder or table changed.
+
+Script folder: `<INV>stats_design\touch_response_curves_input_depth_along_normal\` (`code\`, `logs\`, `README.md`). Groups: `<INV>moving_window_k30_fullrange\similarity_boxes_depth_along_normal\` and `..._groups\`, and each with `_flagged_excluded`. Results: `<DATA>4_analysed\4_cross\10_touch_response_curves_depth_along_normal\`, `10_touch_response_curves_map_outcomes_depth_along_normal\`, and each with `_flagged_excluded`. Inputs reused by hash: `touch_response_curves_input\touch_table_7156.csv`, `touch_response_curves_input_fall_speed\per_tap_fall_speed.csv`, `touch_response_curves_input_contact_speed\per_stroke_contact_speed.csv`.
+
+- [ ] 5.1 `dn1_touch_depth.py`: from rebuilt series CSVs, per touch of the 7156, on the integer key: `touch_depth` recomputed, `touch_depth_along_normal`, both also excluding flagged rows, `n_contact_frames`, `n_flagged_frames`. **Control:** recomputed old depth reproduces frozen `touch_depth` on all 7156, or the difference halts this phase. Count touches containing a flagged frame per neuron × contact type (Decision 2) and print before anything else.
+- [ ] 5.2 `dn2_valid_groups.py`: valid touches by the new rule; compare with `similarity_boxes_contact_speed_groups\valid_touches.csv`, printing each gained or lost touch. Report the count; no count is expected in code. Boxes come from `fs2_valid_groups.build` unedited, with ±25 mm/s, ±0.5 mm, ±100 mm², overlapping at half a width, and no minimum. Print groups and boxes under 10 touches.
+- [ ] 5.3 Check, by following imports, what `valid_touch_rebuild`, `stg_common` and `vt_compute` read from the data root. Expect the frozen per-touch matrices. Phase 4's unchanged maps are what makes them still valid; if any of these reads a rebuilt file, confirm it was unchanged.
+- [ ] 5.4 `dn3_perimeters.py`: if the valid list is identical to the current 7145, reuse `refs_masks_contact_speed.npz` by hash with no perimeter change, and assert firing columns equal the contact-speed table. If different, rebuild following `cs3_perimeters.py`, with its controls; report neurons affected, as perimeters are known to be fragile (ST18-01, ST13-02, ST14-04, ST13-01). Write `touch_table_depth_along_normal_<n>.csv` and its `.sha256`, mode `x`.
+- [ ] 5.5 `dn4_group_maps.py`, following `cs4_group_maps.py`: references, group maps, 6 map outcomes, `median_depth_along_normal`. Maps with the same members are read from existing caches by hash. Up to 12 workers, Idle priority. Time unmeasured: the last run took 2146 s for 2400 new maps, and new depth's wider range is likely to create more groups (plausible). Run `sample` first and print an estimate.
+- [ ] 5.6 Excluded variant: repeat 5.2 to 5.5 with `touch_depth_along_normal_flagged_excluded`. A touch whose every contact row is excluded has no depth and is invalid; it is counted and named. Whole touches are not otherwise removed.
+- [ ] 5.7 Configs, by copying contact-speed ones with ruamel, new file names: `touch_response_curves_depth_along_normal.yaml`, `touch_response_group_curves_depth_along_normal.yaml`, `touch_response_figures_depth_along_normal.yaml`, and `touch_response_curves_depth_along_normal_flagged_excluded.yaml`, `touch_response_group_curves_depth_along_normal_flagged_excluded.yaml`. Depth keys name the new columns. New SHAs, counts, `expected_blank` and `n_groups` come from 5.4 and 5.5. Figure text must state: curves use new depth; map weighting and perimeters use old; pressure and MOS use old; new depth is overlap between rigid models. Figure example numbers are from this run.
+- [ ] 5.8 Run `scripts/run_touch_response_curves.py <folder> --config ...` and `scripts/run_touch_response_group_curves.py run <folder> --config ... --workers 10`, seed 20261101. These two folders are not in `output_dirs.LAYOUT`, as with `*_contact_speed` (state file item 16). The existing-output check must not need forcing: new folders.
+- [ ] 5.9 Build the gallery for the kept variant in `<REVIEW>touch_response_curves_gallery_2026-11-02\all_13_outcomes_depth_along_normal\` via `TOUCH_RESPONSE_FIGURE_SETTINGS`. Claim check and sentence check must pass. The excluded variant gets tables and sentences only.
+- [ ] 5.10 Re-hash frozen tables and the 13 pinned inputs; run `tests/test_firing_results_unchanged.py`.
+
+**Files Modified:**
+- 5 new YAML configs in `configs/`
+- `tests/test_depth_along_normal_configs.py` — new
+- Outside the repository: only the new folders named above
+
+**Dependencies:** Phase 4 passed
+
+### Phase 6: Old-against-new report
+**Goal:** Answer each question per neuron × contact type, tied to a file and a worked example.
+
+Folder: `<REVIEW>depth_along_normal_report_2026-11-04\`, with `README.md`, tables and `code\dn7_report.py`. Reads tables only; computes no fit. Plain words, no internal labels, every path absolute. No statement about kinds of neuron.
+
+Required statements, at the top:
+- "New depth is overlap between rigid models, not how far the skin was pressed."
+- "Curves use new depth. Map weighting and perimeters use old depth."
+- "Pressure and MOS use old depth."
+
+| Q | Question | File | Content |
+|---|---|---|---|
+| 1 | Does old depth reproduce? | `q1_old_depth_reproduction.csv` | Touches compared, equal, largest difference; ST13-01 trace from Phase 3; backup comparison from 4.9 |
+| 2 | How much is flagged? | `q2_flagged.csv` | Per neuron × contact type: contact frames, flagged frames, share, touches, touches containing a flagged frame, touches losing all rows, per reason. Totals on 7145, 7156 and aggregated against `_unified.csv`, explaining why 0.73%, 0.92% and 1.45% differ |
+| 3 | How strongly are depth and area linked? | `q3_depth_area_association.csv` | Per neuron × contact type: `n`, Spearman ρ old and new, Pearson on mm, "strong" marked *(proposal)*. List of those at or above the threshold, with the rank follow-up proposed |
+| 4 | How many boxes fall under 10 touches? | `q4_boxes_under_10.csv` | Per neuron × contact type, boxes and distinct groups, old and new; new total. States no box was removed |
+| 5 | How do the curves change? | `q5_curves_old_new.csv`, `q5_flagged_kept_excluded.csv` | Per neuron × contact type × outcome × dimension: shape, fit, prediction under old, new kept, new excluded. Tally of highest dimension. Curves of velocity and area are listed separately, since touch lists and boxes can move them |
+| 6 | How many valid touches? | `q6_valid_touches.csv` | Counts against 7145, and each gained or lost touch |
+| 7 | Where do the missing frames go? | `q7_missing_frames.csv` | From 3.9 |
+| 8 | What did the rebuild take? | `q8_run.csv` | Measured time, peak workers, per-task time, against the handover's estimate |
+
+Worked examples in the README:
+- **Extreme:** ST14-02, block 2, trial 3, touch 11, frame 879: old 10.59 mm, new 39.63 mm, not flagged. **This is extreme**; the typical whole-hand largest gap is 13.3 mm (subagent recheck). Show the same touch's frames from `series_augmented.csv`, then its touch depth under both.
+- Q3 and Q5: one neuron × contact type each, with the row quoted and its file.
+
+- [ ] 6.1 Write `dn7_report.py`; every printed number is read from a table.
+- [ ] 6.2 Write `README.md` and tables.
+- [ ] 6.3 A fresh subagent recomputes five numbers chosen at random from the source tables.
+- [ ] 6.4 Update docs (Documentation Plan). Move this plan to `active/` at branch opening and to `completed/` at finish.
+
+**Files Modified:**
+- `docs/touch_response_curves/README.md`, `docs/development/plans/active/touch-response-curves-state.md`, `docs/claude/architecture.md`
+
+**Dependencies:** Phase 5
+
+---
+
+## Testing Plan
+
+### Unit Tests
+- [ ] `test_non_feature_columns.py`: each new column produces no aggregation in `StatisticalExtractor`, `_extract_statistical_batch` or the IFF-windowed path; `implausible_geometry_reasons` as all-empty float produces none; existing `contact_depth_mean` still produced.
+- [ ] The guard raises on `implausible_geometry_mean`, `contact_depth_along_normal_no_value_count_max`; passes `contact_depth_along_normal_mean`, `contact_depth_mean`.
+- [ ] `test_contact_depth_along_normal_preparation.py`, known answers:
+  - Twin overwrites new depth, empty rows stay empty, twin dropped.
+  - Missing new twin raises, naming it.
+  - `contact_from_1khz: false` interpolates it linearly; twin excluded from features.
+  - Zero row stays 0.
+- [ ] Clamp: negative `contact_depth_1khz` sets depth, area and new depth to 0 (extends the case at `test_contact_from_1khz_preparation.py:161`); negative new depth raises and leaves no output.
+- [ ] Old depth output identical with and without the new columns on a fixture; pressure and MOS values unchanged when new depth is changed (Decision 1).
+- [ ] `resolve_contact_from_1khz` still refuses other keys.
+- [ ] `test_depth_along_normal_catalogue.py`: all six sites name it; the DAG parses with ruamel; `contact_depth_mean` limit at old values; new limit distinct.
+- [ ] `test_population_cache_stage3_staleness.py`: newer stage-3 CSV gives a miss; older gives a hit; old schema version gives a miss.
+- [ ] `test_depth_along_normal_configs.py`: each new config loads with the strict reader; depth keys name new columns; the diff from contact-speed configs touches only allowed keys; hashes match the files; existing configs carry their original SHAs.
+
+### Integration Tests
+- [ ] A synthetic session through prepare, series and extraction: expected `contact_depth_along_normal_mean` equals old-rule arithmetic with a 0 per no-contact frame.
+- [ ] Existing curve integration tests on the shipped configs pass unchanged.
+- [ ] Full suite against the baseline of 1.1: no new failure.
+
+### Manual Verification
+- [ ] Phase 3 `comparison.csv` read in full.
+- [ ] A window count of zero during the rebuild, confirmed from the run log with no GUI task started.
+- [ ] Gallery opened once; figures state new depth.
+- [ ] Report recheck, 6.3.
+
+### Edge Cases
+- [ ] Touch with one Kinect row: new depth treated as old.
+- [ ] Touch where every contact row is excluded: blank, invalid, counted.
+- [ ] A session with no flagged frame: reasons column all empty.
+- [ ] Filled row between flagged and unflagged Kinect rows: excluded.
+- [ ] Neuron × contact type with constant depth: ρ not computable, reported so.
+- [ ] Touch mean above the 40 mm limit: reported, not clipped.
+
+---
+
+## Documentation Plan
+
+- [ ] `docs/touch_response_curves/README.md`: new depth runs, what uses which depth.
+- [ ] `docs/development/plans/active/touch-response-curves-state.md`: inputs table and current results.
+- [ ] `docs/claude/architecture.md`: non-feature column module; 9_viewer versus sidecar caches.
+- [ ] `touch_response_curves_input_depth_along_normal\README.md`: definitions, counts, controls, in the style of the contact-speed README.
+- [ ] Inline comments: why new depth stays out of the clamp mask.
+- [ ] Top-level `README.md`, `CLAUDE.md`: no change needed. No new command for regular users.
+
+---
+
+## Rollback Plan
+
+**Hard limit.** `<overnight folder>\backup_before_rerun\` must not be written to or deleted, in any phase or rollback. Read only.
+
+1. **Code:** revert the phase's commit on `feature/contact-depth-along-normal`, or abandon the branch. Base branch is untouched.
+2. **Before Phase 4:** nothing in the data root has changed. Delete the scratch folder if wanted.
+3. **After Phase 4:** restore from `<DATA>4_analysed - backup - 2026-11-04` by `robocopy /MIR /COPY:DAT /DCOPY:T`, keeping file times, then verify count and bytes. Before mirroring, confirm the backup's verification record exists. Restored file times are older than `3_merged`, so stages read as stale again. This is expected; any later run rebuilds them.
+4. **After Phase 5:** delete only the new folders named in Phase 5. Existing folders and tables are byte-checked and unaffected.
+5. **Data considerations:** no migration. `3_merged` isn't changed by this plan. To roll back `3_merged` itself, use the producer's `ROLLBACK.md`, which is a separate decision. After that the code from this branch would raise on the missing twin, as intended.
+
+---
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Old features don't reproduce because code moved since 10-04 | Med | High | Stop condition 3.6; trace on backup input (3.5) |
+| SLIM UV rerun isn't identical, moving all map geometry | Med | High | Measured on ST13-01 before any rewrite (3.8); stop if unexplained |
+| SLIM fails on a session (earlier failure on ST13-02) | Low | High | Per-session configs; task failure gives exit 1; backup holds the old cache |
+| Bypass vouches for a manual file that is missing | Low | High | Preflight in 4.4 |
+| Force rewrites something outside scope | Low | Med | Protected file hashes before and after (4.3, 4.10) |
+| Valid list changes and flips fragile perimeters | Med | Med | Reported per neuron, with the known fragile ones named; controls from `cs3` |
+| New depth's range multiplies groups, and map time grows | High | Med | Time sample first (5.5); same-member maps reused; 12 workers |
+| Boxes under 10 touches give weak curves | High | Med | Count reported (Decision 7); nothing filtered |
+| A reader expects a fixed depth range elsewhere | Med | Low | Old figures stay on old depth; new limit is its own, labelled a proposal |
+| New depth read as indentation | Med | High | Required statements in the report and figure text; the label says depth, so the figure text must carry the caveat |
+| Placement error drives new depth (plausible, per the handover, about half of fingertip and three quarters of whole-hand overlap) | Med | High | Stated in the report; flags reported both ways; not "improved" force curves |
+| Slope inflation on curved arm (1 mm at 80° read 3.53 mm on a synthetic cylinder) | Med | Med | Stated in the report; depth-area association shown (Q3) |
+| Stale population cache missing new features | Med | Med | Cache check extended and version bumped (2.6) |
+| Disk short during the rebuild | Low | High | Free space raise before copying (4.1) |
+| PC needed during long runs | Med | Low | Idle priority, ≤ 12 workers |
+
+---
+
+## Timeline
+
+| Phase | Estimated Effort | Dependencies |
+|---|---|---|
+| Phase 1 | Half a day of agent work | None |
+| Phase 2 | 2 hours | Phase 1 |
+| Phase 3 | 1 to 2 hours running, more if differences need tracing; SLIM time unmeasured | Phase 2 |
+| Phase 4 | Copy under 1 hour for 20 GB (estimate); rebuild **unmeasured** (handover's 1 to 1.5 h is unmeasured, and does not include SLIM reruns) | Phase 3 |
+| Phase 5 | Hours; group maps unmeasured, measured by sample at 5.5 | Phase 4 |
+| Phase 6 | Half a day | Phase 5 |
+
+---
+
+## References
+
+- Handover: `<overnight folder>\HANDOVER_for_analysis_repo.md`; `rerun-handover.md`, `rerun_verify_flagged.csv`, `ROLLBACK.md` in the same folder.
+- Curve state: `docs/development/plans/active/touch-response-curves-state.md`, `touch-response-curves-handoff-2026-11-03.md`.
+- Contact-speed input method: `<INV>stats_design\touch_response_curves_input_contact_speed\README.md`.
+- Depth code check: `<REVIEW>depth_force_investigation_2026-11-03\touch_depth_code_check\README.md`.
+- Producing code: branch `feature/contact-depth-fixed-direction`, worktree `<projects folder>\social-touch-depth-wt`. Not merged or pushed.
+- Guides: `<claude config folder>` 01, 02, 03, 05. Repo rules: `docs/claude/fail-fast-pipeline.md`, `docs/claude/yaml-handling.md`, `docs/claude/authorship.md`.
