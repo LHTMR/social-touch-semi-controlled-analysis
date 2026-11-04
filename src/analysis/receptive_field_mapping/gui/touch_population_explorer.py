@@ -127,6 +127,7 @@ _FEATURE_UNITS: dict[str, str] = {
     "area": "mm²",
     "contact_depth": "mm",
     "contact_depth_along_normal": "mm",
+    "contact_depth_along_normal_unflagged": "mm",
     "depth": "mm",
     "distance": "mm",
     "radius": "mm",

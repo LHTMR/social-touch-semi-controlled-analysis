@@ -78,6 +78,7 @@ _CHECKLIST_UNIVERSES: dict[str, list[str]] = {
         "hand_velocity_amplitude_mean",
         "contact_depth_mean",
         "contact_depth_along_normal_mean",
+        "contact_depth_along_normal_unflagged_mean",
         "hand_velocity_signed_mean",
     ],
 }

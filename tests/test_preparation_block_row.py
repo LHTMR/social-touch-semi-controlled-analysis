@@ -52,6 +52,7 @@ def _aggregated(n_per_block: int = 10) -> pd.DataFrame:
             "time_nerve": np.arange(n_per_block) * 0.001,
             "contact_depth": np.where(touch > 0, 1.0, 0.0),
             "contact_depth_along_normal": np.where(touch > 0, 3.0, 0.0),
+            "implausible_geometry": np.zeros(n_per_block),
             "contact_points": ["[]"] * n_per_block,
             "contact_points_is_interpolated": [False] * n_per_block,
             "frame_index": np.arange(n_per_block),

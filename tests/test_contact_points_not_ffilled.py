@@ -52,6 +52,7 @@ def _session() -> pd.DataFrame:
         "contact_detected": _sparse([0.0, 1.0, 1.0]),
         CONTACT_POINTS_COL: _sparse(["[[1, 2.0]]", "[[3, 4.0]]", "[[5, 6.0]]"]),
         "contact_points_is_interpolated": [False] * N,
+        "implausible_geometry": _sparse([0.0, 0.0, 0.0]),
     }
     for col in ("contact_depth", "contact_depth_along_normal", "contact_area",
                 "contact_location_x", "contact_location_y", "contact_location_z"):

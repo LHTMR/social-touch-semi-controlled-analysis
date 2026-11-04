@@ -14,7 +14,7 @@ Repo-relative paths are under `<repo>\`. `<DATA>` is `<data root>/`. `<REVIEW>` 
 
 **What:** Carry `contact_depth_along_normal` through this repository beside the old `contact_depth`, rebuild `<DATA>4_analysed`, and fit the touch response curves on new depth in new folders.
 **Why:** Old nearest-surface depth stops following the hand above about 5 mm, so curves on depth may be reading a saturated measure.
-**How:** Extract the new depth at prepare with the same 1 kHz treatment as the old, keep flags and counts out of features, test on ST13-01 in a scratch folder, back up, rebuild with the DAG runner, rebuild the curve inputs outside the frozen tables, and report old against new per neuron × contact type.
+**How:** Extract the new depth at prepare with the same 1 kHz treatment as the old, write a second column with the rows that depend on a flagged frame emptied, keep flags and counts out of features, test on ST13-01 in a scratch folder, back up, rebuild with the DAG runner, rebuild the curve inputs outside the frozen tables, and report old against new per neuron × contact type.
 
 New depth is overlap between rigid models, not how far the skin was pressed. No text produced by this plan may say otherwise.
 
@@ -41,6 +41,7 @@ None of these is on the current 7145 valid touches. Phase 6 computes that figure
 1. Add new depth under its own name through prepare, series and feature extraction.
 2. Keep `implausible_geometry`, `implausible_geometry_reasons`, both `_count` columns and `contact_depth_along_normal_1khz` out of features, under one shared definition.
 3. Name new depth in catalogues, labels and DAG feature lists; give it its own DAG limit.
+3b. Add `contact_depth_along_normal_unflagged`, always produced at prepare, selected only by naming it in a consumer's config (Decision 11).
 4. Test on ST13-01 in a scratch folder, with a stop condition.
 5. Back up and rebuild `4_analysed`; measure the time.
 6. Fit new-depth curves in new folders, both with flagged frames kept and excluded.
@@ -73,6 +74,11 @@ Taken by the researcher on 2026-11-04. Not reopened by this plan.
 8. Flagged-excluded runs remove flagged rows from new depth only. Area and velocity keep them, so any difference between the two runs comes from depth alone. A touch is dropped only if all its contact rows are excluded.
 9. The maps and the forearm flattening are rebuilt, after the ST13-01 test in Phase 3.
 10. The figure label is "Depth along normal (mm)". Figure text states it is overlap between rigid models, not how far the skin was pressed.
+11. Added 2026-11-04 during implementation. New column `contact_depth_along_normal_unflagged`, always produced at prepare, per block, in both the `contact_from_1khz` true and false paths. It is selected by naming it in a consumer's config, like old versus new depth; there is no on/off setting and no new `preparation` key.
+   - `contact_depth_along_normal` keeps every value, flagged or not, and stays the depth used by default. The new column changes nothing unless a config names it. `contact_depth`, area, velocity, pressure and MOS are untouched.
+   - The column equals new depth except on rows excluded with flagged frames (Definitions), which are empty whether their value is zero or not, so flagged no-contact frames also leave the mean. This refines Decision 8: rows go from depth only, and a flagged no-contact 0 goes with them. Rows that have no number stay empty, and rows never bridge two blocks.
+   - A missing `implausible_geometry` raises. A flag other than 0, 1 or empty raises. A touch with every row excluded gets an empty `_mean`, never 0.
+   - It produces `contact_depth_along_normal_unflagged_<agg>` in every family, so it stays out of the non-feature set. Its figure label is "Depth along normal, flagged ignored (mm)". No default radar, comparison or tuning group names it.
 
 The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at Idle priority.
 
@@ -84,7 +90,7 @@ The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at I
 ## Success Criteria
 
 - [ ] No column named `implausible_geometry*`, `*_no_value_count*`, `*_incomplete_count*` or `*_1khz*` appears in any file under `<DATA>4_analysed\3_stimulus\10_extract_features\`.
-- [ ] `contact_depth_along_normal_<agg>` appears in every aggregation family.
+- [ ] `contact_depth_along_normal_<agg>` and `contact_depth_along_normal_unflagged_<agg>` appear in every aggregation family.
 - [ ] ST13-01: every old feature value equals existing `4_analysed`, or each difference has a traced cause written down. Writing nothing under `4_analysed` is shown by a before-and-after file list.
 - [ ] Backup verified: same file count and total bytes as `4_analysed`; free space checked first.
 - [ ] Rebuild exit code 0, 11 sessions, wall-clock time recorded.
@@ -99,8 +105,9 @@ The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at I
 - **Old depth:** `contact_depth`, nearest-surface, overwritten by `contact_depth_1khz` at prepare.
 - **New depth:** `contact_depth_along_normal`, overwritten by `contact_depth_along_normal_1khz` at prepare. Overlap between rigid models along one direction per scan.
 - **Non-feature column:** a numeric or text column of the prepared or series CSV that must never produce `<col>_<agg>`. The set lives in one module (Technical Design).
-- **Flagged frame:** a Kinect frame with `implausible_geometry == 1`. Verified on ST13-01 and ST14-02: the flag is filled only on Kinect rows (10646 and 14870 rows), and empty on rows between.
-- **Row excluded with flagged frames:** a flagged Kinect row, or a filled 1 kHz row between two Kinect rows where at least one is flagged, since its value depends on the flagged value. Rows with no number stay as they are.
+- **Flagged frame:** a Kinect frame with `implausible_geometry == 1`. Verified on all 11 sessions: the flag is filled on every Kinect row and only there (equal to the rows holding `frame_index`, 10646 on ST13-01 and 14870 on ST14-02), and empty on rows between.
+- **Row excluded with flagged frames:** a flagged Kinect row, or a filled 1 kHz row between two Kinect rows of its own block where at least one is flagged, since its value depends on the flagged value. A value of 0 is excluded like any other. Rows with no number stay as they are. This is the one definition; the one implementation is `rows_excluded_with_flagged_frames` in `preparation/flagged_frames.py`.
+- **New depth, flagged ignored:** `contact_depth_along_normal_unflagged`, equal to new depth except empty on rows excluded with flagged frames. Its touch depth is `contact_depth_along_normal_unflagged_mean`, empty if every row of the touch is excluded. Named `touch_depth_along_normal_flagged_excluded` in the curve tables.
 - **Touch containing a flagged frame:** a touch with at least one flagged Kinect row.
 - **Touch depth:** mean of rows holding a number in the series CSV, grouped on `(block_order_id, trial_id, single_touch_id)`, as `<col>_mean`. These are contact rows plus one 0 per no-contact frame (`depth_force_investigation_2026-11-03\touch_depth_code_check\README.md`). The docstring of `export_touch_features.py` says "mean over contact frames", which that check found wrong.
 - **Valid touch, new-depth runs:** `touch_depth_along_normal > 0`, `touch_area > 0`, velocity above 0, velocity being tap fall speed or stroke contact speed. Same rule as `valid_touch_rebuild.py:146` with depth swapped. The count is measured, not assumed; today it is 7145 of 7156 on old depth.
@@ -117,6 +124,8 @@ The PC is free for the rebuild. CPU rule: total workers ≤ 12 of 16 cores, at I
 **System class (guide 01):** a file-based batch pipe-and-filter ETL under a DAG runner, with a sandbox stage outside the repository for the curves. No streaming, no warehouse.
 
 **Prepare.** `contact_depth_along_normal` joins `CONTACT_1KHZ_BASE_COLUMNS` and `INTERPOLATED_COLUMNS` in `interpolation.py`. This gives identical treatment by construction: same `_1khz` overwrite, same `NaN` rows, same strict raise on a missing twin (`:238-244`), same skip at interpolation, and `CONTACT_1KHZ_COLUMNS` then excludes the twin from features automatically (`statistical.py:38`). No new `preparation` key is added; `:216` stays strict with one allowed key. New depth is not optional, and a session without it raises.
+
+**New depth, flagged ignored (Decision 11).** `prepare_touch_columns` computes the excluded rows from the session as read, then adds the column last, from the final new depth, so it follows the clamp and both 1 kHz paths share one rule. The column is not in `INTERPOLATED_COLUMNS` and has no twin. Measured on all 11 sessions: each block is one run of rows with `time` strictly increasing; Kinect rows are 33 or 34 rows apart; `implausible_geometry` is filled exactly where `frame_index` is; and every filled row lies on the straight line between the Kinect rows either side of it (largest error 1.4e-14 mm, over all filled rows), so neighbouring Kinect rows are exactly what a filled value depends on. No preparation or series step drops the flag (shown by test on a synthetic session; the real series CSVs are only rebuilt in Phase 4). Because the rule rests on this order, a `time` that does not increase inside a block raises.
 
 **The clamp (`interpolation.py:188-197`): applies to new depth by following old, and new depth does not feed it.**
 - *Premise:* the mask decides when both `contact_depth` and `contact_area` go to 0 together. Comparing means is only sound when zeroed rows match.
@@ -145,7 +154,7 @@ Chosen: move the set to `touch_analytics/non_feature_columns.py`, public, and ad
 
 **Curves.** Depth reaches the curves from `<INV>stats_design\touch_response_curves_input\touch_table_7156.csv`, a frozen table, then `touch_response_curves_input_fall_speed`, then `touch_response_curves_input_contact_speed`. Following that practice, a new sandbox folder holds numbered scripts that import the earlier builders unedited (`fs2_valid_groups.build`, `valid_touch_rebuild`, `vt_compute`). No code in the repository reads depth by name: `grep` in `src/analysis/touch_response_curves` finds only config-driven use, so **new configs alone switch the depth dimension**. Consistent with the sandbox phase (`touch-curves-sandbox-phase` memory), no repository builder is written. Printed numbers must still be right.
 
-The new table keeps `touch_depth` (old) and adds `touch_depth_along_normal`, and the excluded variant's table holds `touch_depth_along_normal_flagged_excluded`. Velocities come from existing tables, pinned by hash.
+The new table keeps `touch_depth` (old) and adds `touch_depth_along_normal`, and the excluded variant's table holds `touch_depth_along_normal_flagged_excluded`, read from `contact_depth_along_normal_unflagged_mean`. No sandbox script applies the flag rule itself. Velocities come from existing tables, pinned by hash.
 
 **Rebuild.** The default DAG cannot rebuild, a finding that changes this plan's scope (Corrections item 5). A separate config, committed for provenance, is used: `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml`. Its name deliberately does not match `analyse_workflow*_dag.yaml`, so the DAG wiring tests that glob on that pattern do not treat it as a shipped config.
 
@@ -189,6 +198,10 @@ Locations confirmed as cited: `statistical.py:15-45`, `:64-68`; `extraction_pipe
 | Filter on summary readers rather than raising | Never fails | A silent fallback, forbidden by `docs/claude/fail-fast-pipeline.md` | Rejected |
 | Edit the committed DAG for the rebuild | One file | Mixes GUI state with a one-off run | Rejected |
 | Rely on file times without forcing | Skips fresh work | A partial skip is hard to see (KB §5: oldest output against newest input) | Rejected |
+| Flag rule only in the curve sandbox (`dn1`) | Pipeline stays as it was | The rule is out of reach of radar, comparison and tuning, and would need repeating there | Rejected |
+| Flag-ignoring column, always produced, selected by name (Decision 11) | One definition at prepare; both depths visible; same choice mechanism as old and new | One more column in every prepared, series and summary file | **Chosen** |
+| On/off setting or new `preparation` key for flags | One value in the column at a time | One name would hold two meanings, as with `depth_source` | Rejected |
+| Empty only non-zero rows, keeping flagged no-contact zeros | Fewer rows move | A zero from a flagged frame would stay in the mean | Rejected (Decision 11) |
 | Rewrite frozen tables and pinned SHAs | Fewer folders | Breaks the record and `test_firing_results_unchanged.py` | Rejected |
 | Add curve folders to `LAYOUT` | Tracked | `analysed_dir` isn't used by these runs; earlier `*_contact_speed` folders aren't listed either (state file item 16) | Deferred |
 | Restore PLY file times instead of rerunning SLIM | No recompute | Writes into `3_merged`, and hides that the check fired | Rejected |
@@ -210,17 +223,19 @@ No approach rejected in the notes overlaps this work.
 
 **Guide 03.** Every run records code commit, config, input SHA-256 and seed (`seed: 20261101`, as the current configs). Associations are effect sizes with `n`, no p-value battery, so no multiple-comparison correction is needed. Zero and absent stay distinct: 0 means no contact and blank means no value. Dropped units are counted, never silently removed. A neuron × contact type whose ρ can't be computed is reported as not computable with its reason. Spearman uses average ranks for ties.
 
-**Guide 05.** One definition for one piece of knowledge. No speculative switch: no `depth_source`, no flag filter in the pipeline, no new preparation key. Tests are pinned on known answers.
+**Guide 05.** One definition for one piece of knowledge. No speculative switch: no `depth_source`, no on/off setting for flags, no new preparation key. The flag rule is written once, at prepare, and every later reader takes the resulting column. Tests are pinned on known answers.
 
-**Fail-fast.** Missing twin, negative new depth, unknown key, hash mismatch and summary columns that should not exist all raise. No version detection for old files: fixtures are updated and code is unconditional.
+**Fail-fast.** Missing twin, negative new depth, missing or invalid `implausible_geometry`, `time` out of order inside a block, unknown key, hash mismatch and summary columns that should not exist all raise. No version detection for old files: fixtures are updated and code is unconditional.
 
 ### Architecture & Module Contracts
 
 | Module / layer | Responsibility | Inputs → Outputs | Must NOT know about |
 |---|---|---|---|
 | `touch_analytics/non_feature_columns.py` (new) | The set of non-feature frame columns; guard on summaries | Column names → `FRAME_NON_FEATURE_COLUMNS`; `raise_on_non_feature_summary_columns(columns, where)` raises `ValueError` | File paths, DAG, pandas frames |
-| `preparation/interpolation.py` | Same treatment for new and old depth | Session frame → filled frame | Features, flags, curves |
+| `preparation/flagged_frames.py` (new) | The one rule for rows excluded with flagged frames; raises on a missing or invalid flag or out-of-order rows | Session frame → bool Series | Any contact column, features, curves |
+| `preparation/interpolation.py` | Same treatment for new and old depth; adds the flag-ignoring column | Session frame → filled frame | Features, how the flag rule works, curves |
 | `feature_characterization/statistical.py`, `iff_windowed_mean.py`, `extraction_pipeline.py` | Aggregate numeric columns | Series frame → per-touch rows; import the set | What each excluded column means |
+| `rendering/depth_along_normal_caveat.py` (new) | The rigid-model statement on any figure showing depth along the normal | Figure, shown names → text added or figure left alone | Which pipeline called it, data |
 | `scripts/check_depth_along_normal_one_session.py` (new) | Run prepare, series, features, one map and SLIM in scratch; compare | Session, scratch dir → `comparison.csv`, `writes_check.csv` | Curves. Refuses a scratch dir inside `<DATA>4_analysed` |
 | `configs/analyse_workflow_processing_rebuild_2026-11-04.yaml` (new) | One run's toggles | Read by the runner | Not read by the GUI list |
 | `<INV>stats_design\touch_response_curves_input_depth_along_normal\code\dn*.py` (new, outside the repository) | Touch depth, valid list, boxes, group maps, tables, report | Rebuilt series CSVs, frozen velocity tables → new tables, group outcomes | Must not write to any existing input or result folder |
@@ -273,7 +288,7 @@ Commits are authored solely by the repository author, with no `Co-Authored-By` t
 
 - [x] 2.1 Add new depth to the six sites, unit mm, label "Depth along normal (mm)" (Decision 10): `_feature_catalog.py:7`, `clustering_pipeline.py:60`, `rf_touch_feature_radar_pipeline.py:54`, `touch_population_explorer.py:128`, `task_detail_panel.py:79` and `rf_response_tuning_renderer.py:46`. Old depth labels are unchanged.
   - *Note:* only two of the six hold a label, the radar and tuning-renderer maps. The explorer holds the unit. The other three hold the name. The session comparison imports the radar map.
-  - *Gap, not closed here:* Decision 10 and the Risks table say figure text carries the rigid-model caveat, and only task 5.7 adds it, for the curve figures. Radar, session-comparison and tuning figures will show the label alone. No task covers them.
+  - *Gap, not closed here:* Decision 10 and the Risks table say figure text carries the rigid-model caveat, and only task 5.7 adds it, for the curve figures. Radar, session-comparison and tuning figures will show the label alone. No task covers them. *Closed in Phase 2b.*
 - [x] 2.2 Edit `configs/analyse_workflow_processing_dag.yaml` by ruamel round trip. New groups, leaving existing groups unchanged so their outputs stay comparable:
   - `stimulus_render_radar.radar_groups.canonical_iff_depth_along_normal`
   - `stimulus_compare_sessions.comparison_groups.canonical_iff_depth_along_normal`
@@ -297,15 +312,53 @@ Commits are authored solely by the repository author, with no `Co-Authored-By` t
 
 **Dependencies:** Phase 1
 
+### Phase 2b: Flag-ignoring depth column
+**Started:** 2026-11-04 09:47
+**Completed:** 2026-11-04 10:41
+**Goal:** `contact_depth_along_normal_unflagged` exists beside new depth under one rule (Decision 11), with no change to any other column and no default group naming it.
+
+- [x] 2b.1 Verify the row order the rule depends on, read-only, all 11 sessions.
+  - *Result:* each block is one run; `time` strictly increases inside a block and is never empty; Kinect rows are 33 or 34 rows apart; `implausible_geometry` is filled exactly where `frame_index` is, holding only 0 or 1; no filled row lacks a Kinect row on either side; all filled rows lie on the line between those two Kinect rows (largest error 1.4e-14 mm).
+  - *Note:* a flagged Kinect row can hold no number at 1 kHz: 224 rows across 8 sessions, none on ST13-01. So flagged frames and emptied flagged rows are separate counts in Q2.
+  - *File:* `<scratchpad>`.
+- [x] 2b.2 Add `preparation/flagged_frames.py` with `rows_excluded_with_flagged_frames`. It raises on a missing `implausible_geometry`, a flag other than 0, 1 or empty, a null block id, or a `time` not increasing inside a block.
+  - *Addition:* the `time` check was not asked for; the rule is only right if rows are in time order, so it is enforced rather than assumed.
+- [x] 2b.3 `prepare_touch_columns` computes the excluded rows first and adds the column last, on both 1 kHz paths. `implausible_geometry` stays in the prepared and series CSVs.
+  - *Note:* with `contact_from_1khz: false` a touch with one Kinect row is filled with that one value, up to the next Kinect row, which may be another touch's. The row is emptied if that next Kinect row is flagged, though its value does not depend on it. This follows the rule as agreed; the option is not the default.
+- [x] 2b.4 Features: the column stays out of `FRAME_NON_FEATURE_COLUMNS`, so it produces `<col>_<agg>` in every family except the spike count, as new depth does. The guard passes it and still catches flags and counts.
+- [x] 2b.5 Add the column to the six catalogue and label sites as "Depth along normal, flagged ignored (mm)". No default group added; a test pins that the shipped DAG does not name it.
+  - *Note:* a config naming it runs for radar, comparison, tuning and cluster group selection (tests). `cross_map_feature_grid` is disabled, so only its feature parsing is tested.
+  - *Note:* the deprecated `feature_combinations` path of `clustering_pipeline.py` takes every numeric column and then `dropna()`, so there a touch with an empty cell would be dropped. No config in `configs/` uses that path. Not changed; recorded as debt.
+  - *Note:* the longer label is cut off in the cross-neuron title at its 5-inch minimum width, and it is large on the radar. Cosmetic, only when a config names the column. Not changed.
+- [x] 2b.6 Add the rigid-model statement (Decision 10). No caption or footnote mechanism existed, and a small edit sufficed: `rendering/depth_along_normal_caveat.py`, one line in each of the 10 render functions that can show a depth feature (radar, session comparison and its grid, cross-neuron, 4 tuning, 2 spatial tuning). It adds nothing when the figure shows no depth along the normal, so old figures are unchanged. Curve figures stay with task 5.7. Checked by eye on four rendered previews.
+- [x] 2b.7 Tests (Testing Plan). Fixtures updated with the flag: `test_contact_from_1khz_preparation.py`, `test_contact_points_not_ffilled.py`, `test_preparation_block_row.py`.
+- [x] 2b.8 Read-only check on ST13-01, comparing the working tree with `interpolation.py` at `fef07d6`. Nothing written to the data folder; the source file's time is unchanged.
+  - *Share emptied, `contact_from_1khz: true`:* 12,487 of 170,296 prepared rows holding a number, 7.33% (393 flagged Kinect rows and 12,094 filled rows; 128 of the 393 hold 0). Touches: 142 of 576 hold a flagged Kinect row, and exactly those 142 change mean. None has every row excluded. Largest change of mean 14.68 mm, median of those changed 0.95 mm.
+  - *`contact_from_1khz: false`:* 19,987 of 241,360, 8.28%, same 142 touches.
+  - *Unchanged:* with the new column dropped, the whole prepared frame has the same SHA-256 under both codes on both paths, and so do `contact_depth` and `contact_depth_along_normal` alone.
+- [x] 2b.9 Plan statements corrected: 5.1 no longer computes an old-depth excluded variant, because Decision 8 applies exclusion to new depth only and nothing used it. The edge case "every contact row excluded: blank" was incomplete: an unflagged no-contact 0 left in the touch gives a mean of 0, not blank (5.6).
+- [x] 2b.10 Full suite, serial, Idle priority: 1942 passed, 4 skipped, 0 failed, in 33 min 35 s, against 1862 passed and 4 skipped after Phase 2.
+
+**Files Modified:**
+- `src/analysis/touch_analytics/preparation/flagged_frames.py` — new
+- `src/analysis/touch_analytics/preparation/interpolation.py` — column
+- `src/analysis/touch_analytics/preparation_pipeline.py` — docstring
+- `src/analysis/receptive_field_mapping/rendering/depth_along_normal_caveat.py` — new
+- `src/analysis/receptive_field_mapping/rendering/rf_touch_feature_radar_renderer.py`, `rf_stimulus_session_comparison_renderer.py`, `rf_cross_neuron_renderer.py`, `rf_response_tuning_renderer.py`, `rf_spatial_tuning_renderer.py` — caveat call; label in the tuning renderer
+- `src/analysis/touch_analytics/clustering_pipeline.py`, `src/analysis/receptive_field_mapping/pipelines/rf_touch_feature_radar_pipeline.py`, `src/analysis/receptive_field_mapping/gui/touch_population_explorer.py`, `src/utils/gui/analysis_runner_gui/_feature_catalog.py`, `src/utils/gui/analysis_runner_gui/task_detail_panel.py` — catalogue
+- `tests/test_contact_depth_along_normal_unflagged.py` (new), `tests/test_depth_along_normal_unflagged_consumers.py` (new), and the three fixtures above
+
+**Dependencies:** Phase 2
+
 ### Phase 3: One-session test on ST13-01
 **Goal:** Old depth reproduces existing outputs. A scratch folder only; nothing under `4_analysed`.
 
 Scratch: `<temp folder>` if `fsutil dirty query G:` reports clean, otherwise `<REVIEW>depth_along_normal_one_session_2026-11-04\` (see Storage). Stages are called directly with scratch output folders (`run_preparation`, `run_series_transforms`, `run_feature_extraction`, `run_single_touch_rf_mapping` all take them). `precompute_forearm_slim_uv` needs an explicit `cache_path`, because its default writes beside the PLY in `3_merged` (`forearm_slim_uv.py:864-867`).
 
-- [ ] 3.1 Preflight, read-only, all 11 sessions: new columns present; `contact_depth_1khz` and new twin have the same empty rows; no row where one is 0 and the other above 0; no negative value. Flag filled only on Kinect rows. Any failure raises.
+- [ ] 3.1 Preflight, read-only, all 11 sessions: new columns present; `contact_depth_1khz` and new twin have the same empty rows; no row where one is 0 and the other above 0; no negative value. Flag filled only on Kinect rows, and only 0 or 1. `contact_depth_along_normal_unflagged` is not expected in `3_merged`; prepare writes it. Any failure raises.
 - [ ] 3.2 Write file lists with size and time for `<DATA>4_analysed` and `<DATA>3_merged\2022-06-14_ST13-01`.
 - [ ] 3.3 Prepare, series and all ten aggregation families in scratch, with DAG options read from the committed DAG.
-- [ ] 3.4 Compare by name with `<DATA>4_analysed` on: prepared CSV, series CSV, each `<family>\2022-06-14_ST13-01_semicontrolled_touch_summary.csv` (file name corrected during Phase 1, from the listing on disk). Row count, key order, every shared column. Allowed extra columns: `contact_depth_along_normal`, its aggregations and the flags or counts on frame files. Anything else fails. Report the share of touches with new depth mean above 40 mm.
+- [ ] 3.4 Compare by name with `<DATA>4_analysed` on: prepared CSV, series CSV, each `<family>\2022-06-14_ST13-01_semicontrolled_touch_summary.csv` (file name corrected during Phase 1, from the listing on disk). Row count, key order, every shared column. Allowed extra columns: `contact_depth_along_normal`, `contact_depth_along_normal_unflagged`, the aggregations of both, and the flags or counts on frame files. Every old column must still reproduce strictly. Anything else fails. Report the share of touches with new depth mean above 40 mm.
 - [ ] 3.5 **Tracing differences.** Existing outputs were built on 10-04 with older code. For each different column:
   - Rerun the scratch stages with the same code on the pre-rerun aggregated file in `<overnight folder>\backup_before_rerun\3_merged\` (read only). This separates a data cause from a code cause.
   - Check the aggregated backup's file time against the prepared file's time.
@@ -355,13 +408,13 @@ Scratch: `<temp folder>` if `fsutil dirty query G:` reports clean, otherwise `<R
 
 Script folder: `<INV>stats_design\touch_response_curves_input_depth_along_normal\` (`code\`, `logs\`, `README.md`). Groups: `<INV>moving_window_k30_fullrange\similarity_boxes_depth_along_normal\` and `..._groups\`, and each with `_flagged_excluded`. Results: `<DATA>4_analysed\4_cross\10_touch_response_curves_depth_along_normal\`, `10_touch_response_curves_map_outcomes_depth_along_normal\`, and each with `_flagged_excluded`. Inputs reused by hash: `touch_response_curves_input\touch_table_7156.csv`, `touch_response_curves_input_fall_speed\per_tap_fall_speed.csv`, `touch_response_curves_input_contact_speed\per_stroke_contact_speed.csv`.
 
-- [ ] 5.1 `dn1_touch_depth.py`: from rebuilt series CSVs, per touch of the 7156, on the integer key: `touch_depth` recomputed, `touch_depth_along_normal`, both also excluding flagged rows, `n_contact_frames`, `n_flagged_frames`. **Control:** recomputed old depth reproduces frozen `touch_depth` on all 7156, or the difference halts this phase. Count touches containing a flagged frame per neuron × contact type (Decision 2) and print before anything else.
+- [ ] 5.1 `dn1_touch_depth.py`: from rebuilt series CSVs, per touch of the 7156, on the integer key: `touch_depth` recomputed, `touch_depth_along_normal`, `n_contact_frames`, `n_flagged_frames`, and `touch_depth_along_normal_flagged_excluded`, read from `contact_depth_along_normal_unflagged_mean` in `<DATA>4_analysed\3_stimulus\10_extract_features\mean\`. This script does not recompute the flag rule (Decision 11). It joins by touch key, raises on a touch with no summary row, and keeps an empty mean empty. **Control:** recomputed old depth reproduces frozen `touch_depth` on all 7156, or the difference halts this phase. Count touches containing a flagged frame per neuron × contact type (Decision 2) and print before anything else.
 - [ ] 5.2 `dn2_valid_groups.py`: valid touches by the new rule; compare with `similarity_boxes_contact_speed_groups\valid_touches.csv`, printing each gained or lost touch. Report the count; no count is expected in code. Boxes come from `fs2_valid_groups.build` unedited, with ±25 mm/s, ±0.5 mm, ±100 mm², overlapping at half a width, and no minimum. Print groups and boxes under 10 touches.
 - [ ] 5.3 Check, by following imports, what `valid_touch_rebuild`, `stg_common` and `vt_compute` read from the data root. Expect the frozen per-touch matrices. Phase 4's unchanged maps are what makes them still valid; if any of these reads a rebuilt file, confirm it was unchanged.
 - [ ] 5.4 `dn3_perimeters.py`: if the valid list is identical to the current 7145, reuse `refs_masks_contact_speed.npz` by hash with no perimeter change, and assert firing columns equal the contact-speed table. If different, rebuild following `cs3_perimeters.py`, with its controls; report neurons affected, as perimeters are known to be fragile (ST18-01, ST13-02, ST14-04, ST13-01). Write `touch_table_depth_along_normal_<n>.csv` and its `.sha256`, mode `x`.
 - [ ] 5.5 `dn4_group_maps.py`, following `cs4_group_maps.py`: references, group maps, 6 map outcomes, `median_depth_along_normal`. Maps with the same members are read from existing caches by hash. Up to 12 workers, Idle priority. Time unmeasured: the last run took 2146 s for 2400 new maps, and new depth's wider range is likely to create more groups (plausible). Run `sample` first and print an estimate.
-- [ ] 5.6 Excluded variant: repeat 5.2 to 5.5 with `touch_depth_along_normal_flagged_excluded`. A touch whose every contact row is excluded has no depth and is invalid; it is counted and named. Whole touches are not otherwise removed.
-- [ ] 5.7 Configs, by copying contact-speed ones with ruamel, new file names: `touch_response_curves_depth_along_normal.yaml`, `touch_response_group_curves_depth_along_normal.yaml`, `touch_response_figures_depth_along_normal.yaml`, and `touch_response_curves_depth_along_normal_flagged_excluded.yaml`, `touch_response_group_curves_depth_along_normal_flagged_excluded.yaml`. Depth keys name the new columns. New SHAs, counts, `expected_blank` and `n_groups` come from 5.4 and 5.5. Figure text must state: curves use new depth; map weighting and perimeters use old; pressure and MOS use old; new depth is overlap between rigid models. Figure example numbers are from this run.
+- [ ] 5.6 Excluded variant: repeat 5.2 to 5.5 with `touch_depth_along_normal_flagged_excluded`, as read in 5.1. A touch with an empty mean has every row excluded and is invalid. A touch with every contact row excluded but a no-contact 0 left has a mean of 0, and is invalid by `> 0`. Both are counted and named, separately. Whole touches are not otherwise removed.
+- [ ] 5.7 Configs, by copying contact-speed ones with ruamel, new file names: `touch_response_curves_depth_along_normal.yaml`, `touch_response_group_curves_depth_along_normal.yaml`, `touch_response_figures_depth_along_normal.yaml`, and `touch_response_curves_depth_along_normal_flagged_excluded.yaml`, `touch_response_group_curves_depth_along_normal_flagged_excluded.yaml`. Depth keys name the new columns; the excluded variants name `touch_depth_along_normal_flagged_excluded`, the table's copy of `contact_depth_along_normal_unflagged_mean`. New SHAs, counts, `expected_blank` and `n_groups` come from 5.4 and 5.5. Figure text must state: curves use new depth; map weighting and perimeters use old; pressure and MOS use old; new depth is overlap between rigid models. Figure example numbers are from this run.
 - [ ] 5.8 Run `scripts/run_touch_response_curves.py <folder> --config ...` and `scripts/run_touch_response_group_curves.py run <folder> --config ... --workers 10`, seed 20261101. These two folders are not in `output_dirs.LAYOUT`, as with `*_contact_speed` (state file item 16). The existing-output check must not need forcing: new folders.
 - [ ] 5.9 Build the gallery for the kept variant in `<REVIEW>touch_response_curves_gallery_2026-11-02\all_13_outcomes_depth_along_normal\` via `TOUCH_RESPONSE_FIGURE_SETTINGS`. Claim check and sentence check must pass. The excluded variant gets tables and sentences only.
 - [ ] 5.10 Re-hash frozen tables and the 13 pinned inputs; run `tests/test_firing_results_unchanged.py`.
@@ -386,7 +439,7 @@ Required statements, at the top:
 | Q | Question | File | Content |
 |---|---|---|---|
 | 1 | Does old depth reproduce? | `q1_old_depth_reproduction.csv` | Touches compared, equal, largest difference; ST13-01 trace from Phase 3; backup comparison from 4.9 |
-| 2 | How much is flagged? | `q2_flagged.csv` | Per neuron × contact type: contact frames, flagged frames, share, touches, touches containing a flagged frame, touches losing all rows, per reason. Totals on 7145, 7156 and aggregated against `_unified.csv`, explaining why 0.73%, 0.92% and 1.45% differ |
+| 2 | How much is flagged? | `q2_flagged.csv` | Per neuron × contact type: contact frames, flagged frames, share, flagged no-contact frames removed, touches, touches containing a flagged frame, touches losing all rows, touches whose depth moved only because of flagged no-contact frames, per reason. Counts read from the series CSV's `contact_depth_along_normal` and `contact_depth_along_normal_unflagged`. Totals on 7145, 7156 and aggregated against `_unified.csv`, explaining why 0.73%, 0.92% and 1.45% differ |
 | 3 | How strongly are depth and area linked? | `q3_depth_area_association.csv` | Per neuron × contact type: `n`, Spearman ρ old and new, Pearson on mm, "strong" marked *(proposal)*. List of those at or above the threshold, with the rank follow-up proposed |
 | 4 | How many boxes fall under 10 touches? | `q4_boxes_under_10.csv` | Per neuron × contact type, boxes and distinct groups, old and new; new total. States no box was removed |
 | 5 | How do the curves change? | `q5_curves_old_new.csv`, `q5_flagged_kept_excluded.csv` | Per neuron × contact type × outcome × dimension: shape, fit, prediction under old, new kept, new excluded. Tally of highest dimension. Curves of velocity and area are listed separately, since touch lists and boxes can move them |
@@ -427,10 +480,17 @@ Worked examples in the README:
 - [ ] `test_population_cache_stage3_staleness.py`: newer stage-3 CSV gives a miss; older gives a hit; old schema version gives a miss.
 - [ ] `test_depth_along_normal_configs.py`: each new config loads with the strict reader; depth keys name new columns; the diff from contact-speed configs touches only allowed keys; hashes match the files; existing configs carry their original SHAs.
 
+- [x] `test_contact_depth_along_normal_unflagged.py`, known answers: flagged Kinect row; filled row between flagged and unflagged; filled row between two unflagged stays; two blocks adjacent, in both directions; flagged no-contact zero leaves the mean; row with no number stays empty; missing flag raises; invalid flag raises; rows out of time order raise; both 1 kHz paths; old and new depth and every other column byte-identical with and without the column.
+- [x] `test_depth_along_normal_unflagged_consumers.py`: six catalogue sites; shipped DAG does not name it; guard passes it and catches flags and counts.
+- [x] Each radar, comparison, cross-neuron, tuning and spatial tuning renderer states the rigid-model caveat on depth along the normal, and adds nothing on old depth.
+
 ### Integration Tests
 - [ ] A synthetic session through prepare, series and extraction: expected `contact_depth_along_normal_mean` equals old-rule arithmetic with a 0 per no-contact frame.
 - [ ] Existing curve integration tests on the shipped configs pass unchanged.
 - [ ] Full suite against the baseline of 1.1: no new failure.
+- [x] Prepare, series and all ten families on a session holding a touch with every row excluded: empty cell in each family, not 0, and no crash; `contact_depth_along_normal_unflagged_mean` matches hand arithmetic.
+- [x] A radar, a comparison and a tuning config naming the column run to figures on summaries with an empty value.
+- [x] Read-only check on ST13-01: share of rows emptied; columns compared with the code at `fef07d6` (Phase 2b).
 
 ### Manual Verification
 - [ ] Phase 3 `comparison.csv` read in full.
@@ -440,9 +500,10 @@ Worked examples in the README:
 
 ### Edge Cases
 - [ ] Touch with one Kinect row: new depth treated as old.
-- [ ] Touch where every contact row is excluded: blank, invalid, counted.
+- [x] Touch with every row excluded: blank in `_mean`, never 0.
+- [ ] Touch with every contact row excluded and a no-contact 0 left: mean 0, invalid, counted apart from the blank ones (5.6).
 - [ ] A session with no flagged frame: reasons column all empty.
-- [ ] Filled row between flagged and unflagged Kinect rows: excluded.
+- [x] Filled row between flagged and unflagged Kinect rows: excluded.
 - [ ] Neuron × contact type with constant depth: ρ not computable, reported so.
 - [ ] Touch mean above the 40 mm limit: reported, not clipped.
 
@@ -450,7 +511,7 @@ Worked examples in the README:
 
 ## Documentation Plan
 
-- [ ] `docs/touch_response_curves/README.md`: new depth runs, what uses which depth.
+- [ ] `docs/touch_response_curves/README.md`: new depth runs, what uses which depth, and that the excluded runs read `contact_depth_along_normal_unflagged_mean`.
 - [ ] `docs/development/plans/active/touch-response-curves-state.md`: inputs table and current results.
 - [ ] `docs/claude/architecture.md`: non-feature column module; 9_viewer versus sidecar caches.
 - [ ] `touch_response_curves_input_depth_along_normal\README.md`: definitions, counts, controls, in the style of the contact-speed README.

@@ -21,12 +21,20 @@ When the option is on, :func:`replace_contact_with_1khz` overwrites each 30 Hz
 column with its ``_1khz`` twin and drops the twin, and those six columns are
 then excluded from the per-touch interpolation. :func:`prepare_touch_columns`
 is the single entry point used by every stage that prepares a session.
+
+Depth with flagged rows emptied
+-------------------------------
+:func:`prepare_touch_columns` also writes
+:data:`CONTACT_DEPTH_ALONG_NORMAL_UNFLAGGED_COL`: new depth, empty on the rows of
+:func:`~.flagged_frames.rows_excluded_with_flagged_frames`. A consumer selects it
+by naming it in its config; ``contact_depth_along_normal`` keeps every value.
 """
 
 from typing import Iterable
 
 import pandas as pd
 
+from .flagged_frames import rows_excluded_with_flagged_frames
 from .grouping import group_touches
 from analysis.pipeline.shared_constants import (
     NERVE_SPIKE_COL,
@@ -38,6 +46,7 @@ from analysis.pipeline.shared_constants import (
 # Overlap between rigid models along one direction per scan, not how far the skin
 # was pressed. Carried beside ``contact_depth``, whose meaning does not change.
 CONTACT_DEPTH_ALONG_NORMAL_COL = 'contact_depth_along_normal'
+CONTACT_DEPTH_ALONG_NORMAL_UNFLAGGED_COL = 'contact_depth_along_normal_unflagged'
 
 # All Kinect-sampled columns that receive linear NaN-gap interpolation.
 # 15 columns: 3 scalar (old depth, new depth, area) + 9 sticker positions + 3 contact location.
@@ -279,17 +288,26 @@ def prepare_touch_columns(df: pd.DataFrame, contact_from_1khz: bool) -> pd.DataF
     ``contact_from_1khz=False``: :func:`interpolate_touch_columns` unchanged.
     Either way a session without :data:`CONTACT_DEPTH_ALONG_NORMAL_COL` raises
     ``ValueError``: on, through its missing twin; off, here.
+
+    Either way :data:`CONTACT_DEPTH_ALONG_NORMAL_UNFLAGGED_COL` is added last, from
+    the final new depth, so it follows the clamp and both paths share one rule.
     """
     if not isinstance(contact_from_1khz, bool):
         raise ValueError(
             f"contact_from_1khz must be a bool, got {type(contact_from_1khz).__name__}."
         )
+    excluded = rows_excluded_with_flagged_frames(df)
     if contact_from_1khz:
         df = replace_contact_with_1khz(df)
-        return interpolate_touch_columns(df, skip_columns=CONTACT_1KHZ_BASE_COLUMNS)
-    if CONTACT_DEPTH_ALONG_NORMAL_COL not in df.columns:
-        raise ValueError(
-            f"Session is missing column '{CONTACT_DEPTH_ALONG_NORMAL_COL}'. Re-run the "
-            f"upstream postprocessing that writes it."
-        )
-    return interpolate_touch_columns(df)
+        prepared = interpolate_touch_columns(df, skip_columns=CONTACT_1KHZ_BASE_COLUMNS)
+    else:
+        if CONTACT_DEPTH_ALONG_NORMAL_COL not in df.columns:
+            raise ValueError(
+                f"Session is missing column '{CONTACT_DEPTH_ALONG_NORMAL_COL}'. Re-run the "
+                f"upstream postprocessing that writes it."
+            )
+        prepared = interpolate_touch_columns(df)
+    prepared[CONTACT_DEPTH_ALONG_NORMAL_UNFLAGGED_COL] = (
+        prepared[CONTACT_DEPTH_ALONG_NORMAL_COL].mask(excluded)
+    )
+    return prepared

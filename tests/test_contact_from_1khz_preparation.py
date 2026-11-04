@@ -72,6 +72,7 @@ def _session(with_1khz: bool = True) -> pd.DataFrame:
         "contact_location_x": _sparse([0.0, 3.0, 6.0]),
         "contact_location_y": _sparse([0.0, 3.0, 6.0]),
         "contact_location_z": _sparse([0.0, 3.0, 6.0]),
+        "implausible_geometry": _sparse([0.0, 0.0, 0.0]),
     }
     for sticker in ("blue", "green", "yellow"):
         for axis in "xyz":
@@ -196,7 +197,8 @@ def test_unknown_skip_column_raises():
 
 def test_off_reproduces_old_interpolation():
     df = _session()
-    assert prepare_touch_columns(df, contact_from_1khz=False).equals(interpolate_touch_columns(df))
+    out = prepare_touch_columns(df, contact_from_1khz=False)
+    assert out.drop(columns=["contact_depth_along_normal_unflagged"]).equals(interpolate_touch_columns(df))
 
 
 def test_off_interpolates_30hz_and_leaves_twins_untouched():
