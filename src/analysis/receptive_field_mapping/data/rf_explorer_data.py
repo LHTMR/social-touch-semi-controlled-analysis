@@ -343,7 +343,7 @@ def load_explorer_data(
             )
         contacts = load_block_contacts(
             depth_blocks_dir, str(source_block_file), str(block_ids[0]), sorted_rows,
-            len(vertices), with_geometry=False,
+            len(vertices), fields="ids",
         )
         depth_field_paths.append(str(contacts.parquet_path))
         coordinate_spaces.append(contacts.coordinate_space)

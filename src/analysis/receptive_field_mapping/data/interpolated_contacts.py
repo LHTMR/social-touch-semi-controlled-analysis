@@ -39,6 +39,7 @@ from .contact_depth_field_io import ReferencePlyMismatchError
 
 __all__ = [
     "BLOCK_ROW_COL",
+    "CONTACT_FIELDS",
     "SOURCE_BLOCK_FILE_COL",
     "BlockContacts",
     "block_order_id_of_file",
@@ -55,6 +56,14 @@ BLOCK_ROW_COL = "block_row"
 SOURCE_BLOCK_FILE_COL = "source_block_file"
 
 _BLOCK_ID_IN_FILE = re.compile(r"_block-order-(\d+)_")
+
+
+#: Column sets :func:`load_block_contacts` can read, by ``fields`` name.
+CONTACT_FIELDS = {
+    "ids": ("row", "vertex_id"),
+    "depth": ("row", "signed_depth_mm", "vertex_id"),
+    "geometry": ("row", "x", "y", "z", "signed_depth_mm", "vertex_id", "is_measured"),
+}
 
 
 #: Key of the ``contact_depth_field`` config block naming the blocks stage
@@ -170,7 +179,7 @@ def load_block_contacts(
     csv_rows: np.ndarray,
     n_forearm_vertices: int,
     *,
-    with_geometry: bool,
+    fields: str,
 ) -> BlockContacts:
     """Read the entries of *csv_rows* from one block's interpolated depth field.
 
@@ -188,9 +197,11 @@ def load_block_contacts(
     n_forearm_vertices:
         Vertex count of the forearm PLY the caller loaded; must equal the
         parquet's ``reference_ply_vertex_count`` or the ids index another mesh.
-    with_geometry:
-        ``True`` to also read ``x, y, z``, ``signed_depth_mm`` and
-        ``is_measured``; ``False`` reads ``row`` and ``vertex_id`` only.
+    fields:
+        Which columns to read besides ``row`` and ``vertex_id``, one of
+        :data:`CONTACT_FIELDS`: ``"ids"`` reads nothing else, ``"depth"`` adds
+        ``signed_depth_mm``, ``"geometry"`` adds ``x, y, z``, ``signed_depth_mm``
+        and ``is_measured``. Unrequested arrays are ``None`` on the result.
 
     Raises ``FileNotFoundError`` for a missing parquet, ``ValueError`` for a block
     id that disagrees with the file name, and
@@ -218,9 +229,14 @@ def load_block_contacts(
             f"source_block_file (CSV column): {source_block_file}. A missing file means "
             f"the upstream interpolation stage was not run for this block."
         )
-    columns: Sequence[str] = ("row", "vertex_id")
-    if with_geometry:
-        columns = ("row", "x", "y", "z", "signed_depth_mm", "vertex_id", "is_measured")
+    if fields not in CONTACT_FIELDS:
+        raise ValueError(
+            f"load_block_contacts: fields={fields!r}, expected one of "
+            f"{sorted(CONTACT_FIELDS)}."
+        )
+    columns: Sequence[str] = CONTACT_FIELDS[fields]
+    with_geometry = fields == "geometry"
+    with_depth = fields in ("depth", "geometry")
     data, metadata = read_block_rows(parquet_path, csv_rows, columns)
     expected = int(metadata["reference_ply_vertex_count"])
     if expected != int(n_forearm_vertices):
@@ -237,6 +253,6 @@ def load_block_contacts(
         rows=data["row"].astype(np.int64),
         vertex_id=data["vertex_id"],
         xyz=(np.column_stack([data["x"], data["y"], data["z"]]) if with_geometry else None),
-        signed_depth_mm=data["signed_depth_mm"] if with_geometry else None,
+        signed_depth_mm=data["signed_depth_mm"] if with_depth else None,
         is_measured=data["is_measured"] if with_geometry else None,
     )

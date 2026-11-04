@@ -23,47 +23,42 @@ _BPA_RADIUS_MULTIPLIERS = (1.5, 2.0, 2.5, 3.0)
 _VALID_MESH_METHODS = ("bpa", "delaunay")
 
 
-def _build_and_cache_delaunay(
+def _build_delaunay_from_ply(
     ply_path: Path,
-    mesh_cache_path: Path,
     max_edge_mm: Optional[float],
-) -> Optional[trimesh.Trimesh]:
-    """Load a PLY point cloud, build a 2.5D Delaunay mesh, cache it, and return it.
+) -> trimesh.Trimesh:
+    """Load a PLY point cloud and build a camera-view Delaunay mesh from it.
+
+    Not cached on disk: the triangulation takes well under a second, and a
+    cache keyed on the PLY alone would serve a stale mesh whenever
+    *max_edge_mm* (or the projection itself) changes.
 
     If *max_edge_mm* is None it is defaulted to ``3.0 * avg_nn`` where
     ``avg_nn`` is the average nearest-neighbour distance of the cloud.
     """
     pcd = o3d.io.read_point_cloud(str(ply_path))
     if pcd.is_empty():
-        return None
+        raise ValueError(f"Forearm PLY {ply_path} contains no points.")
 
     points = np.asarray(pcd.points)
     if points.shape[0] < 4:
-        return None
+        raise ValueError(
+            f"Forearm PLY {ply_path} has {points.shape[0]} point(s); "
+            "camera-view Delaunay needs at least 4."
+        )
 
     avg_nn = float(np.mean(np.asarray(pcd.compute_nearest_neighbor_distance())))
 
     if max_edge_mm is None:
         max_edge_mm = 3.0 * avg_nn
 
-    mesh = build_delaunay_mesh(points, max_edge_mm=max_edge_mm)
-    if mesh is None:
-        logger.warning(
-            "Delaunay produced no triangles for %s "
-            "(avg_NN=%.3f mm, max_edge_mm=%.3f mm)",
-            ply_path, avg_nn, max_edge_mm,
-        )
-        return None
+    mesh = build_camera_view_delaunay_mesh(points, max_edge_mm=max_edge_mm)
 
     logger.info(
-        "Delaunay reconstruction: %d triangles, %d vertices "
+        "Camera-view Delaunay reconstruction: %d triangles, %d vertices "
         "(avg_NN=%.2f mm, max_edge_mm=%.2f mm) for %s",
         len(mesh.faces), len(mesh.vertices), avg_nn, max_edge_mm, ply_path.name,
     )
-
-    mesh_cache_path.parent.mkdir(parents=True, exist_ok=True)
-    mesh.export(str(mesh_cache_path))
-
     return mesh
 
 
@@ -79,6 +74,16 @@ def load_or_build_forearm_mesh(
             f"Valid options are: {_VALID_MESH_METHODS}"
         )
 
+    # Camera-view Delaunay is rebuilt on every call (never cached) and raises
+    # instead of returning None, so its errors are not swallowed below.
+    if mesh_method == "delaunay":
+        if mesh_cache_path is not None:
+            raise ValueError(
+                "mesh_cache_path is not supported for mesh_method='delaunay' "
+                "(the camera-view Delaunay mesh is never cached)."
+            )
+        return _build_delaunay_from_ply(forearm_ply_path, max_edge_mm=max_edge_mm)
+
     if mesh_cache_path is None:
         mesh_cache_path = forearm_ply_path.with_name(
             forearm_ply_path.stem + f"_mesh_{mesh_method}.obj"
@@ -89,13 +94,6 @@ def load_or_build_forearm_mesh(
 
         if mesh_cache_path.exists() and mesh_cache_path.stat().st_mtime >= ply_mtime:
             return trimesh.load(str(mesh_cache_path), force="mesh")
-
-        if mesh_method == "delaunay":
-            return _build_and_cache_delaunay(
-                ply_path=forearm_ply_path,
-                mesh_cache_path=mesh_cache_path,
-                max_edge_mm=max_edge_mm,
-            )
 
         # --- BPA branch (mesh_method == "bpa") ---
         pcd = o3d.io.read_point_cloud(str(forearm_ply_path))
@@ -236,6 +234,10 @@ def build_delaunay_mesh(
     Projects vertices onto XY for triangulation, keeping original 3D
     coordinates.  Optionally removes triangles whose longest edge
     exceeds *max_edge_mm*.
+
+    Used by the cluster gallery on tangent-rotated vertices; the SLIM
+    ``mesh_method="delaunay"`` path uses
+    :func:`build_camera_view_delaunay_mesh` instead.
     """
     if vertices is None or len(vertices) < 3:
         return None
@@ -250,26 +252,90 @@ def build_delaunay_mesh(
     mesh.fix_normals()
 
     if max_edge_mm is not None:
-        faces = mesh.faces
-        v0 = vertices[faces[:, 0]]
-        v1 = vertices[faces[:, 1]]
-        v2 = vertices[faces[:, 2]]
-        longest = np.maximum(
-            np.linalg.norm(v1 - v0, axis=1),
-            np.maximum(
-                np.linalg.norm(v2 - v1, axis=1),
-                np.linalg.norm(v0 - v2, axis=1),
-            ),
-        )
-        keep = longest <= max_edge_mm
-        if not np.any(keep):
+        kept = _filter_longest_edge(vertices, mesh.faces, max_edge_mm)
+        if len(kept) == 0:
             return None
         mesh = trimesh.Trimesh(
-            vertices=vertices, faces=faces[keep], process=False
+            vertices=vertices, faces=kept, process=False
         )
         mesh.fix_normals()
 
     return mesh
+
+
+def build_camera_view_delaunay_mesh(
+    vertices: ndarray,
+    max_edge_mm: float,
+) -> trimesh.Trimesh:
+    """Build a camera-view Delaunay mesh from a forearm point cloud.
+
+    Assumes camera-frame coordinates (camera at the origin, looking along
+    +Z), as produced by the Kinect. Each point is projected along its line of
+    sight onto the image plane, ``(x / z, y / z)``, and that 2D set is
+    Delaunay-triangulated; the original 3D coordinates are kept. A depth
+    camera sees each line of sight at most once, so this projection is
+    single-layer even where the forearm curves away from the camera — unlike
+    a projection along Z, which overlaps points on the steep flanks.
+
+    Triangles whose longest 3D edge exceeds *max_edge_mm* are removed
+    (bridges across gaps and along the silhouette).
+
+    Raises
+    ------
+    ValueError
+        If any point has ``z <= 0`` (not in front of the camera), fewer than
+        3 points are given, or no triangle survives the edge filter.
+    """
+    vertices = np.asarray(vertices, dtype=np.float64)
+    if vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) < 3:
+        raise ValueError(
+            f"Camera-view Delaunay needs an (N >= 3, 3) point array, "
+            f"got shape {vertices.shape}."
+        )
+    if not max_edge_mm > 0.0:
+        raise ValueError(f"max_edge_mm must be > 0, got {max_edge_mm}.")
+
+    n_behind = int(np.count_nonzero(vertices[:, 2] <= 0.0))
+    if n_behind:
+        raise ValueError(
+            f"{n_behind} of {len(vertices)} point(s) have z <= 0. Camera-view "
+            "Delaunay assumes camera-frame coordinates (camera at the origin, "
+            "points in front of it at z > 0); a rotated or recentred cloud "
+            "cannot be projected along lines of sight."
+        )
+
+    image_plane = vertices[:, :2] / vertices[:, 2:3]
+    tri = Delaunay(image_plane)
+
+    faces = _filter_longest_edge(vertices, tri.simplices, max_edge_mm)
+    if len(faces) == 0:
+        raise ValueError(
+            f"Camera-view Delaunay: no triangle has all edges <= "
+            f"max_edge_mm={max_edge_mm:.3f} mm ({len(tri.simplices)} before filtering)."
+        )
+
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    if np.mean(mesh.face_normals[:, 2]) < 0:
+        mesh.invert()
+    mesh.fix_normals()
+    return mesh
+
+
+def _filter_longest_edge(
+    vertices: ndarray, faces: ndarray, max_edge_mm: float,
+) -> ndarray:
+    """Keep the faces whose longest 3D edge is <= *max_edge_mm*."""
+    v0 = vertices[faces[:, 0]]
+    v1 = vertices[faces[:, 1]]
+    v2 = vertices[faces[:, 2]]
+    longest = np.maximum(
+        np.linalg.norm(v1 - v0, axis=1),
+        np.maximum(
+            np.linalg.norm(v2 - v1, axis=1),
+            np.linalg.norm(v0 - v2, axis=1),
+        ),
+    )
+    return faces[longest <= max_edge_mm]
 
 
 def apply_rotation_to_mesh(mesh: trimesh.Trimesh, R: ndarray) -> trimesh.Trimesh:

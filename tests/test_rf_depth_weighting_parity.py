@@ -72,9 +72,6 @@ from analysis.receptive_field_mapping.data.touch_frame_weights import (
     touch_frame_penetrating_contacts,
 )
 from analysis.receptive_field_mapping.data.touch_playback_data import (
-    DepthFieldProvenance,
-    PlaybackData,
-    PlaybackSessionData,
     TouchEvent,
 )
 from analysis.receptive_field_mapping.data.vertex_weights import vertex_weights
@@ -387,35 +384,6 @@ class TestGrazingContactsHaveNoEstimateAtEveryAlpha:
 # 6.1 — the same claim at the artifact level
 # ----------------------------------------------------------------------
 
-def _fake_playback(n_vertices: int, touches, sidecar: str) -> PlaybackData:
-    """A ``PlaybackData`` over *touches*, one (block, trial) key each.
-
-    Several keys rather than one so ``touch_id_map`` is non-trivial: the stage
-    numbers touches in block/trial iteration order, and a single-entry map would
-    not notice if that ordering moved.
-    """
-    return PlaybackData(
-        session_data=PlaybackSessionData(
-            forearm_vertices=np.zeros((n_vertices, 3), dtype=np.float64),
-            forearm_vertex_colors=None,
-        ),
-        block_order_ids=[t.block_order_id for t in touches],
-        trial_ids_by_block={t.block_order_id: [t.trial_id] for t in touches},
-        touches_by_block_trial={
-            (t.block_order_id, t.trial_id): [t] for t in touches
-        },
-        depth_field_provenance=[
-            DepthFieldProvenance(
-                source_block_file=(
-                    "ST99-01_semicontrolled_block-order-02_merged_data.csv"
-                ),
-                sidecar_path=sidecar,
-                coordinate_space="rf_centered",
-            )
-        ],
-    )
-
-
 def _legacy_backed_compute(touch, n_vertices, neuron_mode, depth_weight_alpha):
     """Stand-in for ``_compute_touch_rf`` that runs the **frozen** estimator.
 
@@ -432,14 +400,24 @@ def _legacy_backed_compute(touch, n_vertices, neuron_mode, depth_weight_alpha):
     mean_pairs, max_pairs = _legacy_compute_touch_rf(
         _penetrating_only(touch), n_vertices, neuron_mode
     )
-    return TouchRFMaps(mean_pairs, max_pairs, [], [], [], 0, 0)
+    # The touch-keyed stores need ``n_pen`` and the vertex-aligned arrays; they
+    # come from the current estimator at alpha = 0 and are not compared here.
+    current = _compute_touch_rf(touch, n_vertices, neuron_mode, 0.0)
+    return current._replace(
+        mean_pairs=mean_pairs,
+        max_pairs=max_pairs,
+        weight_sum_pairs=[],
+        n_eff_pairs=[],
+        n_no_estimate_no_penetrating_frame=0,
+        n_no_estimate_nan_value=0,
+    )
 
 
 @pytest.fixture
 def rf_stage(tmp_path, monkeypatch):
     """Run the real stage over a synthetic session and hand back the saved maps.
 
-    The playback loader and the PLY resolver are replaced, so no experimental
+    The playback stream and the PLY resolver are replaced, so no experimental
     data is read and what is exercised is the stage itself: the loop over
     touches, the ``.npz`` writer, and the sentinel.
     """
@@ -471,8 +449,8 @@ def rf_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(pipe, "resolve_forearm_ply", lambda *_a, **_k: ply)
     monkeypatch.setattr(
         pipe,
-        "load_playback_data",
-        lambda **_k: _fake_playback(n_vertices, touches, sidecar),
+        "open_playback_stream",
+        lambda *_a, **_k: fixtures.fake_playback_stream(n_vertices, touches, sidecar),
     )
 
     def _run(
@@ -496,8 +474,10 @@ def rf_stage(tmp_path, monkeypatch):
             monkeypatch.setattr(pipe, "resolve_forearm_ply", lambda *_a, **_k: ply)
             monkeypatch.setattr(
                 pipe,
-                "load_playback_data",
-                lambda **_k: _fake_playback(n_vertices, touches, sidecar),
+                "open_playback_stream",
+                lambda *_a, **_k: fixtures.fake_playback_stream(
+                    n_vertices, touches, sidecar
+                ),
             )
         out = {}
         for metric in ("mean", "max"):

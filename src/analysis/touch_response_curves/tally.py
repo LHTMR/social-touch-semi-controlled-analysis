@@ -1,9 +1,16 @@
-"""Tally and sentences, computed from the curve summary table only.
+"""Tally and sentences, computed from the curve summary and fit tables.
 
 Per curve set the sentence states the behaviour words, the range (5th to 95th percentile
-of x), the held-out strength, ``n``, and the coverage gap when the curve's largest change
-falls inside it. Sentences keep a shape word whatever the strength, because the printed
-strength is the reader's guard (the researcher's decision 13). Strength bands are descriptive.
+of x), two scores, ``n``, and the coverage gap when the curve's largest change falls
+inside it. The two scores (the researcher's decision of 2026-11-02) are the fit on the curve's own
+touches and the held-out strength. The shape stays named by held-out strength alone.
+
+A shape named flat has a fit of 0 by definition, so its sentence also states the closest
+shape tried, that shape's fit and its own prediction, read from the fit table. Nothing else
+in the sentences comes from that table. All that wording lives in ``closest_curve_clause``.
+
+Sentences keep a shape word whatever the strength, because the printed strength is the
+reader's guard (the researcher's decision 13). Strength bands are descriptive.
 
 Results stay per neuron × contact type. A count across them is a tally and says nothing
 about any kind of neuron.
@@ -21,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from analysis.touch_response_curves.curve_output_names import (
+    CURVE_FITS_FILENAME,
     CURVE_SUMMARY_FILENAME,
     SENTENCES_FILENAME,
     TALLY_FILENAME,
@@ -30,16 +38,44 @@ from analysis.touch_response_curves.curve_output_names import (
 CURVE_SET_SECTION_TITLE = "## One sentence per curve set"
 TALLY_SECTION_TITLE = "## Tally per outcome × contact type × dimension"
 
+CURVE_SET_KEY = ["neuron_id", "contact_type", "outcome", "dimension"]
+_FLAT_SHAPE = "flat"
+
+# The same float in curve_fits.parquet and, printed and read back, in curve_summary.csv.
+_TABLES_AGREE_WITHIN = 1e-12
+
+TRUE_MINUS = "−"
+# How a flat sentence names its closest curve, shared with the sentence checks.
+SHAPE_NOUNS = {
+    "linear": "a straight line",
+    "logarithmic": "a logarithmic curve",
+    "quadratic": "a quadratic",
+    "exponential": "an exponential",
+    "sigmoid": "a sigmoid",
+}
+NO_OTHER_SHAPE_TEXT = "no other shape could be scored"
+# A prediction under this share prints as "below −100%", never as its raw number.
+LOWEST_PRINTED_PREDICTION = -1.0
+BELOW_LOWEST_PREDICTION_TEXT = f"below {TRUE_MINUS}100"
+
 _SENTENCES_INTRODUCTION = (
     "# Touch response curves: sentences\n"
     "\n"
     "Generated from the tables, with no hand-edited numbers.\n"
     "\n"
     "- Range: 5th to 95th percentile of the dimension in that curve set.\n"
+    "- Fits: R² of the named curve on the same touches it was fitted to. It says how close "
+    "the curve passes to those points, not whether it holds on other touches.\n"
     "- Predicts: held-out R² of the named curve, the simplest shape tied with the highest "
     "score, on touches the curve did not see. A low number means a weak curve, whatever "
-    "its words say.\n"
-    "- Several shapes fit (N): N shapes are within one standard error of the highest score.\n"
+    "its words say. The shape is named by this score, never by Fits.\n"
+    "- Flat sentences: a flat curve fits 0% by definition, so the sentence gives its own "
+    "prediction, then the shape with the highest fit on these touches, that fit, and that "
+    "shape's own prediction.\n"
+    "- A prediction below −100% prints as \"below −100%\", not as its number: at that point it is "
+    "only far worse than the average.\n"
+    "- Several shapes fit (N): N shapes are within one standard error of the highest "
+    "Predicts score.\n"
     "- Each curve uses one dimension alone. Correlated dimensions share credit, so a "
     "dimension can look strong through another; see the rank correlations in the summary "
     "table.\n"
@@ -170,11 +206,37 @@ def _band_counts(strengths: pd.Series, bands: StrengthBands, prefix: str) -> dic
 
 
 def _format_number(value: float, decimals: int) -> str:
+    if not np.isfinite(value):
+        raise ValueError(f"Cannot print {value} in a sentence")
     text = f"{value:.{decimals}f}"
     # A rounding to zero from below must not print as "-0.0".
     if float(text) == 0:
         return f"{0.0:.{decimals}f}"
     return text
+
+
+def format_score(value: float, decimals: int) -> str:
+    """Return a number with a true minus sign, never printing a negative zero."""
+    return _format_number(value, decimals).replace("-", TRUE_MINUS)
+
+
+def format_prediction(value: float, decimals: int) -> str:
+    """Return a prediction as a number, or as "below −100" under that. The caller adds the % sign."""
+    if value < LOWEST_PRINTED_PREDICTION:
+        return BELOW_LOWEST_PREDICTION_TEXT
+    return format_score(100.0 * value, decimals)
+
+
+def closest_curve_clause(row: Mapping, decimals: int) -> str:
+    """Return a flat firing sentence's words about its own score and the closest curve tried.
+
+    The researcher's wording of 2026-11-02.
+    """
+    strength = format_prediction(row["best_shape_held_out_r2"], decimals)
+    noun = SHAPE_NOUNS[row["closest_shape"]]
+    fit = format_score(100.0 * row["closest_shape_fitted_r2"], decimals)
+    prediction = format_prediction(row["closest_shape_held_out_r2"], decimals)
+    return f"predicts {strength}%; {noun} fits {fit}% of its own touches and predicts {prediction}%"
 
 
 def sentence_for_curve_set(row: Mapping, settings: SentenceSettings) -> str:
@@ -191,15 +253,21 @@ def sentence_for_curve_set(row: Mapping, settings: SentenceSettings) -> str:
     phrase = settings.behaviour_phrases[row["words"]].format(dimension=dimension_label)
     unit = settings.dimension_units[row["dimension"]]
     decimals = settings.range_decimals[row["dimension"]]
-    strength = _format_number(100.0 * row["best_shape_held_out_r2"], settings.strength_decimals)
     lower = _format_number(row["x_percentile_lower"], decimals)
     upper = _format_number(row["x_percentile_upper"], decimals)
-    details = [
-        f"range {lower}–{upper} {unit}",
-        f"predicts {strength}% on unseen touches",
-        f"n = {int(row['n_touches'])}",
-    ]
-    clauses = [", ".join(details)]
+    n_touches = int(row["n_touches"])
+    if row["best_shape_is_flat"]:
+        clauses = [
+            closest_curve_clause(row, settings.strength_decimals),
+            f"range {lower}–{upper} {unit}, n = {n_touches}",
+        ]
+    else:
+        strength = format_prediction(row["best_shape_held_out_r2"], settings.strength_decimals)
+        fit = _format_number(100.0 * row["best_shape_fitted_r2"], settings.strength_decimals)
+        clauses = [
+            f"range {lower}–{upper} {unit}, fits {fit}% of its own touches, "
+            f"predicts {strength}% on unseen touches, n = {n_touches}"
+        ]
     if row["sigmoid_name_shown"]:
         clauses.append(settings.sigmoid_name_text)
     if row["n_tied_shapes"] > 1:
@@ -229,10 +297,82 @@ def sentence_for_tally_row(row: Mapping, bands: StrengthBands, settings: Sentenc
     )
 
 
+def _raise_unless_role_matches(
+    summary: pd.DataFrame, fits: pd.DataFrame, role_column: str, shape_column: str, fit_column: str
+) -> None:
+    scored = summary.loc[summary["is_scored"], [*CURVE_SET_KEY, shape_column, fit_column]]
+    holders = fits.loc[fits[role_column], [*CURVE_SET_KEY, "shape", "fitted_r2"]]
+    merged = scored.merge(holders, on=CURVE_SET_KEY, how="outer", validate="one_to_one", indicator=True)
+    unmatched = merged[merged["_merge"] != "both"]
+    if not unmatched.empty:
+        raise ValueError(
+            f"{len(unmatched)} curve sets lack a matching {role_column} row between the summary and "
+            f"the fits, first: {unmatched.iloc[0][CURVE_SET_KEY].tolist()}"
+        )
+    disagree = merged[
+        (merged[shape_column] != merged["shape"])
+        | ~((merged[fit_column] - merged["fitted_r2"]).abs() <= _TABLES_AGREE_WITHIN)
+    ]
+    if not disagree.empty:
+        first = disagree.iloc[0]
+        raise ValueError(
+            f"The summary and the fits disagree on {shape_column}/{fit_column} in {len(disagree)} curve "
+            f"sets, first: {first[CURVE_SET_KEY].tolist()}: summary {first[shape_column]} "
+            f"{first[fit_column]}, fits {first['shape']} {first['fitted_r2']}"
+        )
+
+
+def raise_unless_fits_match_summary(summary: pd.DataFrame, fits: pd.DataFrame) -> None:
+    """Raise unless both tables hold the same named and highest-scoring shape and fit.
+
+    ``highest_fitted_r2`` is the fit of the shape with the highest held-out score. It is
+    not the highest fit, and only the fit table can give that.
+    """
+    _raise_unless_role_matches(summary, fits, "is_named_shape", "best_shape", "best_shape_fitted_r2")
+    _raise_unless_role_matches(
+        summary, fits, "is_highest_scoring_shape", "highest_scoring_shape", "highest_fitted_r2"
+    )
+
+
+def with_closest_shape_of_flat_curves(summary: pd.DataFrame, fits: pd.DataFrame) -> pd.DataFrame:
+    """Return the summary plus the closest shape, its fit and prediction, on curve sets named flat only.
+
+    The closest shape has the highest R² on the fitted touches. A shape with no fit (it did
+    not converge) takes no part. An exact tie goes to the simplest, the fit table's order.
+    The columns stay in memory: curve_summary.csv does not hold them.
+    """
+    raise_unless_fits_match_summary(summary, fits)
+    with_fit = fits[fits["fitted_r2"].notna()]
+    closest = with_fit.loc[with_fit.groupby(CURVE_SET_KEY, sort=False)["fitted_r2"].idxmax()]
+    closest = closest[[*CURVE_SET_KEY, "shape", "fitted_r2", "held_out_r2_mean"]].rename(
+        columns={
+            "shape": "closest_shape",
+            "fitted_r2": "closest_shape_fitted_r2",
+            "held_out_r2_mean": "closest_shape_held_out_r2",
+        }
+    )
+    table = summary.merge(closest, on=CURVE_SET_KEY, how="left", validate="one_to_one")
+
+    is_flat = table["best_shape_is_flat"]
+    no_other_shape = table[is_flat & (table["closest_shape"].isna() | (table["closest_shape"] == _FLAT_SHAPE))]
+    if not no_other_shape.empty:
+        raise ValueError(
+            f"{len(no_other_shape)} curve sets named flat have no other shape with a higher fit, "
+            f"first: {no_other_shape.iloc[0][CURVE_SET_KEY].tolist()}"
+        )
+    table["closest_shape"] = table["closest_shape"].where(is_flat)
+    table["closest_shape_fitted_r2"] = table["closest_shape_fitted_r2"].where(is_flat)
+    table["closest_shape_held_out_r2"] = table["closest_shape_held_out_r2"].where(is_flat)
+    return table
+
+
 def render_sentences_markdown(
     summary: pd.DataFrame, tally: pd.DataFrame, bands: StrengthBands, settings: SentenceSettings
 ) -> str:
-    """Return sentences.md: one sentence per curve set, then one per tally row."""
+    """Return sentences.md: one sentence per curve set, then one per tally row.
+
+    ``summary`` must come from ``with_closest_shape_of_flat_curves``.
+    """
     lines = [_SENTENCES_INTRODUCTION, CURVE_SET_SECTION_TITLE, ""]
     for _, row in summary.iterrows():
         lines.append(f"- {sentence_for_curve_set(row.to_dict(), settings)}")
@@ -243,15 +383,17 @@ def render_sentences_markdown(
 
 
 def write_tally_and_sentences(output_dir: Path, bands: StrengthBands, settings: SentenceSettings) -> list[Path]:
-    """Read curve_summary.csv from the folder and write tally.csv and sentences.md beside it."""
+    """Read the summary and fit tables from the folder and write tally.csv and sentences.md beside them."""
     output_dir = Path(output_dir)
     summary = read_curve_summary(output_dir / CURVE_SUMMARY_FILENAME)
+    fits = pd.read_parquet(output_dir / CURVE_FITS_FILENAME)
+    sentence_table = with_closest_shape_of_flat_curves(summary, fits)
     tally = build_tally(summary, bands, settings)
     tally_path = output_dir / TALLY_FILENAME
     tally.to_csv(tally_path, index=False, encoding="utf-8", lineterminator="\n")
     sentences_path = output_dir / SENTENCES_FILENAME
     with open(sentences_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(render_sentences_markdown(summary, tally, bands, settings))
+        handle.write(render_sentences_markdown(sentence_table, tally, bands, settings))
     return [tally_path, sentences_path]
 
 

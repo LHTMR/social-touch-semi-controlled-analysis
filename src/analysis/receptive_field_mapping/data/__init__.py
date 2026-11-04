@@ -96,6 +96,9 @@ from .touch_playback_data import (
     DepthFieldProvenance,
     PlaybackData,
     load_playback_data,
+    open_playback_stream,
+    PlaybackBlock,
+    PlaybackStream,
     PLAYBACK_CACHE_SCHEMA_VERSION,
 )
 from .rf_explorer_data import (
@@ -207,6 +210,9 @@ __all__ = [
     "DepthFieldProvenance",
     "PlaybackData",
     "load_playback_data",
+    "open_playback_stream",
+    "PlaybackBlock",
+    "PlaybackStream",
     "PLAYBACK_CACHE_SCHEMA_VERSION",
     # rf_explorer_data
     "ExplorerSessionData",

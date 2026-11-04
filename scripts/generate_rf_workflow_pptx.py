@@ -226,7 +226,7 @@ def build():
         [("The forearm is curved — area & boundaries are easier on a flat map", 0),
          ("run_slim_pipeline_core builds + cleans a mesh, then flattens it", 0),
          ("Every vertex gets a 2-D (U, V) coordinate", 0),
-         ("IFF-weighted centroid = origin, so the RF sits near (0, 0)", 0),
+         ("Peak total-IFF vertex = origin, so the RF sits near (0, 0)", 0),
          ("Cached once per session as <session>_slim_uv.npz", 1)],
         "Left: 3-D forearm mesh. Right: the same mesh flattened to the UV plane — "
         "every later figure lives here.")

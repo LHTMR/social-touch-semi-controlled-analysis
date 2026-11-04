@@ -2,8 +2,9 @@
 """
 Stage 2a: series-level transform pipeline.
 
-Loads raw session CSVs, computes per-frame kinematics (velocity, acceleration),
-and saves augmented CSVs with the new columns added.
+Loads the Stage 1 prepared CSVs (``touch_prepare_sessions`` output), computes
+per-frame kinematics (velocity, acceleration), and saves augmented CSVs with the
+new columns added. There is no inline preparation: Stage 1 must have run.
 
 Output layout
 -------------
@@ -11,7 +12,6 @@ Output layout
   <session_id>_series_augmented.csv
 """
 
-import logging
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -23,9 +23,7 @@ from tqdm import tqdm
 from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .pipeline_shared import _TqdmLineWrapper, session_id_from_path
 from .preparation.loader import load_session_csv
-from .preparation.block_id import ensure_block_id_column
 from .preparation.grouping import group_touches
-from .preparation.interpolation import interpolate_touch_columns
 from .representation.series_level.kinematics import (
     resolve_hand_position,
     compute_velocity,
@@ -43,6 +41,51 @@ from .representation.series_level.velocity_scalar import (
     HAND_VELOCITY_AMPLITUDE_COLUMN,
     HAND_VELOCITY_SIGNED_COLUMN,
 )
+
+
+# Every key each transform's config may carry; anything else raises.
+_TRANSFORM_ALLOWED_KEYS: dict[str, frozenset[str]] = {
+    'hand_position': frozenset({'enabled', 'drop_used_inputs'}),
+    'hand_velocity': frozenset({'enabled', 'drop_used_inputs'}),
+    'hand_acceleration': frozenset({'enabled', 'drop_used_inputs'}),
+    'pressure': frozenset({'enabled', 'drop_used_inputs'}),
+    'mechanics_of_solids': frozenset(
+        {'enabled', 'drop_used_inputs', 'youngs_modulus_kpa', 'skin_thickness_mm'}
+    ),
+    'hand_velocity_amplitude': frozenset({'enabled', 'drop_used_inputs'}),
+    'hand_velocity_signed': frozenset({'enabled', 'drop_used_inputs'}),
+}
+
+
+def validate_transforms_config(transforms: dict) -> None:
+    """Raise ``ValueError`` on an unknown transform name or an unknown option key.
+
+    A key the code does not read (e.g. a stale ``poissons_ratio``) would
+    otherwise sit in the config looking meaningful while changing nothing.
+    """
+    if not isinstance(transforms, dict):
+        raise ValueError(
+            f"touch_compute_series.transforms must be a dict, got "
+            f"{type(transforms).__name__}: {transforms!r}."
+        )
+    unknown_names = sorted(set(transforms) - set(_TRANSFORM_ALLOWED_KEYS))
+    if unknown_names:
+        raise ValueError(
+            f"touch_compute_series.transforms: unknown transform name(s) {unknown_names}; "
+            f"allowed: {sorted(_TRANSFORM_ALLOWED_KEYS)}."
+        )
+    for name, cfg in transforms.items():
+        if not isinstance(cfg, dict):
+            raise ValueError(
+                f"touch_compute_series.transforms.{name} must be a dict, got "
+                f"{type(cfg).__name__}: {cfg!r}."
+            )
+        unknown_keys = sorted(set(cfg) - _TRANSFORM_ALLOWED_KEYS[name])
+        if unknown_keys:
+            raise ValueError(
+                f"touch_compute_series.transforms.{name}: unknown key(s) {unknown_keys}; "
+                f"allowed: {sorted(_TRANSFORM_ALLOWED_KEYS[name])}."
+            )
 
 
 def run_series_transforms(
@@ -73,12 +116,21 @@ def run_series_transforms(
         Directory where augmented CSVs are written.
     force
         Override idempotency checks.
+    preparation_dir
+        Directory of Stage 1 prepared CSVs (``<session>_prepared.csv``).
+        ``None`` (``touch_prepare_sessions`` disabled) raises ``ValueError``.
 
     Returns
     -------
     List of paths to written augmented CSVs.
     """
+    if preparation_dir is None:
+        raise ValueError(
+            "touch_compute_series: preparation_dir is None. Enable touch_prepare_sessions; "
+            "the series stage reads only its <session>_prepared.csv outputs."
+        )
     transforms = transforms or {}
+    validate_transforms_config(transforms)
 
     hand_pos_cfg = transforms.get('hand_position', {})
     hand_pos_enabled = hand_pos_cfg.get('enabled', True)
@@ -151,8 +203,7 @@ def run_series_transforms(
                 force=force,
                 preparation_dir=preparation_dir,
             )
-            if result is not None:
-                written.append(result)
+            written.append(result)
             session_id = session_id_from_path(input_file)
             progress.set_postfix_str(f"series_transforms: {session_id}", refresh=False)
             progress.update(1)
@@ -181,43 +232,29 @@ def _transform_session(
     vel_signed_enabled: bool,
     vel_signed_drop: bool,
     force: bool,
-    preparation_dir: Path | None = None,
-) -> Path | None:
+    preparation_dir: Path,
+) -> Path:
     session_id = session_id_from_path(input_file)
     output_path = output_dir / f"{session_id}_series_augmented.csv"
 
-    if preparation_dir is not None:
-        source_file = preparation_dir / f"{session_id}_prepared.csv"
-        if not source_file.exists():
-            raise FileNotFoundError(
-                f"series_pipeline: prepared CSV not found for {session_id}: {source_file}. "
-                "Run touch_prepare_sessions first, or set preparation_dir=None to use inline Stage 1."
-            )
-    else:
-        source_file = input_file
+    source_file = preparation_dir / f"{session_id}_prepared.csv"
+    if not source_file.exists():
+        raise FileNotFoundError(
+            f"series_pipeline: prepared CSV not found for {session_id}: {source_file}. "
+            "Run touch_prepare_sessions first."
+        )
 
     if not force and output_path.exists():
-        try:
-            if not should_process_task(
-                input_paths=[source_file],
-                output_paths=[output_path],
-                force=False,
-            ):
-                print(f"  [series_transforms] {session_id} — up to date", flush=True)
-                return output_path
-        except FileNotFoundError:
-            pass
+        if not should_process_task(
+            input_paths=[source_file],
+            output_paths=[output_path],
+            force=False,
+        ):
+            print(f"  [series_transforms] {session_id} — up to date", flush=True)
+            return output_path
     clean_task_outputs(output_path)
 
-    try:
-        df = load_session_csv(source_file)
-    except Exception as exc:
-        logging.error(f"series_pipeline: failed to load {source_file}: {exc}")
-        return None
-
-    if preparation_dir is None:
-        df = ensure_block_id_column(df)
-        df = interpolate_touch_columns(df)
+    df = load_session_csv(source_file)
     groups = group_touches(df)
 
     need_velocity = hand_vel_enabled or hand_accel_enabled or mos_enabled or vel_amp_enabled or vel_signed_enabled
@@ -299,14 +336,9 @@ def _transform_session(
     if cols_to_drop:
         df = df.drop(columns=cols_to_drop)
 
-    try:
-        df.to_csv(output_path, index=False)
-        print(
-            f"  [series_transforms] {session_id} — {len(df)} rows → {output_path.name}",
-            flush=True,
-        )
-    except Exception as exc:
-        logging.error(f"series_pipeline: failed to save {output_path}: {exc}")
-        return None
-
+    df.to_csv(output_path, index=False)
+    print(
+        f"  [series_transforms] {session_id} — {len(df)} rows → {output_path.name}",
+        flush=True,
+    )
     return output_path

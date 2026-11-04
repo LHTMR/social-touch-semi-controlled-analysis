@@ -1,4 +1,4 @@
-"""Tally and sentence wording, from hand-built summary rows only."""
+"""Tally and sentence wording, from hand-built summary and fit rows only."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from analysis.touch_response_curves.tally import (
     SentenceSettings,
     StrengthBands,
     build_tally,
+    raise_unless_fits_match_summary,
     sentence_for_curve_set,
+    with_closest_shape_of_flat_curves,
 )
 
 BANDS = StrengthBands(
@@ -45,6 +47,10 @@ def summary_row(neuron, dimension, r2, words="rises steadily", flat=False, score
         "is_scored": scored,
         "best_shape_is_flat": flat,
         "best_shape_held_out_r2": r2 if scored else np.nan,
+        "best_shape_fitted_r2": (0.0 if flat else r2 + 0.05) if scored else np.nan,
+        "closest_shape": "quadratic" if flat else np.nan,
+        "closest_shape_fitted_r2": 0.823 if flat else np.nan,
+        "closest_shape_held_out_r2": -0.397 if flat else np.nan,
         "words": words if scored else np.nan,
         "n_touches": 100 if scored else 3,
         "x_percentile_lower": 19.4,
@@ -172,13 +178,139 @@ def test_plain_sentence_states_words_range_strength_and_n():
     row = summary_row("ST14-01", "velocity", 0.623, words="rises, then levels off")
     assert sentence_for_curve_set(row, SETTINGS) == (
         "ST14-01 × stroke: mean core firing rises with velocity, then levels off "
-        "(range 19–173 mm/s, predicts 62.3% on unseen touches, n = 100)."
+        "(range 19–173 mm/s, fits 67.3% of its own touches, predicts 62.3% on unseen touches, n = 100)."
     )
+
+
+def test_flat_sentence_states_the_closest_shape_its_fit_and_its_prediction():
+    row = summary_row("ST16-02", "area", 0.0, words="flat", flat=True, contact="tap")
+    assert sentence_for_curve_set(row, SETTINGS) == (
+        "ST16-02 × tap: mean core firing is flat across area (predicts 0.0%; a quadratic fits 82.3% of its "
+        "own touches and predicts −39.7%; range 19.4–173.2 mm², n = 100)."
+    )
+
+
+def test_a_non_flat_sentence_never_names_a_closest_shape():
+    row = {**summary_row("N1", "velocity", 0.3), "closest_shape": "sigmoid", "closest_shape_fitted_r2": 0.9}
+    sentence = sentence_for_curve_set(row, SETTINGS)
+    assert "sigmoid" not in sentence and "and predicts" not in sentence
+    assert "fits 35.0% of its own touches" in sentence
+
+
+def test_a_prediction_below_minus_100_never_prints_its_number():
+    row = {**summary_row("N1", "depth", 0.0, words="flat", flat=True, contact="tap"), "closest_shape_held_out_r2": -1.246}
+    sentence = sentence_for_curve_set(row, SETTINGS)
+    assert "and predicts below −100%;" in sentence and "124.6" not in sentence
+    at_limit = {**row, "closest_shape_held_out_r2": -1.0}
+    assert "and predicts −100.0%;" in sentence_for_curve_set(at_limit, SETTINGS)
+
+
+def test_a_flat_sentence_without_its_closest_fit_raises():
+    row = {**summary_row("N1", "depth", 0.0, words="flat", flat=True), "closest_shape_fitted_r2": np.nan}
+    with pytest.raises(ValueError, match="Cannot print"):
+        sentence_for_curve_set(row, SETTINGS)
+
+
+def test_a_sentence_without_a_fit_raises():
+    row = {**summary_row("N1", "velocity", 0.3), "best_shape_fitted_r2": np.nan}
+    with pytest.raises(ValueError, match="Cannot print"):
+        sentence_for_curve_set(row, SETTINGS)
+
+
+def fit_rows(neuron, fit_by_shape, named, highest):
+    return [
+        {
+            "neuron_id": neuron,
+            "contact_type": "tap",
+            "outcome": "mean_core",
+            "dimension": "area",
+            "shape": shape,
+            "fitted_r2": fit,
+            "held_out_r2_mean": fit - 0.1,
+            "is_named_shape": shape == named,
+            "is_highest_scoring_shape": shape == highest,
+        }
+        for shape, fit in fit_by_shape.items()
+    ]
+
+
+def table_row(neuron, named, highest, fit_by_shape):
+    return {
+        "neuron_id": neuron,
+        "contact_type": "tap",
+        "outcome": "mean_core",
+        "dimension": "area",
+        "is_scored": True,
+        "best_shape": named,
+        "best_shape_is_flat": named == "flat",
+        "best_shape_fitted_r2": fit_by_shape[named],
+        "highest_scoring_shape": highest,
+        "highest_fitted_r2": fit_by_shape[highest],
+    }
+
+
+FLAT_NAMED_FITS = {"flat": 0.0, "linear": 0.001, "quadratic": 0.82, "exponential": 0.38, "sigmoid": np.nan}
+LINEAR_NAMED_FITS = {"flat": 0.0, "linear": 0.5, "quadratic": 0.6}
+
+
+def two_curve_sets() -> tuple[pd.DataFrame, pd.DataFrame]:
+    summary = pd.DataFrame(
+        [table_row("N1", "flat", "flat", FLAT_NAMED_FITS), table_row("N2", "linear", "linear", LINEAR_NAMED_FITS)]
+    )
+    fits = pd.DataFrame(
+        fit_rows("N1", FLAT_NAMED_FITS, "flat", "flat") + fit_rows("N2", LINEAR_NAMED_FITS, "linear", "linear")
+    )
+    return summary, fits
+
+
+def test_closest_shape_is_the_highest_fit_and_stays_blank_unless_flat():
+    table = with_closest_shape_of_flat_curves(*two_curve_sets())
+    assert table.loc[0, "closest_shape"] == "quadratic"
+    assert table.loc[0, "closest_shape_fitted_r2"] == 0.82
+    assert table.loc[0, "closest_shape_held_out_r2"] == pytest.approx(0.72)
+    assert pd.isna(table.loc[1, "closest_shape"])
+    assert pd.isna(table.loc[1, "closest_shape_fitted_r2"])
+
+
+def test_closest_shape_is_not_the_shape_with_the_highest_held_out_score():
+    # The summary's highest-scoring shape is flat here, with a fit of 0.
+    summary, fits = two_curve_sets()
+    assert summary.loc[0, "highest_fitted_r2"] == 0.0
+    assert with_closest_shape_of_flat_curves(summary, fits).loc[0, "closest_shape_fitted_r2"] == 0.82
+
+
+def test_a_flat_curve_set_with_no_other_shape_raises():
+    fit_by_shape = {"flat": 0.0, "linear": np.nan}
+    summary = pd.DataFrame([table_row("N1", "flat", "flat", fit_by_shape)])
+    fits = pd.DataFrame(fit_rows("N1", fit_by_shape, "flat", "flat"))
+    with pytest.raises(ValueError, match="no other shape"):
+        with_closest_shape_of_flat_curves(summary, fits)
+
+
+@pytest.mark.parametrize(
+    "column, value, message",
+    [
+        ("best_shape_fitted_r2", 0.51, "best_shape_fitted_r2"),
+        ("highest_fitted_r2", 0.51, "highest_fitted_r2"),
+        ("best_shape", "quadratic", "best_shape"),
+    ],
+)
+def test_summary_and_fits_that_disagree_raise(column, value, message):
+    summary, fits = two_curve_sets()
+    summary.loc[1, column] = value
+    with pytest.raises(ValueError, match=message):
+        raise_unless_fits_match_summary(summary, fits)
+
+
+def test_a_curve_set_missing_from_the_fits_raises():
+    summary, fits = two_curve_sets()
+    with pytest.raises(ValueError, match="lack a matching"):
+        raise_unless_fits_match_summary(summary, fits[fits.neuron_id == "N1"])
 
 
 def test_flat_sentence_rounding_to_zero_never_prints_a_minus_sign():
     row = summary_row("N1", "depth", -1e-16, words="flat", flat=True)
-    assert "predicts 0.0% on unseen touches" in sentence_for_curve_set(row, SETTINGS)
+    assert "(predicts 0.0%; " in sentence_for_curve_set(row, SETTINGS)
 
 
 def test_weak_curve_keeps_its_shape_word_and_prints_its_strength():

@@ -4,9 +4,15 @@
 # Every key is required and an unknown key raises: nothing has a default in code.
 
 input:
-  # Frozen snapshot from Phase 1 (plan's choice P7). The hash is checked at every load.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv"
-  touch_table_sha256: "23111debb64e4324df6de02e9824e8ee1845db20f215da594051569f5a107941"
+  # The valid touches, the only touch set from 2026-11-02 on (the researcher's decision): depth, area
+  # and new velocity all above 0, firing read with the perimeters rebuilt from these touches.
+  # The hash is checked at every load.
+  # This table's results go to 4_cross/10_touch_response_curves_valid. No key here sets the
+  # output folder: run scripts/run_touch_response_curves.py with that folder. The workflow
+  # node still points at 4_cross/10_touch_response_curves, and raises on that folder's older
+  # results unless forced.
+  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/touch_table_6723.csv"
+  touch_table_sha256: "6e60b181d9f25f1c0004415b10198b281954f2a423fab3ad273e5e96b9ae318b"
   # The 4 touches with no contact (plan's choice P2), listed by id and left out.
   no_contact_touches_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/no_contact_touches.csv"
   touch_id_column: touch_id
@@ -14,55 +20,56 @@ input:
   contact_type_column: contact_type
 
 expected:
-  n_touches: 7156
+  n_touches: 6723
   n_neurons: 11
   contact_types: [tap, stroke]
   n_no_contact_touches: 4
   # 11 neurons x 2 contact types x 7 outcomes x 3 dimensions.
   n_curve_sets: 462
 
-# Blank outcome counts include the 72 added touches (touch_table_manifest.json). A blank
-# means the touch pressed no skin in that region: absent for that outcome, never zero.
+# Blank outcome counts from the valid table's run_meta.json. A blank means the touch pressed
+# no skin in that region: absent for that outcome, never zero. ST13-02's mid band is empty
+# under its rebuilt perimeter, so its 2 mid-band outcomes have no touches at all.
 outcomes:
   - key: mean_core_firing
     column: fix__mean_core_iff_hz__basic
     label: mean core firing
-    expected_blank: 1670
+    expected_blank: 1715
   - key: max_core_firing
     column: fix__peak_core_iff_hz__basic
     label: max core firing
-    expected_blank: 1670
+    expected_blank: 1715
   - key: mean_mid_band_firing
     column: fix__mean_ring_mid_iff_hz__basic
     label: mean mid-band firing
-    expected_blank: 1206
+    expected_blank: 1075
   - key: max_mid_band_firing
     column: fix__peak_ring_mid_iff_hz__basic
     label: max mid-band firing
-    expected_blank: 1206
+    expected_blank: 1075
   - key: mean_outer_band_firing
     column: fix__mean_ring_foot_iff_hz__basic
     label: mean outer-band firing
-    expected_blank: 413
+    expected_blank: 49
   - key: max_outer_band_firing
     column: fix__peak_ring_foot_iff_hz__basic
     label: max outer-band firing
-    expected_blank: 413
+    expected_blank: 49
   - key: max_raw_iff
     column: own__max_iff_raw_hz
     label: max raw IFF
     expected_blank: 0
 
-# Raw axis units (plan's choice P4). A touch with a blank or non-positive x leaves the
-# curves of that dimension only (P1, P3). Expected counts are per contact type.
+# Raw axis units (plan's choice P4). Expected counts are per contact type. A valid touch has
+# all three dimensions above 0, so every count is 0 and the load raises otherwise.
 dimensions:
   - key: velocity
     label: velocity
     unit: mm/s
     range_decimals: 0
     columns: {tap: tap_approach_w100, stroke: stroke_tangential}
-    expected_blank: {tap: 176, stroke: 220}
-    expected_non_positive: {tap: 37, stroke: 0}
+    expected_blank: {tap: 0, stroke: 0}
+    expected_non_positive: {tap: 0, stroke: 0}
   - key: depth
     label: depth
     unit: mm
@@ -113,7 +120,7 @@ coverage:
   points_per_bin: 20
 
 compute:
-  n_workers: 6
+  n_workers: 3
   idle_priority: true
   blas_threads_per_worker: 1
 

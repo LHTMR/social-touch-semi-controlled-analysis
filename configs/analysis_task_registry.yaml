@@ -40,8 +40,9 @@ spatial_map_single_touch:
   description: >-
     Reads the prepared session CSV plus the per-vertex contact-depth-field
     parquet sidecars and accumulates depth-weighted IFF (or spike) values on
-    each forearm vertex for every single touch. Writes sparse vertex-value
-    pairs per touch as single_touch_rf_maps NPZ files.
+    each forearm vertex for every single touch. Writes four touch-keyed stores,
+    single_touch_rf_<mean|max>_<basic|depthw>.npz (statistic x depth weighting),
+    plus the historical single_touch_rf_maps_<mean|max>.npz files.
 
 touch_compute_series:
   label: Compute Series Transforms
@@ -140,7 +141,8 @@ spatial_compare_boundaries:
   description: >-
     Aggregates the per-session boundary NPZ files across sessions into
     session_rf_boundary_summary.csv and renders UV contour overlays, per-gesture
-    metric panels and session-by-gesture heatmap PNGs.
+    metric panels and session-by-gesture heatmap PNGs, plus one per-session
+    circular crop overlaying every boundary method's 'all' RF outline.
 
 spatial_compare_proximal_distal:
   label: Proximal vs Distal

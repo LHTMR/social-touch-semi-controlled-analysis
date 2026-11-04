@@ -7,7 +7,6 @@ simple uniaxial linear-elastic skin model with configurable tissue properties.
 
 Default tissue parameters (from literature):
   Young's modulus  : 100.0 kPa
-  Poisson's ratio  : 0.45
   Skin thickness   : 1.5 mm
 
 See: docs/development/knowledge-base/note-somatosensory-units-and-calculations.md
@@ -19,7 +18,6 @@ from ..series_level.mechanics import get_mechanics
 
 _DEFAULTS = {
     'youngs_modulus_kpa': 100.0,
-    'poissons_ratio': 0.45,
     'skin_thickness_mm': 1.5,
 }
 

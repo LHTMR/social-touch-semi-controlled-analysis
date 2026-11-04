@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 from .base import FeatureExtractor
 from analysis.pipeline.shared_constants import NERVE_SPIKE_COL
+from analysis.touch_analytics.preparation.interpolation import CONTACT_1KHZ_COLUMNS
 
 try:
     from scipy.stats import skew as _scipy_skew
@@ -26,8 +27,15 @@ _EXCLUDE_FROM_AGGREGATION = frozenset({
     # Provenance flag of the contact interpolation stage (bool, which counts as
     # numeric in pandas): says whether a row's contact was filled, not what it was.
     'contact_points_is_interpolated',
+    # Per-frame contact-point list (text, set on Kinect rows only). If a file's
+    # cells were all empty it would read as float; never a feature.
+    'contact_points',
     # Source metadata
     'source_block_file', 'contact_area_metadata',
+    # 1 kHz contact twins (``<col>_1khz``). With preparation.contact_from_1khz
+    # true they are copied into the 30 Hz columns and dropped; with it false they
+    # would duplicate the 30 Hz contact features, so they never become features.
+    *CONTACT_1KHZ_COLUMNS,
     # Nerve event marker (binary, not a continuous signal)
     NERVE_SPIKE_COL,
     # Raw sticker positions (consumed by hand_position transform)

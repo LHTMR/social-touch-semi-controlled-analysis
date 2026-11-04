@@ -53,17 +53,23 @@ tasks:
     options:
       force_processing: false
       preparation:
-        interpolation:
-          method: cubic
+        # true (default when absent): overwrite contact_area, contact_depth and
+        # contact_location_{x,y,z} with their upstream <col>_1khz columns, drop the
+        # _1khz columns, and do NOT interpolate those five within touches (NaN stays
+        # NaN). Raises if any _1khz column is missing. false: keep the 30 Hz columns
+        # with per-touch linear interpolation (the _1khz columns are then excluded
+        # from feature extraction). This is the only key: any other raises.
+        contact_from_1khz: true
     depends_on: []
 
   # Per-touch RF mapping: accumulate per-vertex neuron values for every single touch.
   # Reads the prepared CSV produced by touch_prepare_sessions and saves sparse vertex-value
   # pairs per touch as an .npz file.
   # Output: 4_analysed/2_spatial/10_map_single_touch/<session_id>/single_touch_rf_maps_<iff_metric>.npz
+  #         and single_touch_rf_<mean|max>_<basic|depthw>.npz (touch-keyed stores, one per map)
   spatial_map_single_touch:
     category: spatial_sensitivity
-    enabled: false
+    enabled: true
     bypass: false
     options:
       force_processing: false
@@ -71,7 +77,8 @@ tasks:
       # Exponent of the per-contact-point depth weighting. A contact point is
       # credited with its frame's IFF in proportion to (its penetration depth /
       # the deepest penetration in that same frame) ** depth_weight_alpha, and
-      # the per-vertex mean divides by the summed weight, not the frame count.
+      # the per-vertex mean divides by the pressed-in frame count, not the summed
+      # weight (estimator chosen 2026-09-24).
       # 0.0 reproduces the unweighted maps exactly (every weight becomes 1.0);
       # 1.0 is the shipped setting. Required -- no level of the call chain has a
       # default, so removing this key raises instead of assuming a value. The
@@ -108,7 +115,6 @@ tasks:
           enabled: true
           drop_used_inputs: false
           youngs_modulus_kpa: 100.0
-          poissons_ratio: 0.45
           skin_thickness_mm: 1.5
         hand_velocity_amplitude:
           enabled: true
@@ -154,7 +160,7 @@ tasks:
   # Saves to 4_analysed/1_manual_settings/20_configure_slim_uv/<session_id>/slim_uv_config.yaml.
   spatial_configure_slim_uv:
     category: viewer_required
-    enabled: true
+    enabled: false
     bypass: false
     options:
       # When false (default), sessions that already have slim_uv_config.yaml
@@ -201,10 +207,11 @@ tasks:
         stitch_boundary_gaps: false
         fill_interior_holes: true
       # Mesh construction method: "bpa" (Ball Pivoting Algorithm, default) or
-      # "delaunay" (2.5D Delaunay triangulation — manifold, no non-manifold cleanup needed).
+      # "delaunay" (camera-view Delaunay: triangulated on the line-of-sight projection
+      # (x/z, y/z) of the camera-frame cloud — single-layer, manifold).
       # Switching this value triggers automatic recompute (staleness detection).
       mesh_method: delaunay
-      # Maximum edge length in mm for Delaunay mesh filtering (delaunay only).
+      # Maximum 3D edge length in mm for camera-view Delaunay filtering (delaunay only).
       # When absent, defaults to 3.0 × mean nearest-neighbour distance (auto).
       # max_edge_mm: 12.0
     depends_on:
@@ -396,7 +403,8 @@ tasks:
   # Aggregate inflection boundary metrics across sessions and render comparison visuals.
   # Reads per-session NPZ files from spatial_extract_boundaries.
   # Produces: session_rf_boundary_summary.csv, contour overlay PNGs, metric panel PNGs,
-  # session-x-gesture heatmap PNGs under 4_analysed/2_spatial/60_compare_boundaries/iff_<metric>/
+  # session-x-gesture heatmap PNGs under 4_analysed/2_spatial/60_compare_boundaries/iff_<metric>/<method>/,
+  # plus all_methods/circular_crops/<sid>/ — every method's 'all' RF outline on one circular crop.
   spatial_compare_boundaries:
     category: spatial_sensitivity
     enabled: true

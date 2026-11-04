@@ -394,8 +394,8 @@ class TestFillInteriorHoles:
         loop = list(range(n))
         return V, loop
 
-    def test_small_hole_uses_fan(self):
-        """3-vertex hole → centroid-fan: exactly 3 new faces and 1 new vertex."""
+    def test_triangle_hole_single_face(self):
+        """3-vertex hole → closed by exactly 1 new face, no new vertex."""
         from analysis.receptive_field_mapping.surface.slim_helpers import (
             _fill_interior_holes,
         )
@@ -429,11 +429,11 @@ class TestFillInteriorHoles:
 
         V_out, F_out, _rejected = _fill_interior_holes(V, F)
 
-        # Inner hole had 3 boundary vertices → centroid-fan → 1 new vert, 3 new faces.
+        # Inner hole had 3 boundary vertices → one triangle, no new vertex.
         n_new_verts = V_out.shape[0] - V.shape[0]
         n_new_faces = F_out.shape[0] - F.shape[0]
-        assert n_new_verts == 1, f"Expected 1 new vertex (centroid), got {n_new_verts}"
-        assert n_new_faces == 3, f"Expected 3 new faces (fan), got {n_new_faces}"
+        assert n_new_verts == 0, f"Expected no new vertex, got {n_new_verts}"
+        assert n_new_faces == 1, f"Expected 1 new face, got {n_new_faces}"
 
     def test_large_hole_uses_delaunay(self):
         """25-vertex hole → Delaunay: max AR < 10, exactly 1 boundary loop after fill."""
@@ -548,8 +548,8 @@ class TestFillInteriorHoles:
                 f"Triangle centroid {centroid_2d} is outside the non-convex hole polygon"
             )
 
-    def test_degenerate_plane_fallback(self):
-        """Nearly collinear boundary → centroid-fan fallback: 1 new vertex, N new faces."""
+    def test_degenerate_plane_raises(self):
+        """Collinear boundary → no non-degenerate fill exists → ValueError."""
         from analysis.receptive_field_mapping.surface.slim_helpers import _fill_hole_delaunay
 
         # 8 points nearly on a line (degenerate plane, S[1] ≈ 0)
@@ -558,14 +558,8 @@ class TestFillInteriorHoles:
         V = np.column_stack([t, 1e-12 * t, np.zeros(n)])
         loop = list(range(n))
 
-        new_verts, new_faces = _fill_hole_delaunay(V, loop, n_extra_verts=0)
-
-        assert len(new_verts) == 1, (
-            f"Degenerate plane fallback should produce 1 centroid vertex, got {len(new_verts)}"
-        )
-        assert len(new_faces) == n, (
-            f"Degenerate plane fallback should produce {n} fan faces, got {len(new_faces)}"
-        )
+        with pytest.raises(ValueError, match="collinear"):
+            _fill_hole_delaunay(V, loop, n_extra_verts=0)
 
 
 # ===========================================================================

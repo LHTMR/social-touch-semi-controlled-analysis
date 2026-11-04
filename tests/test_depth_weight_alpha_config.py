@@ -46,9 +46,6 @@ from analysis.pipeline.output_dirs import (
 )
 from analysis.receptive_field_mapping.data.touch_playback_data import (
     PLAYBACK_CACHE_SCHEMA_VERSION,
-    DepthFieldProvenance,
-    PlaybackData,
-    PlaybackSessionData,
 )
 from analysis.receptive_field_mapping.data.vertex_weights import vertex_weights
 from analysis.receptive_field_mapping.pipelines import rf_single_touch_pipeline as pipe
@@ -354,31 +351,11 @@ class TestGuiOptionGrouping:
 # ----------------------------------------------------------------------
 
 
-def _fake_playback(n_vertices: int, sidecar: str) -> PlaybackData:
-    touch = fixtures.worked_example_touch()
-    return PlaybackData(
-        session_data=PlaybackSessionData(
-            forearm_vertices=np.zeros((n_vertices, 3), dtype=np.float64),
-            forearm_vertex_colors=None,
-        ),
-        block_order_ids=[touch.block_order_id],
-        trial_ids_by_block={touch.block_order_id: [touch.trial_id]},
-        touches_by_block_trial={(touch.block_order_id, touch.trial_id): [touch]},
-        depth_field_provenance=[
-            DepthFieldProvenance(
-                source_block_file="ST99-01_semicontrolled_block-order-02_merged_data.csv",
-                sidecar_path=sidecar,
-                coordinate_space="rf_centered",
-            )
-        ],
-    )
-
-
 @pytest.fixture
 def rf_run(tmp_path, monkeypatch):
     """Drive ``run_single_touch_rf_mapping`` over a synthetic session.
 
-    No experimental data is read: the playback loader and the PLY resolver are
+    No experimental data is read: the playback stream and the PLY resolver are
     both replaced, so what is under test is the *stage's* bookkeeping — the
     sentinel it writes — not the loader.
     """
@@ -399,8 +376,12 @@ def rf_run(tmp_path, monkeypatch):
     monkeypatch.setattr(pipe, "resolve_forearm_ply", lambda *_a, **_k: ply)
     monkeypatch.setattr(
         pipe,
-        "load_playback_data",
-        lambda **_k: _fake_playback(fixtures.WORKED_EXAMPLE_N_VERTICES, sidecar),
+        "open_playback_stream",
+        lambda *_a, **_k: fixtures.fake_playback_stream(
+            fixtures.WORKED_EXAMPLE_N_VERTICES,
+            [fixtures.worked_example_touch()],
+            sidecar,
+        ),
     )
 
     output_dir = analysed_dir(tmp_path, SPATIAL_MAP_SINGLE_TOUCH)

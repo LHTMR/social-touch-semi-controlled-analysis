@@ -107,6 +107,36 @@ def single_touch_npz_filename(iff_metric: str) -> str:
     return f"single_touch_rf_maps_{iff_metric}.npz"
 
 
+#: The per-touch RF maps of ``spatial_map_single_touch`` form a 2 x 2 design:
+#: statistic (``mean`` | ``max``) x depth weighting (``basic``: every pressed-in
+#: frame counts with weight 1 | ``depthw``: weighted by ``w``, the vertex's
+#: penetration relative to the deepest point of its frame, ``** depth_weight_alpha``).
+#: Every map is taken over the same frames -- those in which the vertex was
+#: pressed in -- and keeps the same vertices. Roles: the ``depthw`` maps are for
+#: the SHAPE of the RF (localisation, perimeter, area); the ``basic`` maps carry
+#: how EXCITED the neuron was by the touch, a magnitude that depth weighting
+#: alters because it scales each frame's IFF by ``w <= 1`` across the pressed
+#: vertices. Each map is one independent, touch-keyed file
+#: (``single_touch_rf_store_filename``, read by ``data.single_touch_rf_store``).
+#: The historical ``single_touch_rf_maps_{mean,max}.npz`` are still written for
+#: their readers: ``mean`` there is ``mean_depthw`` and ``max`` is ``max_basic``.
+SINGLE_TOUCH_RF_STATISTICS: tuple[str, ...] = ('mean', 'max')
+SINGLE_TOUCH_RF_WEIGHTINGS: tuple[str, ...] = ('basic', 'depthw')
+
+
+def single_touch_rf_store_filename(statistic: str, weighting: str) -> str:
+    """Filename of one per-touch RF map store: ``single_touch_rf_<stat>_<weighting>.npz``."""
+    if statistic not in SINGLE_TOUCH_RF_STATISTICS:
+        raise ValueError(
+            f"Invalid statistic {statistic!r}. Expected one of {SINGLE_TOUCH_RF_STATISTICS}."
+        )
+    if weighting not in SINGLE_TOUCH_RF_WEIGHTINGS:
+        raise ValueError(
+            f"Invalid weighting {weighting!r}. Expected one of {SINGLE_TOUCH_RF_WEIGHTINGS}."
+        )
+    return f"single_touch_rf_{statistic}_{weighting}.npz"
+
+
 #: Name of the per-touch, per-vertex estimator behind the single-touch RF maps,
 #: written as ``rf_estimator`` into both ``single_touch_rf_maps_{mean,max}.npz``
 #: and ``single_touch_rf_summary.json``.  The mean map is

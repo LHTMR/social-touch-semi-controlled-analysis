@@ -12,7 +12,10 @@ import pandas as pd
 import pytest
 
 from analysis.touch_response_curves.curve_config import parse_curves_config, read_curves_config_file
-from analysis.touch_response_curves.curves_workflow import run_touch_response_curves_stage
+from analysis.touch_response_curves.curves_workflow import (
+    regenerate_sentences_from_existing_fits,
+    run_touch_response_curves_stage,
+)
 from analysis.touch_response_curves.sentence_check import (
     SentenceMismatch,
     check_sentences_against_tables,
@@ -225,6 +228,47 @@ def test_too_few_touches_is_a_recorded_status_with_a_reason_and_a_sentence(run_f
     )
 
 
+def test_a_curve_set_with_an_empty_region_stays_in_every_table_with_no_values(input_files, tmp_path):
+    table = pd.read_csv(input_files[0])
+    table.loc[(table.neuron_id == "N2") & (table.contact_type == "tap"), "sparse_firing"] = np.nan
+    table_path = tmp_path / "touches.csv"
+    table.to_csv(table_path, index=False)
+    raw = raw_config(table_path, input_files[1])
+    raw["outcomes"][1]["expected_blank"] = 60
+    folder = tmp_path / "outputs"
+    config = parse_curves_config(raw)
+
+    run_touch_response_curves_stage(config, folder, force_processing=False)
+
+    summary = pd.read_csv(folder / "curve_summary.csv")
+    assert len(summary) == 24
+    empty = summary[(summary.n_touches == 0)]
+    assert sorted(empty.dimension) == ["area", "depth", "velocity"]
+    assert set(zip(empty.neuron_id, empty.contact_type, empty.outcome)) == {("N2", "tap", "sparse")}
+    assert set(empty.status) == {"too_few_touches_for_folds"}
+    assert set(empty.reason) == {"0 touches cannot fill 5 folds: 60 of 60 touches have no value for this outcome"}
+    assert not empty.is_scored.any()
+    assert empty[["best_shape", "best_shape_held_out_r2", "best_shape_fitted_r2", "words"]].isna().all(axis=None)
+
+    fits = pd.read_parquet(folder / "curve_fits.parquet")
+    assert len(fits) == 24 * 6
+    empty_fits = fits[fits.n_touches == 0]
+    assert len(empty_fits) == 3 * 6
+    assert set(empty_fits.status) == {"not_computable"}
+    assert empty_fits[["fitted_r2", "held_out_r2_mean", "held_out_r2_standard_error"]].isna().all(axis=None)
+    assert not empty_fits[["is_named_shape", "is_highest_scoring_shape", "is_tied_shape"]].any(axis=None)
+
+    sentences = (folder / "sentences.md").read_text(encoding="utf-8")
+    assert (
+        "N2 × tap: sparse firing against area has no result: too_few_touches_for_folds "
+        "(0 touches cannot fill 5 folds: 60 of 60 touches have no value for this outcome), n = 0." in sentences
+    )
+    tally = pd.read_csv(folder / "tally.csv")
+    row = tally[(tally.outcome == "sparse") & (tally.contact_type == "tap") & (tally.dimension == "area")].iloc[0]
+    assert (row.n_curve_sets, row.n_scored, row.n_not_scored, row.not_scored_neurons) == (2, 1, 1, "N2")
+    assert check_sentences_against_tables(folder, config.bands, config.sentences)["curve_set_sentences"] == 24
+
+
 def test_excluded_touches_are_listed_with_their_scope(run_folder):
     excluded = pd.read_csv(run_folder / "excluded_touches.csv")
     assert set(excluded["left_out_of"]) == {"all curves", "velocity curves"}
@@ -258,7 +302,7 @@ def test_sentence_check_passes_on_a_generated_run(run_folder, input_files):
 
 
 def copy_of_outputs(run_folder: Path, tmp_path: Path) -> Path:
-    for name in ("sentences.md", "curve_summary.csv", "tally.csv"):
+    for name in ("sentences.md", "curve_summary.csv", "tally.csv", "curve_fits.parquet"):
         (tmp_path / name).write_bytes((run_folder / name).read_bytes())
     return tmp_path
 
@@ -273,11 +317,14 @@ def altered_first(pattern: str, replace, text: str) -> str:
     "pattern, replacement",
     [
         (r"predicts (\d+)\.(\d)%", lambda m: f"predicts {int(m[1]) + 3}.{m[2]}%"),
+        (r"mm/s, fits (\d+)\.(\d)%", lambda m: f"mm/s, fits {int(m[1]) + 3}.{m[2]}%"),
+        (r"(a sigmoid|a quadratic|an exponential) fits (\d+)\.(\d)%", lambda m: f"{m[1]} fits {int(m[2]) + 3}.{m[3]}%"),
+        (r"and predicts [−-]?(\d+)\.(\d)%", lambda m: f"and predicts {int(m[1]) + 300}.{m[2]}%"),
         (r"range (\d+)–", lambda m: f"range {int(m[1]) + 2}–"),
         (r"–(\d+) mm/s", lambda m: f"–{int(m[1]) + 2} mm/s"),
         (r"n = (\d+)\)", lambda m: f"n = {int(m[1]) + 1})"),
     ],
-    ids=["strength", "range_lower", "range_upper", "n"],
+    ids=["strength", "fit", "closest_fit", "closest_prediction", "range_lower", "range_upper", "n"],
 )
 def test_sentence_check_catches_a_deliberately_altered_number(run_folder, input_files, tmp_path, pattern, replacement):
     folder = copy_of_outputs(run_folder, tmp_path)
@@ -296,6 +343,91 @@ def test_sentence_check_catches_an_altered_table_value(run_folder, input_files, 
     config = config_of(input_files)
     with pytest.raises(SentenceMismatch, match="strength"):
         check_sentences_against_tables(folder, config.bands, config.sentences)
+
+
+def test_sentence_check_catches_an_altered_fit_in_a_table(run_folder, input_files, tmp_path):
+    folder = copy_of_outputs(run_folder, tmp_path)
+    summary = pd.read_csv(folder / "curve_summary.csv")
+    summary.loc[summary.is_scored, "best_shape_fitted_r2"] += 0.05
+    summary.to_csv(folder / "curve_summary.csv", index=False)
+    config = config_of(input_files)
+    with pytest.raises(ValueError, match="best_shape_fitted_r2"):
+        check_sentences_against_tables(folder, config.bands, config.sentences)
+
+
+def test_sentence_check_catches_a_flat_sentence_naming_the_wrong_shape(run_folder, input_files, tmp_path):
+    folder = copy_of_outputs(run_folder, tmp_path)
+    path = folder / "sentences.md"
+    text = path.read_text(encoding="utf-8")
+    pattern = r"(a sigmoid|a quadratic|an exponential) fits"
+    printed = re.search(pattern, text)[1]
+    wrong = next(noun for noun in ("a sigmoid", "a quadratic") if noun != printed)
+    path.write_text(altered_first(pattern, f"{wrong} fits", text), encoding="utf-8")
+    config = config_of(input_files)
+    with pytest.raises(SentenceMismatch, match="closest shape"):
+        check_sentences_against_tables(folder, config.bands, config.sentences)
+
+
+def test_sentence_check_requires_the_closest_shape_on_a_flat_sentence(run_folder, input_files, tmp_path):
+    folder = copy_of_outputs(run_folder, tmp_path)
+    path = folder / "sentences.md"
+    altered = altered_first(
+        r"\(predicts [^;]*; (?:a sigmoid|a quadratic|an exponential) fits [^;]*; (range [^,]*), (n = \d+)",
+        r"(\1, fits 0.0% of its own touches, predicts 0.0% on unseen touches, \2",
+        path.read_text(encoding="utf-8"),
+    )
+    path.write_text(altered, encoding="utf-8")
+    config = config_of(input_files)
+    with pytest.raises(SentenceMismatch, match="closest shape shown"):
+        check_sentences_against_tables(folder, config.bands, config.sentences)
+
+
+def test_sentence_check_refuses_a_closest_shape_on_a_non_flat_sentence(run_folder, input_files, tmp_path):
+    folder = copy_of_outputs(run_folder, tmp_path)
+    path = folder / "sentences.md"
+    altered = altered_first(
+        r"(firing (?:rises|falls|has a)[^\n]*?) \((range [^,]*), fits [^,]*, predicts [^,]*, (n = \d+)",
+        r"\1 (predicts 1.0%; a sigmoid fits 2.0% of its own touches and predicts 3.0%; \2, \3",
+        path.read_text(encoding="utf-8"),
+    )
+    path.write_text(altered, encoding="utf-8")
+    config = config_of(input_files)
+    with pytest.raises(SentenceMismatch, match="closest shape shown"):
+        check_sentences_against_tables(folder, config.bands, config.sentences)
+
+
+def full_copy_of_outputs(run_folder: Path, tmp_path: Path) -> Path:
+    folder = tmp_path / "outputs"
+    folder.mkdir()
+    for path in run_folder.iterdir():
+        (folder / path.name).write_bytes(path.read_bytes())
+    return folder
+
+
+def test_regeneration_rewrites_the_sentences_and_leaves_every_table_unchanged(run_folder, input_files, tmp_path):
+    folder = full_copy_of_outputs(run_folder, tmp_path)
+    (folder / "sentences.md").write_text("stale", encoding="utf-8")
+
+    result = regenerate_sentences_from_existing_fits(config_of(input_files), folder)
+
+    assert result["curve_fits_sha256"] == sha256_of_file(run_folder / "curve_fits.parquet")
+    assert result["curve_set_sentences"] == 24
+    for path in run_folder.iterdir():
+        assert (folder / path.name).read_bytes() == path.read_bytes(), path.name
+
+
+def test_regeneration_refuses_an_incomplete_run(run_folder, input_files, tmp_path):
+    folder = copy_of_outputs(run_folder, tmp_path)
+    with pytest.raises(ValueError, match="complete run"):
+        regenerate_sentences_from_existing_fits(config_of(input_files), folder)
+
+
+def test_regeneration_refuses_a_run_of_another_config(run_folder, input_files, tmp_path):
+    folder = full_copy_of_outputs(run_folder, tmp_path)
+    raw = raw_config(*input_files)
+    raw["seed"] = 12
+    with pytest.raises(ValueError, match="complete run"):
+        regenerate_sentences_from_existing_fits(parse_curves_config(raw), folder)
 
 
 def test_sentence_check_catches_a_changed_word(run_folder, input_files, tmp_path):
@@ -373,7 +505,8 @@ def test_config_raises_on_a_missing_and_an_unknown_key(input_files):
 
 def test_shipped_config_declares_the_planned_analysis():
     config = read_curves_config_file(SHIPPED_CONFIG)
-    assert config.expectation.n_touches == 7156
+    assert config.expectation.n_touches == 6723
+    assert all(entry.n_blank == 0 and entry.n_non_positive == 0 for entry in config.expectation.x_columns)
     assert config.columns.n_curve_sets == 462
     assert len(config.columns.outcomes) == 7
     assert [dimension.key for dimension in config.columns.dimensions] == ["velocity", "depth", "area"]

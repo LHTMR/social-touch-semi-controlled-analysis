@@ -35,7 +35,8 @@ def load_forearm_vertices(ply_path: Optional[Path]) -> Optional[np.ndarray]:
     Returns ``None`` when *ply_path* is ``None`` or the file does not exist.
     On cache hit (sidecar mtime ≥ PLY mtime) loads the .npy directly.
     On cache miss, loads via open3d, saves the sidecar, then returns the array.
-    Raises ``ValueError`` for a cached .npy with the wrong shape.
+    Raises ``ValueError`` for a cached .npy with the wrong shape; a failure to
+    write the sidecar propagates.
     """
     if ply_path is None or not ply_path.exists():
         return None
@@ -56,10 +57,16 @@ def load_forearm_vertices(ply_path: Optional[Path]) -> Optional[np.ndarray]:
     if pts.size == 0:
         return None
 
+    # A failed cache write raises; it is written to a temporary name and renamed
+    # once complete, so a partial ``.npy`` is never left for a later load to trust.
+    tmp_path = npy_path.with_name(npy_path.name + ".tmp")
     try:
-        np.save(npy_path, pts.astype(np.float64))
-    except Exception:
-        logger.warning("Could not save forearm vertices cache: %s", npy_path)
+        with open(tmp_path, "wb") as fh:
+            np.save(fh, pts.astype(np.float64))
+        tmp_path.replace(npy_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     return pts
 

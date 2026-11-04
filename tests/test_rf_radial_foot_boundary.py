@@ -27,8 +27,13 @@ from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (
     RadialFootBoundary,
     compute_radial_foot_boundary,
     compute_radial_foot_stages,
+    envelope_contour_to_footprint,
+    find_peak_location,
     radial_foot_boundary_to_dict,
+    _compute_smoothed_and_lmax,
+    _extract_radial_plateau_foot,
     _select_enclosing_contour,
+    _smooth_radii_circular,
 )
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
     clean_heatmap_islands,
@@ -367,6 +372,81 @@ class TestFootprintEnvelope:
         assert boundary.area_uv > 0.0
         assert _point_in_polygon(boundary.peak_uv, boundary.contour_uv), (
             "unsmoothed enveloped contour does not enclose the peak"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Test: edge seed — smoothed radii never drop below the 1-cell ray minimum
+# ---------------------------------------------------------------------------
+
+
+class TestEdgeSeedRadiusClamp:
+    """A seed 1 cell from the footprint edge must still yield a contour.
+
+    A 120° wedge of NaN cells starting 1.5 cells from the peak makes a third of
+    the rays leave the footprint immediately (raw radius = 1 cell) while the
+    others reach the foot (~19 cells).  The circular Savitzky-Golay fit
+    overshoots below zero at that jump; without the clamp the polygon folds
+    behind the seed and the envelope raises "seed is not inside".
+    """
+
+    @pytest.fixture(scope="class")
+    def grid(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        grid_u, grid_v, grid_z = _make_gaussian_grid(
+            size=120, sigma_u=6.0, sigma_v=6.0, footprint_px=30.0
+        )
+        grid_z = grid_z.copy()
+        rows, cols = np.indices(grid_z.shape)
+        dist = np.hypot(rows - 60, cols - 60)
+        # Ray angle convention of the extractor: row = cos, col = sin.
+        ang = np.degrees(np.arctan2(cols - 60, rows - 60)) % 360.0
+        in_wedge = np.abs((ang - 180.0 + 180.0) % 360.0 - 180.0) <= 60.0
+        grid_z[(dist >= 1.5) & in_wedge] = np.nan
+        return grid_u, grid_v, grid_z
+
+    def test_unclamped_smoothing_overshoots_and_breaks_envelope(self, grid) -> None:
+        # Prove the fixture exercises the bug: rebuild the pre-clamp contour from
+        # the raw (unsmoothed) radii and the old smoothing step.
+        _grid_u, _grid_v, grid_z = grid
+        peak_rc = find_peak_location(grid_z)
+        assert peak_rc == (60, 60)
+        _smoothed, lmax = _compute_smoothed_and_lmax(grid_z)
+        raw = _extract_radial_plateau_foot(grid_z, lmax, peak_rc, savgol_window=None)
+        offsets = raw["contour_unsnapped_rc"] - np.asarray(peak_rc, dtype=float)
+        raw_radii = np.hypot(offsets[:, 0], offsets[:, 1])
+        assert np.count_nonzero(np.isclose(raw_radii, 1.0)) >= 100
+        assert raw_radii.max() >= 15.0
+
+        old_radii = _smooth_radii_circular(raw_radii, 31)
+        assert old_radii.min() < 0.0
+
+        angles = np.linspace(0, 2 * np.pi, len(old_radii), endpoint=False)
+        old_contour_rc = np.column_stack([
+            peak_rc[0] + old_radii * np.cos(angles),
+            peak_rc[1] + old_radii * np.sin(angles),
+        ])
+        with pytest.raises(ValueError, match="seed is not inside"):
+            envelope_contour_to_footprint(
+                old_contour_rc, grid_z, peak_rc, smooth_sigma=1.5
+            )
+
+    def test_smoothed_radii_respect_one_cell_minimum(self, grid) -> None:
+        _grid_u, _grid_v, grid_z = grid
+        peak_rc = find_peak_location(grid_z)
+        _smoothed, lmax = _compute_smoothed_and_lmax(grid_z)
+        res = _extract_radial_plateau_foot(grid_z, lmax, peak_rc)
+        for key in ("contour_rc", "contour_unsnapped_rc"):
+            offsets = res[key] - np.asarray(peak_rc, dtype=float)
+            radii = np.hypot(offsets[:, 0], offsets[:, 1])
+            assert radii.min() >= 1.0 - 1e-9, key
+
+    def test_orchestrator_returns_contour_enclosing_seed(self, grid) -> None:
+        grid_u, grid_v, grid_z = grid
+        boundary = compute_radial_foot_boundary(grid_u, grid_v, grid_z)
+        assert boundary is not None
+        assert boundary.area_uv > 0.0
+        assert _point_in_polygon(boundary.peak_uv, boundary.contour_uv), (
+            "edge-seed contour does not enclose the peak"
         )
 
 

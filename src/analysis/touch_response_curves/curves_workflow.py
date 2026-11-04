@@ -11,11 +11,19 @@ import json
 from pathlib import Path
 
 from analysis.touch_response_curves.curve_config import CurvesConfig
-from analysis.touch_response_curves.curve_output_names import ALL_OUTPUT_FILENAMES, RUN_META_FILENAME
+from analysis.touch_response_curves.curve_output_names import (
+    ALL_OUTPUT_FILENAMES,
+    CURVE_FITS_FILENAME,
+    RUN_META_FILENAME,
+)
 from analysis.touch_response_curves.run_curves import run_curve_fits
 from analysis.touch_response_curves.sentence_check import check_sentences_against_tables
 from analysis.touch_response_curves.tally import write_tally_and_sentences
-from analysis.touch_response_curves.touch_table import load_no_contact_touches, load_touch_table
+from analysis.touch_response_curves.touch_table import (
+    load_no_contact_touches,
+    load_touch_table,
+    sha256_of_file,
+)
 
 
 def _outputs_match_config(output_dir: Path, config: CurvesConfig, existing: list[str]) -> bool:
@@ -25,6 +33,26 @@ def _outputs_match_config(output_dir: Path, config: CurvesConfig, existing: list
     with open(output_dir / RUN_META_FILENAME, encoding="utf-8") as handle:
         meta = json.load(handle)
     return meta["input_sha256"] == config.expectation.sha256 and meta["config"] == config.as_plain_data
+
+
+def regenerate_sentences_from_existing_fits(config: CurvesConfig, output_dir: Path) -> dict:
+    """Rewrite tally.csv and sentences.md from a complete run's tables and check them. Nothing is fitted.
+
+    Raises unless the folder holds a complete run of this config, or if the fit table's
+    bytes change. Returns the fit table's hash and the sentence counts.
+    """
+    output_dir = Path(output_dir)
+    existing = [name for name in ALL_OUTPUT_FILENAMES if (output_dir / name).exists()]
+    if not _outputs_match_config(output_dir, config, existing):
+        raise ValueError(f"{output_dir} does not hold a complete run of this config and input; found {existing}")
+    fits_path = output_dir / CURVE_FITS_FILENAME
+    hash_before = sha256_of_file(fits_path)
+    write_tally_and_sentences(output_dir, config.bands, config.sentences)
+    counts = check_sentences_against_tables(output_dir, config.bands, config.sentences)
+    hash_after = sha256_of_file(fits_path)
+    if hash_after != hash_before:
+        raise RuntimeError(f"{fits_path} changed during regeneration: {hash_before} to {hash_after}")
+    return {"curve_fits_sha256": hash_after, **counts}
 
 
 def run_touch_response_curves_stage(config: CurvesConfig, output_dir: Path, force_processing: bool) -> list[Path]:

@@ -43,7 +43,13 @@ code from literals or a seeded generator.
 
 import numpy as np
 
-from analysis.receptive_field_mapping.data.touch_playback_data import TouchEvent
+from types import SimpleNamespace
+
+from analysis.receptive_field_mapping.data.touch_playback_data import (
+    DepthFieldProvenance,
+    PlaybackBlock,
+    TouchEvent,
+)
 
 __all__ = [
     "WORKED_EXAMPLE_N_VERTICES",
@@ -55,6 +61,7 @@ __all__ = [
     "penetrating_only_touch",
     "random_contact_points",
     "random_rf_touch_maps",
+    "fake_playback_stream",
 ]
 
 
@@ -285,3 +292,41 @@ def random_rf_touch_maps(seed: int = 4711, n_touches: int = 40,
         "rf_vertex_indices": rf_vertex_indices,
         "rf_values": rf_values,
     }
+
+
+def fake_playback_stream(n_vertices: int, touches, sidecar: str) -> SimpleNamespace:
+    """A stand-in for ``open_playback_stream()`` over in-memory *touches*.
+
+    One ``PlaybackBlock`` per distinct ``block_order_id``, in order of first
+    appearance, each touch in the order given, every block's provenance naming
+    *sidecar* as declared ``rf_centered``. Lets a test drive
+    ``run_single_touch_rf_mapping`` without any file on disk.
+    """
+    order: list = []
+    by_block: dict = {}
+    for t in touches:
+        if t.block_order_id not in by_block:
+            order.append(t.block_order_id)
+            by_block[t.block_order_id] = []
+        by_block[t.block_order_id].append(t)
+    blocks = [
+        PlaybackBlock(
+            block_order_id=bid,
+            provenance=DepthFieldProvenance(
+                source_block_file=f"ST99-01_semicontrolled_block-order-{bid}_merged_data.csv",
+                sidecar_path=sidecar,
+                coordinate_space="rf_centered",
+            ),
+            touches=by_block[bid],
+        )
+        for bid in order
+    ]
+
+    def iter_blocks(*, with_geometry: bool):
+        assert with_geometry is False, "the stage must stream without geometry"
+        return iter(blocks)
+
+    return SimpleNamespace(
+        forearm_vertices=np.zeros((n_vertices, 3), dtype=np.float64),
+        iter_blocks=iter_blocks,
+    )

@@ -686,7 +686,7 @@ class TestEstimatorGuards:
         with pytest.raises(ValueError, match="contact points but"):
             _compute_touch_rf(touch, 3, "iff", 1.0)
 
-    def test_a_touch_with_no_contact_points_returns_five_empty_lists(self):
+    def test_a_touch_with_no_contact_points_returns_seven_empty_lists(self):
         """No contact points means nothing to exclude, so both counts are 0."""
         touch = _touch(
             frame_vertices=[[], []],
@@ -694,7 +694,7 @@ class TestEstimatorGuards:
             frame_iff=[50.0, 100.0],
         )
         maps = _compute_touch_rf(touch, 4, "iff", 1.0)
-        assert maps == ([], [], [], [], [], 0, 0)
+        assert maps == ([], [], [], [], [], [], [], 0, 0)
 
 
 class TestUniformDepthReproducesTodaysMap:

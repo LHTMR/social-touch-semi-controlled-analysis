@@ -1,11 +1,12 @@
 """Per-touch data model and loader for the Touch Playback Explorer GUI."""
 
 import logging
+import os
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import numpy as np
 import pandas as pd
@@ -77,18 +78,22 @@ class TouchEvent:
     # Per 1kHz row, all four lists aligned element-for-element and read off the
     # SAME interpolated-depth-field entries of that row (block_order_id, block_row).
     # A row without entries has no contact: empty arrays, never a held frame.
-    frame_contact_pts: list                 # list of (K_i, 3) float64 x/y/z of the entries
+    frame_contact_pts: Optional[list]       # list of (K_i, 3) float64 x/y/z of the entries
                                             # (measured: the sidecar's coordinates;
-                                            # filled: the forearm vertex position)
-    frame_vertex_indices: list              # list of (K_i,) int64 vertex_id
+                                            # filled: the forearm vertex position).
+                                            # None when read without geometry
+                                            # (``iter_blocks(with_geometry=False)``)
+    frame_vertex_indices: list              # list of (K_i,) vertex_id: int64 with
+                                            # geometry, the parquet's int32 without
     frame_depths: list                      # list of (K_i,) float64 signed_depth_mm,
                                             # verbatim: negative = penetrating. Not
                                             # negated, clamped or normalised here —
                                             # ``penetration_mm`` is the single
                                             # documented negation point and it lives
                                             # in the weighting stage, not in transport
-    frame_is_measured: list                 # list of (K_i,) bool: True on a Kinect
-                                            # anchor row, False on an interpolated one
+    frame_is_measured: Optional[list]       # list of (K_i,) bool: True on a Kinect
+                                            # anchor row, False on an interpolated one;
+                                            # None when read without geometry
     frame_spikes: np.ndarray               # (n_frames,) bool — per-row Nerve_spike
     frame_iff: np.ndarray                  # (n_frames,) float64 — per-row Nerve_freq (Hz)
 
@@ -147,9 +152,10 @@ def _save_playback_cache(
     same order. Nothing is shared between frames, so no frame can inherit another
     frame's depth or provenance.
 
-    Write failures are logged as warnings and NOT raised, so callers stay on the
-    happy path. That leniency covers the **write** only: every consistency check
-    on the per-frame arrays runs *before* the ``try`` and raises.
+    Every failure raises, the write included (a full disk or a ``MemoryError``
+    is not a cache miss to be shrugged off). The archive is written to a
+    temporary file next to the cache and renamed over it only once complete, so
+    a failed write never leaves a truncated cache that a later load would trust.
     """
     cache_path = _playback_cache_path(series_csv_path)
     all_touches = _all_touches(data)
@@ -178,6 +184,12 @@ def _save_playback_cache(
         n_frames = len(touch.frame_spikes)
         lists = (touch.frame_contact_pts, touch.frame_vertex_indices,
                  touch.frame_depths, touch.frame_is_measured)
+        if touch.frame_contact_pts is None or touch.frame_is_measured is None:
+            raise ValueError(
+                f"_save_playback_cache: touch (block={touch.block_order_id}, "
+                f"trial={touch.trial_id}, touch={touch.single_touch_id}) was read "
+                f"without geometry; the cache holds positions and is_measured flags."
+            )
         if any(len(lst) != n_frames for lst in lists):
             raise ValueError(
                 f"_save_playback_cache: touch (block={touch.block_order_id}, "
@@ -221,34 +233,37 @@ def _save_playback_cache(
     if data.session_data.forearm_vertex_colors is not None:
         optional_arrays["forearm_vertex_colors"] = data.session_data.forearm_vertex_colors
 
+    tmp_path = cache_path.with_name(cache_path.name + ".tmp")
     try:
-        np.savez_compressed(
-            cache_path,
-            cache_schema_version=np.array(PLAYBACK_CACHE_SCHEMA_VERSION, dtype=np.int64),
-            touch_keys=touch_keys,
-            touch_block_ids=touch_block_ids,
-            gesture_types=gesture_types,
-            frame_spikes_data=frame_spikes_data,
-            frame_spikes_counts=frame_spikes_counts,
-            frame_iff_data=frame_iff_data,
-            cp_counts=cp_counts,
-            cp_pts=cp_pts,
-            cp_vtx=cp_vtx,
-            cp_depth=cp_depth,
-            cp_measured=cp_measured,
-            forearm_vertices=data.session_data.forearm_vertices,
-            depth_provenance_block_files=np.array(
-                [pv.source_block_file for pv in provenance], dtype=str),
-            depth_provenance_sidecar_paths=np.array(
-                [pv.sidecar_path for pv in provenance], dtype=str),
-            depth_provenance_spaces=np.array(
-                [pv.coordinate_space for pv in provenance], dtype=str),
-            **optional_arrays,
-        )
-    except Exception as exc:
-        logger.warning(
-            "_save_playback_cache: could not write cache %s — %s", cache_path, exc
-        )
+        with open(tmp_path, "wb") as fh:
+            np.savez_compressed(
+                fh,
+                cache_schema_version=np.array(PLAYBACK_CACHE_SCHEMA_VERSION, dtype=np.int64),
+                touch_keys=touch_keys,
+                touch_block_ids=touch_block_ids,
+                gesture_types=gesture_types,
+                frame_spikes_data=frame_spikes_data,
+                frame_spikes_counts=frame_spikes_counts,
+                frame_iff_data=frame_iff_data,
+                cp_counts=cp_counts,
+                cp_pts=cp_pts,
+                cp_vtx=cp_vtx,
+                cp_depth=cp_depth,
+                cp_measured=cp_measured,
+                forearm_vertices=data.session_data.forearm_vertices,
+                depth_provenance_block_files=np.array(
+                    [pv.source_block_file for pv in provenance], dtype=str),
+                depth_provenance_sidecar_paths=np.array(
+                    [pv.sidecar_path for pv in provenance], dtype=str),
+                depth_provenance_spaces=np.array(
+                    [pv.coordinate_space for pv in provenance], dtype=str),
+                **optional_arrays,
+            )
+        os.replace(tmp_path, cache_path)
+    except BaseException:
+        # Remove the partial archive, then let the original error propagate.
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 _CACHE_KEYS = (
@@ -439,12 +454,24 @@ def _touch_events_of_block(
     block_df: pd.DataFrame,
     contacts: BlockContacts,
     series_csv_path: Path,
+    *,
+    with_geometry: bool,
 ) -> list[TouchEvent]:
-    """Build the :class:`TouchEvent` of every touch of one block."""
-    pts = contacts.xyz.astype(np.float64)
-    vtx = contacts.vertex_id.astype(np.int64)
+    """Build the :class:`TouchEvent` of every touch of one block.
+
+    Touches come out sorted by (``trial_id``, ``single_touch_id``). With
+    ``with_geometry=False`` the contacts carry no ``xyz`` / ``is_measured`` and
+    the events get ``None`` for ``frame_contact_pts`` / ``frame_is_measured``;
+    vertex ids then stay the parquet's ``int32`` (no ``int64`` copy) and depths
+    the parquet's ``float64``.
+    """
+    if with_geometry:
+        pts = contacts.xyz.astype(np.float64)
+        vtx = contacts.vertex_id.astype(np.int64)
+        measured = contacts.is_measured
+    else:
+        vtx = contacts.vertex_id
     depth = contacts.signed_depth_mm
-    measured = contacts.is_measured
     events: list[TouchEvent] = []
     group_keys = ["block_order_id", "trial_id", "single_touch_id"]
     for (block_order_id, trial_id, single_touch_id), group_df in block_df.groupby(
@@ -464,79 +491,135 @@ def _touch_events_of_block(
             trial_id=int(trial_id),
             single_touch_id=int(single_touch_id),
             gesture_type=str(group_df["gesture_type"].iloc[0]),
-            frame_contact_pts=[pts[s:e] for s, e in zip(starts, ends)],
+            frame_contact_pts=(
+                [pts[s:e] for s, e in zip(starts, ends)] if with_geometry else None
+            ),
             frame_vertex_indices=[vtx[s:e] for s, e in zip(starts, ends)],
             frame_depths=[depth[s:e] for s, e in zip(starts, ends)],
-            frame_is_measured=[measured[s:e] for s, e in zip(starts, ends)],
+            frame_is_measured=(
+                [measured[s:e] for s, e in zip(starts, ends)] if with_geometry else None
+            ),
             frame_spikes=group_df[NERVE_SPIKE_COL].to_numpy(dtype=bool),
             frame_iff=group_df[NERVE_FREQ_COL].to_numpy(dtype=np.float64),
         ))
     return events
 
 
-def load_playback_data(
-    series_csv_path: Path,
-    forearm_ply_path: Path,
-    *,
-    depth_blocks_dir: Path,
-    session_id: str,
-) -> PlaybackData:
-    """Load per-touch data at 1kHz frame rate from *series_csv_path* + *forearm_ply_path*.
+@dataclass(frozen=True)
+class PlaybackBlock:
+    """Every touch of one block, with the depth field that supplied them."""
 
-    Each CSV row of a touch becomes one frame. Its contact points are the entries
-    of the block's **interpolated contact depth field** on that row, joined on
-    (``block_order_id``, ``block_row``): position, ``vertex_id``,
-    ``signed_depth_mm`` and ``is_measured`` all come off the same entries, in file
-    order, measured duplicates included. A row without entries has no contact and
-    gets empty arrays — onset, offset, frame-skip and no-contact gaps are not
-    filled, and nothing is forward-filled. Nothing is re-snapped to the mesh.
+    block_order_id: str
+    provenance: DepthFieldProvenance
+    touches: list                           # list[TouchEvent], by (trial_id, single_touch_id)
 
-    Depth is carried **verbatim** (negative is penetrating); the weighting stage
-    owns the negation (``penetration_mm``).
 
-    Parameters
-    ----------
-    depth_blocks_dir:
-        The configured blocks stage directory holding the block CSVs and their
-        interpolated depth fields, composed by the caller from the session merged
-        root and config. This module composes no path fragment from repo knowledge.
-    session_id:
-        Session identifier, for diagnostics.
+@dataclass(frozen=True)
+class PlaybackStream:
+    """A session's touch rows and forearm, ready to be joined one block at a time.
 
-    Raises ``ValueError`` on missing columns, a missing or non-integer
-    ``block_row``, a touch spanning two block files, a block id that disagrees with
-    its file, a forearm that is not the parquet's reference, or any contract
-    violation of the parquet; ``FileNotFoundError`` when a block parquet is absent.
+    Built by :func:`open_playback_stream`. Nothing of the depth field is read
+    until :meth:`iter_blocks` is iterated, and only one block's contacts are
+    alive at a time (provided the consumer drops each block before asking for
+    the next).
     """
-    t_session = time.perf_counter()
-    depth_blocks_dir = Path(depth_blocks_dir)
-    cached = _load_playback_cache(series_csv_path, forearm_ply_path, depth_blocks_dir)
-    if cached is not None:
-        print(
-            f"{_ts()} | [Touch Playback] [{series_csv_path.stem}]: cache hit "
-            f"({time.perf_counter() - t_session:.2f}s)",
-            flush=True,
-        )
-        return cached
 
+    series_csv_path: Path
+    depth_blocks_dir: Path
+    forearm_vertices: np.ndarray            # (N, 3)
+    touch_rows: pd.DataFrame                # filtered, validated touch rows of the CSV
+
+    def block_order_ids(self) -> list:
+        """The session's block ids in iteration order (numeric, as ``_assemble``)."""
+        return sorted(self.touch_rows["block_order_id"].unique(), key=int)
+
+    def iter_blocks(self, *, with_geometry: bool) -> Iterator[PlaybackBlock]:
+        """Yield one :class:`PlaybackBlock` per block, in numeric block order.
+
+        A touch is keyed by (``block_order_id``, ``trial_id``,
+        ``single_touch_id``) and :func:`open_playback_stream` has already
+        refused a touch spanning two block files, so every touch lies in exactly
+        one yielded block. A block id carried by more than one block file, or a
+        block file carrying more than one block id, raises.
+        """
+        df = self.touch_rows
+        path = self.series_csv_path
+        files_per_block = df.groupby("block_order_id")[SOURCE_BLOCK_FILE_COL].unique()
+        blocks_per_file = df.groupby(SOURCE_BLOCK_FILE_COL)["block_order_id"].unique()
+        for source_block_file, block_ids in blocks_per_file.items():
+            if len(block_ids) != 1:
+                raise ValueError(
+                    f"load_playback_data: {SOURCE_BLOCK_FILE_COL}={source_block_file!r} "
+                    f"carries block_order_id values {sorted(block_ids)} in {path}."
+                )
+        for block_order_id in self.block_order_ids():
+            files = files_per_block[block_order_id]
+            if len(files) != 1:
+                raise ValueError(
+                    f"load_playback_data: block_order_id={block_order_id!r} is carried "
+                    f"by several {SOURCE_BLOCK_FILE_COL!r} values {sorted(files)} in "
+                    f"{path}. One block must come from exactly one block file."
+                )
+            source_block_file = str(files[0])
+            block_df = df[df["block_order_id"] == block_order_id]
+            rows = block_df[BLOCK_ROW_COL].to_numpy(dtype=np.int64)
+            unique_rows = np.unique(rows)
+            if len(unique_rows) != len(rows):
+                raise ValueError(
+                    f"load_playback_data: {len(rows) - len(unique_rows)} duplicated "
+                    f"{BLOCK_ROW_COL} value(s) in block {source_block_file!r} of "
+                    f"{path}; each CSV row has one position in its block."
+                )
+            contacts = load_block_contacts(
+                self.depth_blocks_dir, source_block_file, str(block_order_id),
+                unique_rows, len(self.forearm_vertices),
+                fields="geometry" if with_geometry else "depth",
+            )
+            block = PlaybackBlock(
+                block_order_id=str(block_order_id),
+                provenance=DepthFieldProvenance(
+                    source_block_file=source_block_file,
+                    sidecar_path=str(contacts.parquet_path),
+                    coordinate_space=contacts.coordinate_space,
+                ),
+                touches=_touch_events_of_block(
+                    block_df, contacts, path, with_geometry=with_geometry
+                ),
+            )
+            # Drop every local reference to this block before the next one is read:
+            # the touches hold views into the parquet columns, so a lingering name
+            # here would keep two blocks alive at the next ``load_block_contacts``.
+            del contacts, block_df, rows, unique_rows
+            yield block
+            del block
+
+
+def _read_touch_rows(series_csv_path: Path) -> pd.DataFrame:
+    """The validated touch rows (trial and single touch > 0) of *series_csv_path*.
+
+    Only the columns the loader uses are parsed. Raises ``ValueError`` on missing
+    columns, no touch row, a NaN block id / block file, a missing or non-integer
+    ``block_row``, or a touch spanning two block files.
+    """
     tag = series_csv_path.stem
-    print(f"{_ts()} | [Touch Playback] [{tag}] ({session_id}): computing (cache miss)...",
-          flush=True)
-
-    t = time.perf_counter()
-    # block_order_id is a zero-padded label ('04') and half of the join key.
-    df = pd.read_csv(series_csv_path, dtype={"block_order_id": str})
-    print(
-        f"{_ts()} | [Touch Playback] [{tag}]   CSV read: {time.perf_counter() - t:.1f}s  "
-        f"rows={len(df)}",
-        flush=True,
-    )
-    missing_cols = [c for c in _REQUIRED_COLUMNS if c not in df.columns]
+    header = pd.read_csv(series_csv_path, nrows=0).columns
+    missing_cols = [c for c in _REQUIRED_COLUMNS if c not in header]
     if missing_cols:
         raise ValueError(
             f"load_playback_data: required column(s) missing from {series_csv_path}: "
             f"{missing_cols}"
         )
+
+    t = time.perf_counter()
+    # block_order_id is a zero-padded label ('04') and half of the join key.
+    df = pd.read_csv(
+        series_csv_path, usecols=list(_REQUIRED_COLUMNS), dtype={"block_order_id": str},
+    )
+    print(
+        f"{_ts()} | [Touch Playback] [{tag}]   CSV read: {time.perf_counter() - t:.1f}s  "
+        f"rows={len(df)}",
+        flush=True,
+    )
 
     df = df[(df["trial_id"] > 0) & (df["single_touch_id"] > 0)].reset_index(drop=True)
     if df.empty:
@@ -561,50 +644,111 @@ def load_playback_data(
             f"spans several {SOURCE_BLOCK_FILE_COL!r} values in {series_csv_path}. One "
             f"touch must come from exactly one block."
         )
+    return df
 
-    t = time.perf_counter()
+
+def _load_vertices(forearm_ply_path: Path) -> np.ndarray:
     vertices = load_forearm_vertices(forearm_ply_path)
     if vertices is None:
         raise ValueError(
             f"load_playback_data: could not load forearm vertices from {forearm_ply_path}"
         )
+    return vertices
+
+
+def open_playback_stream(
+    series_csv_path: Path,
+    forearm_ply_path: Path,
+    *,
+    depth_blocks_dir: Path,
+) -> PlaybackStream:
+    """Read and validate the touch rows and the forearm; join nothing yet.
+
+    The block-at-a-time counterpart of :func:`load_playback_data`, for consumers
+    that need one block's touches at a time (``rf_single_touch_pipeline``) rather
+    than the whole session in memory. It neither reads nor writes the playback
+    cache. Same contract and same errors as :func:`load_playback_data`.
+    """
+    series_csv_path = Path(series_csv_path)
+    return PlaybackStream(
+        series_csv_path=series_csv_path,
+        depth_blocks_dir=Path(depth_blocks_dir),
+        forearm_vertices=_load_vertices(forearm_ply_path),
+        touch_rows=_read_touch_rows(series_csv_path),
+    )
+
+
+def load_playback_data(
+    series_csv_path: Path,
+    forearm_ply_path: Path,
+    *,
+    depth_blocks_dir: Path,
+    session_id: str,
+) -> PlaybackData:
+    """Load per-touch data at 1kHz frame rate from *series_csv_path* + *forearm_ply_path*.
+
+    Each CSV row of a touch becomes one frame. Its contact points are the entries
+    of the block's **interpolated contact depth field** on that row, joined on
+    (``block_order_id``, ``block_row``): position, ``vertex_id``,
+    ``signed_depth_mm`` and ``is_measured`` all come off the same entries, in file
+    order, measured duplicates included. A row without entries has no contact and
+    gets empty arrays — onset, offset, frame-skip and no-contact gaps are not
+    filled, and nothing is forward-filled. Nothing is re-snapped to the mesh.
+
+    Depth is carried **verbatim** (negative is penetrating); the weighting stage
+    owns the negation (``penetration_mm``).
+
+    The whole session is held in memory and written to the playback cache; for a
+    block-at-a-time pass use :func:`open_playback_stream`.
+
+    Parameters
+    ----------
+    depth_blocks_dir:
+        The configured blocks stage directory holding the block CSVs and their
+        interpolated depth fields, composed by the caller from the session merged
+        root and config. This module composes no path fragment from repo knowledge.
+    session_id:
+        Session identifier, for diagnostics.
+
+    Raises ``ValueError`` on missing columns, a missing or non-integer
+    ``block_row``, a touch spanning two block files, a block id that disagrees with
+    its file (or is carried by two files), a forearm that is not the parquet's
+    reference, or any contract violation of the parquet; ``FileNotFoundError`` when
+    a block parquet is absent. A cache write failure propagates.
+    """
+    t_session = time.perf_counter()
+    depth_blocks_dir = Path(depth_blocks_dir)
+    cached = _load_playback_cache(series_csv_path, forearm_ply_path, depth_blocks_dir)
+    if cached is not None:
+        print(
+            f"{_ts()} | [Touch Playback] [{series_csv_path.stem}]: cache hit "
+            f"({time.perf_counter() - t_session:.2f}s)",
+            flush=True,
+        )
+        return cached
+
+    tag = series_csv_path.stem
+    print(f"{_ts()} | [Touch Playback] [{tag}] ({session_id}): computing (cache miss)...",
+          flush=True)
+
+    t = time.perf_counter()
+    stream = open_playback_stream(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=depth_blocks_dir,
+    )
     vertex_colors = load_forearm_vertex_colors(forearm_ply_path)
     print(
-        f"{_ts()} | [Touch Playback] [{tag}]   forearm mesh: {time.perf_counter() - t:.1f}s  "
-        f"verts={len(vertices)}  colors={'yes' if vertex_colors is not None else 'none'}",
+        f"{_ts()} | [Touch Playback] [{tag}]   CSV + forearm mesh: "
+        f"{time.perf_counter() - t:.1f}s  verts={len(stream.forearm_vertices)}  "
+        f"colors={'yes' if vertex_colors is not None else 'none'}",
         flush=True,
     )
 
-    # One block at a time: read only that block's touch rows off its parquet, build
-    # its touches, release the block's parquet columns with the next iteration.
     t = time.perf_counter()
     touches_by_block_trial: dict[tuple[str, int], list[TouchEvent]] = {}
     provenance: list[DepthFieldProvenance] = []
-    for source_block_file, block_df in df.groupby(SOURCE_BLOCK_FILE_COL, sort=True):
-        block_ids = block_df["block_order_id"].unique()
-        if len(block_ids) != 1:
-            raise ValueError(
-                f"load_playback_data: {SOURCE_BLOCK_FILE_COL}={source_block_file!r} "
-                f"carries block_order_id values {sorted(block_ids)} in {series_csv_path}."
-            )
-        rows = block_df[BLOCK_ROW_COL].to_numpy(dtype=np.int64)
-        unique_rows = np.unique(rows)
-        if len(unique_rows) != len(rows):
-            raise ValueError(
-                f"load_playback_data: {len(rows) - len(unique_rows)} duplicated "
-                f"{BLOCK_ROW_COL} value(s) in block {source_block_file!r} of "
-                f"{series_csv_path}; each CSV row has one position in its block."
-            )
-        contacts = load_block_contacts(
-            depth_blocks_dir, str(source_block_file), str(block_ids[0]), unique_rows,
-            len(vertices), with_geometry=True,
-        )
-        provenance.append(DepthFieldProvenance(
-            source_block_file=str(source_block_file),
-            sidecar_path=str(contacts.parquet_path),
-            coordinate_space=contacts.coordinate_space,
-        ))
-        for event in _touch_events_of_block(block_df, contacts, series_csv_path):
+    for block in stream.iter_blocks(with_geometry=True):
+        provenance.append(block.provenance)
+        for event in block.touches:
             touches_by_block_trial.setdefault(
                 (event.block_order_id, event.trial_id), []
             ).append(event)
@@ -620,7 +764,8 @@ def load_playback_data(
         )
     result = _assemble(
         touches_by_block_trial,
-        PlaybackSessionData(forearm_vertices=vertices, forearm_vertex_colors=vertex_colors),
+        PlaybackSessionData(forearm_vertices=stream.forearm_vertices,
+                            forearm_vertex_colors=vertex_colors),
         provenance,
     )
 

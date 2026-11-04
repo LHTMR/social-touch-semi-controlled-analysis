@@ -211,7 +211,10 @@ def _highest_score(scores: CurveSetScores) -> ShapeScore:
 
 def _score_of_empty_curve_set(task: CurveSetTask, settings: CurveFitSettings) -> tuple[str, str, list[dict]]:
     """A curve set with no touches is recorded by status; the scorer takes no empty input."""
-    reason = f"0 touches cannot fill {settings.splits.n_folds} folds"
+    reason = (
+        f"0 touches cannot fill {settings.splits.n_folds} folds: "
+        f"{task.n_no_outcome_value} of {task.n_touches_of_neuron_contact} touches have no value for this outcome"
+    )
     fit_rows = [
         {
             "shape": shape.name,

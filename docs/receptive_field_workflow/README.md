@@ -73,7 +73,7 @@ points, 752 spike-eliciting touches, ~10 200 vertices ever touched during a spik
 drawing a boundary is easier on a flat map. `run_slim_pipeline_core`
 ([`surface/forearm_slim_uv.py:95`](../../src/analysis/receptive_field_mapping/surface/forearm_slim_uv.py))
 builds a mesh from the point cloud, cleans it, and applies a **SLIM** conformal flattening
-to assign every vertex a 2-D `(U, V)` coordinate. The IFF-weighted centroid of all touches
+to assign every vertex a 2-D `(U, V)` coordinate. The contacted vertex with the highest total IFF (summed over touches)
 becomes the origin, so the responsive region sits near `(0, 0)`. This is cached once per
 session as `<session>_slim_uv.npz`.
 
@@ -109,6 +109,24 @@ frames in which the vertex was pressed in. The max is the unweighted maximum IFF
 frames. Both `.npz` files also carry `rf_n_penetrating_frames` (`n_pen`), `rf_weight_sum` and
 Kish `rf_n_eff` per vertex — a confidence channel for display code, which never alters the
 estimate.
+
+The same pass computes four maps, statistic × depth weighting, all over the same pressed-in
+frames and the same vertices. Each is written as an independent store
+`single_touch_rf_<stat>_<weighting>.npz` (read with `load_touch_rf` / `load_touch_rfs` in
+`data/single_touch_rf_store.py`), keyed per touch by the UID
+`(block_order_id, trial_id, single_touch_id)` and carrying its own definition, units, estimator,
+source commit and forearm-PLY reference (path, SHA-256, vertex count) as JSON metadata:
+
+| Map | Store | Per vertex | Historical file (still written) |
+|-----|-------|------------|---------------------------------|
+| mean, depth-weighted | `single_touch_rf_mean_depthw.npz` | Σ(w · IFF) / n_pen | `single_touch_rf_maps_mean.npz` |
+| max, basic | `single_touch_rf_max_basic.npz` | max IFF | `single_touch_rf_maps_max.npz` |
+| mean, basic | `single_touch_rf_mean_basic.npz` | Σ IFF / n_pen | — |
+| max, depth-weighted | `single_touch_rf_max_depthw.npz` | max(w · IFF) | — |
+
+The depth-weighted maps are for the **shape** of the RF: localisation, perimeter, area. The basic
+maps carry how **excited** the neuron was by the touch; depth weighting alters that magnitude,
+because it scales each frame's IFF by `w ≤ 1` across the pressed vertices.
 
 ![Single touch](figures/03_single_touch.png)
 

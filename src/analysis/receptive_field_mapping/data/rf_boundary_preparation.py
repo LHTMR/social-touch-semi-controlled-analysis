@@ -219,6 +219,38 @@ def _build_gesture_results(
     return results, per_gesture_slim_raw, per_gesture_slim_unique_count
 
 
+def compute_session_colour_limits(
+    heatmaps: list[np.ndarray], session_id: str,
+) -> tuple[float, float]:
+    """Return the session-local ``(vmax, vmin)`` colour scale over its per-gesture SLIM heatmaps.
+
+    ``vmax`` is the largest finite value; ``vmin`` the smallest strictly positive
+    finite value (``vmax * 1e-3`` when no heatmap has a positive value). This is the
+    ``_local`` scale of the boundary stage's figures; downstream consumers that
+    re-render on the same scale call this on the heatmaps saved in the
+    response-fields NPZ rather than re-deriving it.
+    """
+    finite_maxima = [
+        float(np.nanmax(h))
+        for h in heatmaps
+        if np.any(np.isfinite(h) & (h >= 0))
+    ]
+    if not finite_maxima:
+        raise ValueError(
+            f"[Population Response Fields] {session_id}: all heatmaps are empty or "
+            f"below-threshold — no valid colour scale can be determined. "
+            f"Check upstream RF data."
+        )
+    session_vmax = max(finite_maxima)
+    finite_minima = [
+        float(np.nanmin(h[np.isfinite(h) & (h > 0)]))
+        for h in heatmaps
+        if np.any(np.isfinite(h) & (h > 0))
+    ]
+    session_vmin = min(finite_minima) if finite_minima else session_vmax * 1e-3
+    return session_vmax, session_vmin
+
+
 def prepare_session_boundary_data(
     inputs: BoundaryInputs,
     params: BoundaryParams,
@@ -309,24 +341,9 @@ def prepare_session_boundary_data(
         )
 
     # --- Session-wide colour scale ---
-    finite_maxima = [
-        float(np.nanmax(h))
-        for (h, _, _) in results.values()
-        if np.any(np.isfinite(h) & (h >= 0))
-    ]
-    if not finite_maxima:
-        raise ValueError(
-            f"[Population Response Fields] {session_id}: all heatmaps are empty or "
-            f"below-threshold — no valid colour scale can be determined. "
-            f"Check upstream RF data."
-        )
-    session_vmax = max(finite_maxima)
-    finite_minima = [
-        float(np.nanmin(h[np.isfinite(h) & (h > 0)]))
-        for (h, _, _) in results.values()
-        if np.any(np.isfinite(h) & (h > 0))
-    ]
-    session_vmin = min(finite_minima) if finite_minima else session_vmax * 1e-3
+    session_vmax, session_vmin = compute_session_colour_limits(
+        [h for (h, _, _) in results.values()], session_id,
+    )
 
     # --- Interpolated + island-cleaned grids per gesture ---
     per_gesture_grids: dict = {}

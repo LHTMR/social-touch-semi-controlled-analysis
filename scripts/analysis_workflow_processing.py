@@ -321,8 +321,10 @@ def spatial_precompute_slim_uv_flow(
     SLIM, and caches the UV map as
     ``analysed_dir(db, SPATIAL_PRECOMPUTE_SLIM_UV)/<session_id>/<session_id>_slim_uv.npz``.
 
-    The UV origin (center_vid) is placed at the IFF-weighted centroid of all
-    single-touch RF maps, giving a neuroscientifically meaningful anchor point.
+    The UV origin (center_vid) is placed at the single contacted vertex with
+    the highest TOTAL IFF — each vertex's per-touch mean IFF summed over all
+    single touches — snapped to the nearest cleaned-mesh vertex. A tie for the
+    maximum raises rather than picking one arbitrarily.
 
     Per-session ``slim_uv_config.yaml`` files written by
     ``spatial_configure_slim_uv_flow`` override the DAG-level params on a
@@ -352,7 +354,8 @@ def spatial_precompute_slim_uv_flow(
                 "run forearm extraction first."
             )
 
-        # SLIM UV always anchors on the mean-IFF centroid — use the mean NPZ.
+        # SLIM UV always anchors on the peak total-IFF vertex built from the
+        # per-touch mean-IFF maps — use the mean NPZ.
         rf_maps_npz = (
             analysed_dir(db_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename("mean")
@@ -437,19 +440,26 @@ def spatial_precompute_slim_uv_flow(
             f"[SLIM UV] {session_id}: computing SLIM UV map "
             f"(n_iter={session_n_iter}, mesh_method={session_mesh_method!r})..."
         )
-        result = _precompute(
-            forearm_ply_path=forearm_ply_path,
-            rf_maps_npz=rf_maps_npz,
-            cache_path=cache_path,
-            n_iter=session_n_iter,
-            save_diagnostics=session_save_diagnostics,
-            camera_settings_dir=camera_settings_dir if session_save_diagnostics else None,
-            interactive=interactive,
-            clean_steps=session_clean_steps,
-            mesh_method=session_mesh_method,
-            max_edge_mm=session_max_edge_mm,
-            session_id=session_id,
-        )
+        try:
+            result = _precompute(
+                forearm_ply_path=forearm_ply_path,
+                rf_maps_npz=rf_maps_npz,
+                cache_path=cache_path,
+                n_iter=session_n_iter,
+                save_diagnostics=session_save_diagnostics,
+                camera_settings_dir=camera_settings_dir if session_save_diagnostics else None,
+                interactive=interactive,
+                clean_steps=session_clean_steps,
+                mesh_method=session_mesh_method,
+                max_edge_mm=session_max_edge_mm,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            # Re-raise with the session id: the core's messages are session-agnostic.
+            raise RuntimeError(
+                f"[SLIM UV] {session_id}: SLIM UV precompute failed — "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
         print(f"[SLIM UV] {session_id}: cached → {result.name}")
         results.append(result)
 
@@ -866,7 +876,8 @@ def spatial_compare_boundaries_flow(
 
     Reads per-session NPZ files produced by spatial_extract_boundaries,
     builds a summary CSV, and renders UV contour overlays, per-gesture metric panels,
-    and session-x-gesture heatmaps.
+    and session-x-gesture heatmaps (per method), plus one per-session overlay of every
+    method's 'all' RF outline (all_methods/circular_crops/<sid>/).
     Output: 4_analysed/2_spatial/60_compare_boundaries/iff_<iff_metric>/
     """
     print(f"[Batch Analysis] Comparing session RF boundaries for {len(input_items)} item(s)...")

@@ -11,7 +11,19 @@ All Kinect-sampled columns use linear interpolation. Cubic splines were removed
 because they overshoot near zero-crossings (contact_depth, contact_area) and
 introduce unnecessary oscillation for position columns; the post-interpolation
 clamp guards against any residual linear undershoot.
+
+Contact columns from the 1 kHz source (``preparation.contact_from_1khz``)
+-------------------------------------------------------------------------
+Upstream postprocessing writes a ``<col>_1khz`` twin of each of the five contact
+columns in :data:`CONTACT_1KHZ_BASE_COLUMNS`: equal to the 30 Hz value on Kinect
+rows, linearly interpolated inside interpolated contact gaps, NaN elsewhere.
+When the option is on, :func:`replace_contact_with_1khz` overwrites each 30 Hz
+column with its ``_1khz`` twin and drops the twin, and those five columns are
+then excluded from the per-touch interpolation. :func:`prepare_touch_columns`
+is the single entry point used by every stage that prepares a session.
 """
+
+from typing import Iterable
 
 import pandas as pd
 
@@ -44,7 +56,26 @@ INTERPOLATED_COLUMNS = [
 
 ALREADY_1KHZ = [NERVE_SPIKE_COL, NERVE_FREQ_COL, 'Nerve_TTL', 'time']
 
-BINARY_FFILL = ['led_on', 'contact_detected', CONTACT_POINTS_COL]
+# 30 Hz contact columns that have a 1 kHz twin named ``<col>_1khz`` upstream.
+CONTACT_1KHZ_BASE_COLUMNS = (
+    'contact_area',
+    'contact_depth',
+    'contact_location_x',
+    'contact_location_y',
+    'contact_location_z',
+)
+CONTACT_1KHZ_SUFFIX = '_1khz'
+CONTACT_1KHZ_COLUMNS = tuple(f'{c}{CONTACT_1KHZ_SUFFIX}' for c in CONTACT_1KHZ_BASE_COLUMNS)
+
+# Key under the ``preparation`` options of ``touch_prepare_sessions``.
+CONTACT_FROM_1KHZ_KEY = 'contact_from_1khz'
+
+BINARY_FFILL = ['led_on', 'contact_detected']
+
+# Measured-only Kinect column: never filled (docs/data-contracts/contact-depth-field.md).
+# Non-empty only on Kinect frames (~3% of 1 kHz rows); forward-filling the per-frame
+# contact-point list onto every 1 kHz row made it ~90-98% of the prepared CSV bytes.
+MEASURED_ONLY_COLUMNS = [CONTACT_POINTS_COL]
 
 # Kinect-derived columns that are present only at ~30 Hz sample rows.
 # Forward-filled to 1 kHz before grouping so that every intermediate row
@@ -92,7 +123,10 @@ def _interpolate_group(
     return group
 
 
-def interpolate_touch_columns(df: pd.DataFrame) -> pd.DataFrame:
+def interpolate_touch_columns(
+    df: pd.DataFrame,
+    skip_columns: Iterable[str] = (),
+) -> pd.DataFrame:
     """
     Fill NaN gaps in touch columns for every touch group in *df*.
 
@@ -115,19 +149,31 @@ def interpolate_touch_columns(df: pd.DataFrame) -> pd.DataFrame:
     ----------
     df : pd.DataFrame
         Session touch DataFrame at 1 kHz with NaN gaps in touch columns.
+    skip_columns : iterable of str
+        Members of :data:`INTERPOLATED_COLUMNS` to leave untouched (NaN gaps
+        stay NaN). Every name must belong to :data:`INTERPOLATED_COLUMNS`,
+        otherwise ``ValueError``. The ffill columns and the clamp are unaffected.
 
     Returns
     -------
     pd.DataFrame
         New DataFrame with the same structure and index, NaN gaps filled.
     """
+    skip = set(skip_columns)
+    unknown = sorted(skip - set(INTERPOLATED_COLUMNS))
+    if unknown:
+        raise ValueError(
+            f"interpolate_touch_columns: skip_columns {unknown} are not interpolated "
+            f"columns; valid names: {INTERPOLATED_COLUMNS}."
+        )
+
     df = df.copy()
 
     for col in GROUP_FFILL_COLUMNS:
         if col in df.columns:
             df[col] = df[col].ffill()
 
-    interp_cols = [c for c in INTERPOLATED_COLUMNS if c in df.columns]
+    interp_cols = [c for c in INTERPOLATED_COLUMNS if c in df.columns and c not in skip]
     ffill_cols = [c for c in BINARY_FFILL if c in df.columns]
 
     groups = group_touches(df)
@@ -151,3 +197,69 @@ def interpolate_touch_columns(df: pd.DataFrame) -> pd.DataFrame:
         df.loc[mask, existing] = 0
 
     return df
+
+
+def resolve_contact_from_1khz(preparation_cfg: dict) -> bool:
+    """Return ``preparation_cfg['contact_from_1khz']``; ``True`` when the key is absent.
+
+    Raises ``ValueError`` when *preparation_cfg* is not a dict, carries any key
+    other than ``contact_from_1khz`` (an unread key, e.g. a stale
+    ``interpolation.method``, must not sit in the config looking meaningful), or
+    the value is not a bool (e.g. the string ``"false"`` must not silently count
+    as truthy).
+    """
+    if not isinstance(preparation_cfg, dict):
+        raise ValueError(
+            f"preparation config must be a dict, got {type(preparation_cfg).__name__}: "
+            f"{preparation_cfg!r}."
+        )
+    unknown = sorted(set(preparation_cfg) - {CONTACT_FROM_1KHZ_KEY})
+    if unknown:
+        raise ValueError(
+            f"touch_prepare_sessions.preparation: unknown key(s) {unknown}; "
+            f"allowed: ['{CONTACT_FROM_1KHZ_KEY}']."
+        )
+    value = preparation_cfg.get(CONTACT_FROM_1KHZ_KEY, True)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"preparation.{CONTACT_FROM_1KHZ_KEY} must be a bool (true/false), got "
+            f"{type(value).__name__}: {value!r}."
+        )
+    return value
+
+
+def replace_contact_with_1khz(df: pd.DataFrame) -> pd.DataFrame:
+    """Overwrite each 30 Hz contact column with its ``_1khz`` twin, then drop the twin.
+
+    The whole column is replaced, so rows where the ``_1khz`` value is NaN become
+    NaN. Raises ``ValueError`` naming every missing ``_1khz`` column; there is no
+    fallback to the 30 Hz values.
+    """
+    missing = [c for c in CONTACT_1KHZ_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(
+            f"preparation.{CONTACT_FROM_1KHZ_KEY} is true but the session is missing "
+            f"1 kHz contact column(s) {missing}. Re-run upstream postprocessing that "
+            f"writes them, or set preparation.{CONTACT_FROM_1KHZ_KEY}: false."
+        )
+    df = df.copy()
+    for base, src in zip(CONTACT_1KHZ_BASE_COLUMNS, CONTACT_1KHZ_COLUMNS):
+        df[base] = df[src]
+    return df.drop(columns=list(CONTACT_1KHZ_COLUMNS))
+
+
+def prepare_touch_columns(df: pd.DataFrame, contact_from_1khz: bool) -> pd.DataFrame:
+    """Fill touch columns for one session (Stage 1, ``touch_prepare_sessions``).
+
+    ``contact_from_1khz=True``: :func:`replace_contact_with_1khz`, then
+    :func:`interpolate_touch_columns` skipping :data:`CONTACT_1KHZ_BASE_COLUMNS`.
+    ``contact_from_1khz=False``: :func:`interpolate_touch_columns` unchanged.
+    """
+    if not isinstance(contact_from_1khz, bool):
+        raise ValueError(
+            f"contact_from_1khz must be a bool, got {type(contact_from_1khz).__name__}."
+        )
+    if contact_from_1khz:
+        df = replace_contact_with_1khz(df)
+        return interpolate_touch_columns(df, skip_columns=CONTACT_1KHZ_BASE_COLUMNS)
+    return interpolate_touch_columns(df)
