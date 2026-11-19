@@ -313,6 +313,8 @@ def spatial_precompute_slim_uv_flow(
     clean_steps: dict | None = None,
     mesh_method: str = "bpa",
     max_edge_mm: float | None = None,
+    *,
+    max_degenerate_faces_removed: int,
 ) -> List[Path]:
     """Precompute and cache SLIM UV maps for all sessions.
 
@@ -453,6 +455,7 @@ def spatial_precompute_slim_uv_flow(
                 mesh_method=session_mesh_method,
                 max_edge_mm=session_max_edge_mm,
                 session_id=session_id,
+                max_degenerate_faces_removed=max_degenerate_faces_removed,
             )
         except Exception as exc:
             # Re-raise with the session id: the core's messages are session-agnostic.
@@ -2059,6 +2062,16 @@ def _build_boundary_stage_descriptors(dag_handler: DagConfigHandler) -> list:
     return descriptors
 
 
+def _required_int_option(options: dict, key: str, task: str) -> int:
+    """Return ``options[key]`` as an int; raise if absent or not an int (no default)."""
+    if key not in options:
+        raise ValueError(f"DAG task '{task}': required option '{key}' is missing.")
+    value = options[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"DAG task '{task}': option '{key}' must be an int, got {value!r}.")
+    return value
+
+
 def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> list:
     """Build the ordered pipeline_stages list for the processing slice."""
 
@@ -2169,6 +2182,10 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "interactive": bool(dag_handler.get_task_options("spatial_precompute_slim_uv").get("interactive", False)),
                 "clean_steps": dag_handler.get_task_options("spatial_precompute_slim_uv").get("clean_steps"),
                 "mesh_method": str(dag_handler.get_task_options("spatial_precompute_slim_uv").get("mesh_method", "bpa")),
+                "max_degenerate_faces_removed": _required_int_option(
+                    dag_handler.get_task_options("spatial_precompute_slim_uv"),
+                    "max_degenerate_faces_removed", "spatial_precompute_slim_uv",
+                ),
                 **(
                     {"max_edge_mm": float(dag_handler.get_task_options("spatial_precompute_slim_uv")["max_edge_mm"])}
                     if dag_handler.get_task_options("spatial_precompute_slim_uv").get("max_edge_mm") is not None

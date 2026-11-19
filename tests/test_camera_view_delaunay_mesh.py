@@ -104,6 +104,8 @@ def test_camera_view_mesh_is_single_layer_disk():
 
     V, F_clean = clean_mesh(
         mesh,
+        max_degenerate_faces_removed=0,
+        session_id="test",
         clean_steps={
             "remove_non_manifold": True,
             "repair_pinch_vertices": False,
@@ -186,7 +188,7 @@ def test_fill_interior_holes_no_degenerate_faces():
     V, F = _grid_mesh_with_holes()
     assert len(_find_boundary_loops(F)) == 4   # outer + 3 holes
 
-    V_out, F_out, rejected = _fill_interior_holes(V, F)
+    V_out, F_out, rejected = _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
     assert rejected == []
     areas = _face_areas(V_out, F_out)
@@ -230,7 +232,7 @@ def test_fill_interior_holes_nonconvex_quad_hole():
     loops = _find_boundary_loops(F)
     assert len(loops) == 2 and sorted(loops[1]) == [24, 25, 26, 27], "fixture"
 
-    V_out, F_out, _ = _fill_interior_holes(V, F)
+    V_out, F_out, _ = _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
     assert len(V_out) == len(V)
     assert len(F_out) == len(F) + 2
@@ -257,7 +259,7 @@ def test_fill_interior_holes_raises_on_degenerate_face():
     a, b, c = F[0]
     V[c] = 0.5 * (V[a] + V[b])
     with pytest.raises(ValueError, match="degenerate"):
-        _fill_interior_holes(V, F)
+        _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
 
 def _segments_cross(p: np.ndarray) -> bool:
@@ -396,7 +398,7 @@ def test_fill_interior_holes_removes_faces_folded_into_hole():
     with pytest.raises(ValueError, match="self-intersecting"):
         _fill_hole_delaunay(V, loops[1])
 
-    V_out, F_out, rejected = _fill_interior_holes(V, F)
+    V_out, F_out, rejected = _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
     assert rejected == []
     assert len(V_out) == len(V)
@@ -455,7 +457,7 @@ def test_delaunay_rejects_cache_path(tmp_path):
 def test_flatten_camera_view_sheet_has_no_flipped_faces():
     pts = _curved_sheet()
     mesh = build_camera_view_delaunay_mesh(pts, max_edge_mm=_MAX_EDGE_MM)
-    V, F = clean_mesh(mesh)
+    V, F = clean_mesh(mesh, max_degenerate_faces_removed=0, session_id="test")
     bnd = boundary_loop(F)
     interior = np.setdiff1d(np.unique(F), bnd)
     centre = int(interior[np.argmin(np.linalg.norm(V[interior] - V.mean(axis=0), axis=1))])

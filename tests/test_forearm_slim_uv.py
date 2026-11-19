@@ -180,7 +180,7 @@ class TestPrecomputeForearmSlimUv:
             lambda path: V,
         )
 
-        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20, session_id="test_session")
+        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20, session_id="test_session", max_degenerate_faces_removed=0)
         assert cache_path.exists()
 
         data = np.load(cache_path, allow_pickle=False)
@@ -206,7 +206,7 @@ class TestPrecomputeForearmSlimUv:
 
         missing_npz = tmp_path / "nonexistent_rf_maps.npz"
         with pytest.raises(FileNotFoundError):
-            precompute_forearm_slim_uv(ply_path, missing_npz, session_id="test_session")
+            precompute_forearm_slim_uv(ply_path, missing_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
     def test_empty_rf_data_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -230,7 +230,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError):
-            precompute_forearm_slim_uv(ply_path, empty_npz, session_id="test_session")
+            precompute_forearm_slim_uv(ply_path, empty_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
     def test_centre_on_boundary_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -258,7 +258,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError, match="boundary"):
-            precompute_forearm_slim_uv(ply_path, rf_npz, session_id="test_session")
+            precompute_forearm_slim_uv(ply_path, rf_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
 
 # ===========================================================================
@@ -427,7 +427,7 @@ class TestFillInteriorHoles:
         F = F_all[(r > 0.15) & (r < 1.95)]
         assert len(F) > 0, "Test mesh setup failed"
 
-        V_out, F_out, _rejected = _fill_interior_holes(V, F)
+        V_out, F_out, _rejected = _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
         # Inner hole had 3 boundary vertices → one triangle, no new vertex.
         n_new_verts = V_out.shape[0] - V.shape[0]

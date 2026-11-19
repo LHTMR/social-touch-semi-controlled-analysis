@@ -62,6 +62,7 @@ def _run_core(V, F, rf_data: dict, tmp_path: Path, monkeypatch) -> dict:
 
     return _mod.run_slim_pipeline_core(
         ply_path, rf_npz, n_iter=5, collect_diagnostics=False,
+        max_degenerate_faces_removed=0, session_id="test",
     )
 
 

@@ -215,6 +215,10 @@ tasks:
       # Maximum 3D edge length in mm for camera-view Delaunay filtering (delaunay only).
       # When absent, defaults to 3.0 × mean nearest-neighbour distance (auto).
       # max_edge_mm: 12.0
+      # Required, no default in code. Most zero-area (degenerate) mesh faces the cleaning
+      # step may remove, logged with session, count and face indices, right before its
+      # degenerate-face check. More than this raises. 0 = remove none (strict).
+      max_degenerate_faces_removed: 5
     depends_on:
     - spatial_map_single_touch
     - spatial_configure_slim_uv

@@ -653,10 +653,127 @@ def _remove_faces_compact(
     return V, F, keys
 
 
+def _degenerate_face_mask(
+    V: np.ndarray, F: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Return ``(mask, areas, min_area)`` of the degenerate-face test.
+
+    A face is degenerate when its area is at or below ``_MIN_FACE_AREA_REL``
+    times the median face area. This is the single definition used both by the
+    removal step and by the post-fill check in ``_fill_interior_holes``.
+    """
+    areas = 0.5 * np.linalg.norm(
+        np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1,
+    )
+    min_area = _MIN_FACE_AREA_REL * float(np.median(areas))
+    return areas <= min_area, areas, min_area
+
+
+def _assert_single_manifold_closed(
+    F: np.ndarray, n_loops_expected: int, session_id: str,
+) -> None:
+    """Raise unless ``F`` is one connected manifold whose boundary is closed loops.
+
+    Same requirements the later stages impose: no edge shared by more than two
+    faces, no vertex with an odd number of boundary edges, one connected
+    component, and the boundary loop count unchanged by the removal.
+    """
+    edges = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    if int(counts.max()) > 2:
+        raise ValueError(
+            f"{session_id}: after degenerate-face removal {int((counts > 2).sum())} "
+            "edge(s) are shared by more than two faces (non-manifold)."
+        )
+    odd = _odd_boundary_vertices(F)
+    if len(odd):
+        raise ValueError(
+            f"{session_id}: after degenerate-face removal {len(odd)} vertex(es) have an "
+            "odd number of boundary edges; the boundary is not a set of closed loops."
+        )
+    n_vert = int(F.max()) + 1
+    adj = coo_matrix(
+        (np.ones(len(F) * 3), (F.ravel(), np.roll(F, -1, axis=1).ravel())),
+        shape=(n_vert, n_vert),
+    )
+    n_comp, _ = connected_components(adj, directed=False)
+    if n_comp != 1:
+        raise ValueError(
+            f"{session_id}: degenerate-face removal split the mesh into {n_comp} "
+            "connected components."
+        )
+    n_loops = len(_find_boundary_loops(F))
+    if n_loops != n_loops_expected:
+        raise ValueError(
+            f"{session_id}: degenerate-face removal changed the number of boundary "
+            f"loops from {n_loops_expected} to {n_loops}."
+        )
+
+
+def _remove_degenerate_faces(
+    V: np.ndarray,
+    F: np.ndarray,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Remove faces failing the degenerate-face test, at most a configured number.
+
+    The test is ``_degenerate_face_mask`` (area <= ``_MIN_FACE_AREA_REL`` x
+    median face area), the one the post-fill check applies, so the check passes
+    for every face removed here. Faces are dropped together with the vertices
+    they leave unreferenced. The removed face indices, areas and centroids are
+    logged with the session id. More degenerate faces than
+    ``max_degenerate_faces_removed`` raises ``ValueError``. After a removal the
+    mesh must still be one connected manifold with closed boundary loops and
+    an unchanged boundary-loop count, else ``ValueError``. A mesh without
+    degenerate faces is returned as the same arrays.
+    """
+    if (isinstance(max_degenerate_faces_removed, bool)
+            or not isinstance(max_degenerate_faces_removed, int)
+            or max_degenerate_faces_removed < 0):
+        raise ValueError(
+            "max_degenerate_faces_removed must be an int >= 0, got "
+            f"{max_degenerate_faces_removed!r}."
+        )
+    mask, areas, min_area = _degenerate_face_mask(V, F)
+    n_deg = int(np.count_nonzero(mask))
+    if n_deg == 0:
+        return V, F
+    ids = np.flatnonzero(mask)
+    if n_deg > max_degenerate_faces_removed:
+        raise ValueError(
+            f"{session_id}: {n_deg} of {len(F)} face(s) are degenerate (area <= "
+            f"{min_area:.3g} mm^2 = {_MIN_FACE_AREA_REL:g} x median face area), more than "
+            f"max_degenerate_faces_removed={max_degenerate_faces_removed}; SLIM would "
+            "return NaN on this mesh."
+        )
+    n_loops_before = len(_find_boundary_loops(F))
+    centroids = V[F[ids]].mean(axis=1)
+    F_keep = F[~mask]
+    used = np.unique(F_keep)
+    remap = np.full(V.shape[0], -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    V_new = V[used]
+    F_new = remap[F_keep].astype(F.dtype)
+    _assert_single_manifold_closed(F_new, n_loops_before, session_id)
+    logger.warning(
+        "%s: removed %d degenerate face(s) of %d (limit %d; area <= %.3g mm^2): "
+        "face indices %s, areas %s mm^2, centroids %s; dropped %d unreferenced vertex(es).",
+        session_id, n_deg, len(F), max_degenerate_faces_removed, min_area,
+        ids.tolist(), areas[ids].tolist(), np.round(centroids, 3).tolist(),
+        V.shape[0] - V_new.shape[0],
+    )
+    return V_new, F_new
+
+
 def _fill_interior_holes(
     V: np.ndarray,
     F: np.ndarray,
     max_passes: int = 5,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
     """Fill non-largest boundary loops with non-degenerate triangulations.
 
@@ -685,6 +802,9 @@ def _fill_interior_holes(
     when folded faces were removed, unreferenced vertices dropped (indices
     change); ``rejected_loops`` is a list of (N, 3) float64 arrays of
     skipped-loop vertex positions.
+
+    Before the final check, up to ``max_degenerate_faces_removed`` degenerate
+    faces are removed and logged (``_remove_degenerate_faces``); more raise.
 
     Raises ValueError if a hole loop cannot be filled without degenerate
     triangles (including a self-intersecting loop with no folded face), if
@@ -799,11 +919,13 @@ def _fill_interior_holes(
     # Fail here rather than as NaN inside the harmonic / SLIM solve.
     if F.shape[0] == 0:
         raise ValueError("Interior hole filling received a mesh with no faces.")
-    areas = 0.5 * np.linalg.norm(
-        np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1,
+    V, F = _remove_degenerate_faces(
+        V, F,
+        max_degenerate_faces_removed=max_degenerate_faces_removed,
+        session_id=session_id,
     )
-    min_area = _MIN_FACE_AREA_REL * float(np.median(areas))
-    n_degenerate = int(np.count_nonzero(areas <= min_area))
+    mask, _areas, min_area = _degenerate_face_mask(V, F)
+    n_degenerate = int(np.count_nonzero(mask))
     if n_degenerate:
         raise ValueError(
             f"{n_degenerate} of {len(F)} face(s) are degenerate after interior "
@@ -1071,6 +1193,9 @@ def clean_mesh(
     mesh: trimesh.Trimesh,
     diagnostics: dict | None = None,
     clean_steps: dict | None = None,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Keep the largest connected component, fix winding, drop orphan vertices.
 
@@ -1090,6 +1215,12 @@ def clean_mesh(
         ``remove_non_manifold``, ``repair_pinch_vertices``,
         ``remove_slivers``, ``stitch_boundary_gaps``, ``fill_interior_holes``.
         Steps 1-3 (largest component, fix winding, remove orphans) always run.
+    max_degenerate_faces_removed:
+        Required. Most degenerate faces (area <= ``_MIN_FACE_AREA_REL`` x median
+        face area) the interior-hole-filling step may remove and log before its
+        degenerate-face check; more raise ``ValueError``. 0 removes none.
+    session_id:
+        Required. Names the session in the removal log and in errors.
 
     Returns
     -------
@@ -1269,7 +1400,11 @@ def clean_mesh(
         loops_pre_fill = _find_boundary_loops(F)
         n_faces_before_fill = F.shape[0]
         n_loops_before_fill = len(loops_pre_fill)
-        V, F, rejected_loops = _fill_interior_holes(V, F)
+        V, F, rejected_loops = _fill_interior_holes(
+            V, F,
+            max_degenerate_faces_removed=max_degenerate_faces_removed,
+            session_id=session_id,
+        )
         overlay = None
         if rejected_loops:
             overlay = {"rejected_hole": np.vstack(rejected_loops)}
@@ -1557,7 +1692,9 @@ def flatten_slim(
             V = np.asarray(lc.vertices, dtype=np.float64)
             F = np.asarray(lc.faces, dtype=np.int32)
 
-            V, F, _ = _fill_interior_holes(V, F)
+            V, F, _ = _fill_interior_holes(
+                V, F, max_degenerate_faces_removed=0, session_id="flatten_slim retrim",
+            )
 
             boundary = boundary_loop(F)
             boundary_uv = _setup_boundary_uv(boundary)

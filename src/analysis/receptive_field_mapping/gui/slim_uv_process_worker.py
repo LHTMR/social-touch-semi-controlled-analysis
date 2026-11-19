@@ -72,6 +72,9 @@ def run_slim_process(
             clean_diag_out=clean_diag_capture,
             slim_diag_out=slim_diag_capture,
             partial_out=partial_capture,
+            # Viewer runs keep the strict behaviour: no degenerate face is removed.
+            max_degenerate_faces_removed=0,
+            session_id=config.session_id,
         )
         progress("SLIM flatten complete; building step list...")
 

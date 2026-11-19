@@ -95,6 +95,8 @@ def run_slim_pipeline_core(
     clean_diag_out: dict | None = None,
     slim_diag_out: dict | None = None,
     partial_out: dict | None = None,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> dict[str, Any]:
     """Run mesh-build → clean → peak-IFF centre → SLIM flatten and return raw results.
 
@@ -156,7 +158,11 @@ def run_slim_pipeline_core(
         clean_diag: dict | None = clean_diag_out
     else:
         clean_diag = {"clean_steps": []} if collect_diagnostics else None
-    V, F = clean_mesh(raw_mesh, diagnostics=clean_diag, clean_steps=clean_steps)
+    V, F = clean_mesh(
+        raw_mesh, diagnostics=clean_diag, clean_steps=clean_steps,
+        max_degenerate_faces_removed=max_degenerate_faces_removed,
+        session_id=session_id,
+    )
     logger.info(
         "Cleaned mesh: %d vertices, %d faces (source: %s)",
         V.shape[0], F.shape[0], forearm_ply_path.name,
@@ -774,11 +780,15 @@ def precompute_forearm_slim_uv(
     max_edge_mm: float | None = None,
     *,
     session_id: str,
+    max_degenerate_faces_removed: int,
 ) -> Path:
     """Build SLIM UV cache for a single session.  Raises on any failure.
 
     Parameters
     ----------
+    max_degenerate_faces_removed:
+        Keyword-only, required (set in the DAG task options). Most degenerate
+        mesh faces cleaning may remove and log; more raises ``ValueError``.
     session_id:
         Session identifier (keyword-only, required, non-empty). Used for the
         config hash, the camera-settings lookup and diagnostic labels; it is
@@ -885,6 +895,8 @@ def precompute_forearm_slim_uv(
             clean_diag_out=clean_diag_capture,
             slim_diag_out=slim_diag_capture,
             partial_out=partial_capture,
+            max_degenerate_faces_removed=max_degenerate_faces_removed,
+            session_id=session_id,
         )
     except RuntimeError as exc:
         if (
