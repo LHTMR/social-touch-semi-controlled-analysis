@@ -108,7 +108,7 @@ def test_grid_metrics_missing_camera_raises(tmp_path):
 def _precompute(tmp_path: Path, **kwargs):
     return precompute_forearm_slim_uv(
         tmp_path / f"{SESSION}_forearm.ply", tmp_path / "rf.npz",
-        session_id=SESSION, **kwargs,
+        session_id=SESSION, max_degenerate_faces_removed=0, **kwargs,
     )
 
 
