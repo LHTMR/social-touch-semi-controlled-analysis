@@ -3,6 +3,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -10,6 +11,7 @@ import numpy as np
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LogNorm, Normalize
 
+from analysis.receptive_field_mapping.boundary.contract import LevelContour
 from analysis.receptive_field_mapping.data.rf_grid_interpolation import interpolate_on_mesh
 
 
@@ -495,6 +497,7 @@ def render_population_rf_circular_crop(
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     circular_crop_margin: float = 0.0,
+    boundary_levels: Mapping[str, LevelContour] | None = None,
 ) -> None:
     """Render a transparent circular crop of a population RF heatmap and save as PNG.
 
@@ -554,6 +557,12 @@ def render_population_rf_circular_crop(
         None disables the boundary overlay.
     boundary_color:
         Boundary line color (default ``"red"``).
+    boundary_levels:
+        ``BoundaryContour.levels`` of a multi-level method (e.g. core / mid /
+        foot). When provided, every level is drawn in its fixed colour (core red,
+        mid orange, foot cyan; segments along unobserved skin dashed) via
+        :func:`~analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer.draw_level_contours`.
+        Mutually exclusive with ``boundary_contour_uv`` (raises).
     xlim:
         Fixed (xmin, xmax) axis limits in UV space. If None, computed from
         ``center_uv ± radius_uv``.
@@ -570,12 +579,24 @@ def render_population_rf_circular_crop(
         contour_alpha=contour_alpha, xlim=xlim, ylim=ylim,
     )
 
+    if boundary_levels is not None and boundary_contour_uv is not None:
+        raise ValueError(
+            "render_population_rf_circular_crop: pass boundary_contour_uv OR "
+            "boundary_levels, not both (the levels already include the primary contour)."
+        )
+
     if boundary_contour_uv is not None:
         closed = np.vstack([boundary_contour_uv, boundary_contour_uv[0]])
         ax.plot(
             closed[:, 0], closed[:, 1],
             color=boundary_color, linewidth=1.5, zorder=6,
         )
+
+    if boundary_levels is not None:
+        from analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer import (
+            draw_level_contours,
+        )
+        draw_level_contours(ax, boundary_levels, linewidth=1.5, zorder=6)
 
     if centroid_uv is not None:
         ax.plot(

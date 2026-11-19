@@ -249,3 +249,49 @@ def test_boundary_consumers_ask_only_for_extracted_iff_metrics(dag_yaml):
     with open(dag_yaml, "r", encoding="utf-8") as f:
         tasks = YAML(typ="safe").load(f)["tasks"]
     validate_boundary_iff_metrics(tasks)
+
+
+# ---------------------------------------------------------------------------
+# Vertex-context methods (e.g. nested_levels)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", _METHODS, ids=_METHOD_IDS)
+def test_stroke_axis_option_only_on_vertex_context_nodes(method):
+    """A vertex-context node re-derives per-touch gesture labels, so it must state
+    use_manual_stroke_axis, equal to the response-fields node's; grid-only nodes
+    must not carry it."""
+    options = _TASKS[_node_name(method.name)]["options"]
+    if method.requires_vertex_context:
+        assert "use_manual_stroke_axis" in options
+        upstream = _TASKS["spatial_build_response_fields"]["options"]["use_manual_stroke_axis"]
+        assert options["use_manual_stroke_axis"] == upstream
+    else:
+        assert "use_manual_stroke_axis" not in options
+
+
+@pytest.mark.parametrize("method_name", ["nested_levels", "area_curve"])
+def test_level_method_yaml_values_equal_schema_defaults(method_name):
+    """The YAML node carries every parameter of the multi-level methods at its
+    declared default, so the code defaults and the configured run cannot drift
+    apart silently."""
+    method = boundary_registry.get_method(method_name)
+    options = _TASKS[_node_name(method_name)]["options"]
+    for spec in method.params_schema:
+        assert spec.key in options, spec.key
+        value = options[spec.key]
+        assert value == spec.default and isinstance(value, spec.type) and (
+            spec.type is bool or not isinstance(value, bool)
+        ), (
+            f"{spec.key}: YAML {value!r} ({type(value).__name__}) vs schema "
+            f"{spec.default!r} ({spec.type.__name__})"
+        )
+
+
+def test_nested_levels_reads_per_touch_data_declared_upstream():
+    """The per-touch RF maps (single_touch_rf_maps_<metric>.npz) are a declared
+    input of every boundary node via resolve_boundary_input_paths; the node's
+    dependency chain reaches the producer spatial_map_single_touch."""
+    node = _TASKS[_node_name("nested_levels")]
+    assert "spatial_build_response_fields" in node["depends_on"]
+    assert "spatial_map_single_touch" in _TASKS["spatial_build_response_fields"]["depends_on"]

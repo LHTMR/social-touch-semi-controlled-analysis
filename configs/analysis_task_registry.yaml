@@ -120,6 +120,27 @@ spatial_extract_boundary__inflection:
     response fields after NaN-aware Gaussian pre-smoothing. Writes per-session
     heatmap PNGs and a contour NPZ into its own inflection subfolder.
 
+spatial_extract_boundary__nested_levels:
+  label: "Boundary: Nested Levels"
+  description: >-
+    Draws three nested RF boundaries (core, mid, foot) of the main hill from a
+    noise-adaptive ordering surface and a robust super-Gaussian radial profile.
+    The core uses a touch bootstrap of the single-touch RF maps; the foot is drawn
+    only on well-touched skin and flagged censored where missing data cut it.
+    Writes its contour NPZ and three-level figures into its own nested_levels
+    subfolder.
+
+spatial_extract_boundary__area_curve:
+  label: "Boundary: Area Curve (default)"
+  description: >-
+    Default boundary method. Draws three nested RF boundaries (core, mid, foot)
+    of the main hill from the superlevel area curve of the smoothed published
+    map: a piecewise-linear fit of level versus area-equivalent radius gives the
+    shoulder (core), steepest descent (mid) and toe (foot). The curve is used only
+    up to where missing data starts to cut the contour; a foot not reached before
+    then is flagged censored. Writes its contour NPZ and three-level figures into
+    its own area_curve subfolder.
+
 spatial_extract_boundaries:
   label: Boundary Extraction Barrier
   description: >-
@@ -294,6 +315,20 @@ cross_touch_response_curves:
     writes curve_fits.parquet, curve_summary.csv, tally.csv, sentences.md,
     excluded_touches.csv and run_meta.json under
     4_analysed/4_cross/10_touch_response_curves.
+
+cross_rf_drivers:
+  label: RF Driver Analysis
+  description: >-
+    Descriptive layer of the RF driver analysis. For every neuron, contactor and
+    touch subset it builds the smoothed neural map beside the contact-exposure
+    map of the same touches and describes both, writes the across-neuron table
+    with the skin curvature under each RF region, recomputes four statistics of
+    the instantaneous firing frequency from the frames behind a parity gate, and
+    saves the figures. Its last stage relates every RF descriptor to neuron
+    type, site, participant and skin curvature with statistics that respect
+    lower bounds, and contrasts touch subsets within each neuron (description
+    only, no test). Reads the paths declared in its own config file and
+    writes only under that file's output folder; no window is opened.
 
 # ---- Viewers DAG ----
 

@@ -168,6 +168,7 @@ _OPTION_GROUP_OF: dict[str, str] = {
     "min_overlap_pct": "method",
     "median_filter_size": "method",
     "use_tuned_params": "method",
+    "use_manual_stroke_axis": "method",
     "projection_method": "method",
     # visualization
     "heatmap_space": "visual",

@@ -125,6 +125,29 @@ class BoundaryMethod(ABC):
     def params_schema(self) -> Sequence[ParamSpec]:
         """Ordered sequence of :class:`ParamSpec` describing this method's params."""
 
+    @property
+    def requires_vertex_context(self) -> bool:
+        """Capability: does :meth:`compute` need a per-gesture vertex context?
+
+        ``False`` (default) for grid-only methods. A method returning ``True``
+        receives a :class:`~analysis.receptive_field_mapping.boundary.vertex_context.GestureVertexContext`
+        as the ``vertex_context`` keyword of :meth:`compute` (the extraction layer
+        raises if it cannot supply one).
+        """
+        return False
+
+    @property
+    def requires_uv_to_mm(self) -> bool:
+        """Capability: does :meth:`compute` need the grid's physical scale?
+
+        ``False`` (default) for methods that work in grid / UV units. A method
+        returning ``True`` receives the session's mm-per-UV-unit scale (a positive
+        float, the forearm mesh's median 3-D / UV edge ratio) as the ``uv_to_mm``
+        keyword of :meth:`compute` (the extraction layer computes it from the
+        prepared mesh).
+        """
+        return False
+
     @abstractmethod
     def compute(
         self,

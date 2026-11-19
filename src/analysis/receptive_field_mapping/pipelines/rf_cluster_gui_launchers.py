@@ -15,7 +15,6 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
     SPATIAL_CONFIGURE_SLIM_UV,
     SPATIAL_CONFIGURE_STROKE_AXIS,
-    SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
     SPATIAL_PRECOMPUTE_SLIM_UV,
     SPATIAL_SET_CAMERA,
@@ -29,6 +28,15 @@ from analysis.pipeline.output_dirs import (
 from analysis.pipeline.shared_constants import (
     resolve_single_touch_npz,
     single_touch_npz_filename,
+)
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+    boundary_session_extract_dir,
+)
+from analysis.receptive_field_mapping.boundary.registry import params_schema_of
+from analysis.receptive_field_mapping.data.rf_boundary_types import (
+    DEFAULT_BOUNDARY_METHOD,
+    BoundaryParams,
 )
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.touch_analytics.pipeline_shared import session_id_from_path
@@ -473,6 +481,20 @@ def launch_gallery_viewer(
     app.exec_()
 
 
+def surface_viewer_npz_path(database_path: Path, iff_metric: str, session_id: str) -> Path:
+    """Grid NPZ the RF Surface Viewer reads: the DEFAULT boundary method's copy.
+
+    Since the per-method fan-out, ``population_response_fields.npz`` is written
+    inside each ``<method>/`` folder (the grids are method-independent). The viewer
+    reads the copy of :data:`DEFAULT_BOUNDARY_METHOD` (``area_curve``).
+    """
+    return boundary_response_fields_npz_path(
+        boundary_session_extract_dir(Path(database_path), iff_metric, session_id),
+        DEFAULT_BOUNDARY_METHOD,
+        session_id,
+    )
+
+
 def launch_rf_surface_viewer(
     input_items: List[Tuple[Path, Path]],
     neuron_mode: str = "iff",
@@ -481,7 +503,8 @@ def launch_rf_surface_viewer(
     """Launch the RF Surface Viewer for all sessions in input_items.
 
     Resolves the per-session ``_population_response_fields.npz`` produced by
-    ``run_population_response_field_extraction`` and opens the ``RFSurfaceViewer`` window.
+    ``run_population_response_field_extraction`` (the default boundary method's
+    copy, see :func:`surface_viewer_npz_path`) and opens the ``RFSurfaceViewer`` window.
     Raises ``ValueError`` if the NPZ is absent for any session (fail-fast).
     Blocks until the user closes the window.
 
@@ -504,11 +527,7 @@ def launch_rf_surface_viewer(
     sessions: List[Tuple[str, Path]] = []
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
-        npz_path = (
-            analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
-            / f"iff_{iff_metric}" / session_id
-            / f"{session_id}_population_response_fields.npz"
-        )
+        npz_path = surface_viewer_npz_path(database_path, iff_metric, session_id)
         if not npz_path.exists():
             raise ValueError(
                 f"launch_rf_surface_viewer: vertex NPZ not found for session "
@@ -629,6 +648,56 @@ def launch_slim_uv_config_viewer(
     app.exec_()
 
 
+#: Radial seed keys the ``spatial_tune_rf_contours`` node passes in
+#: ``dag_defaults``. The tuner GUI seeds an un-tuned (session, gesture) from the
+#: ``radial`` method's declared schema defaults
+#: (:func:`~analysis.receptive_field_mapping.data.rf_contour_params_io.defaults_from_boundary_params`),
+#: not from these values.
+CONTOUR_TUNING_RADIAL_SEED_KEYS = (
+    "radial_gauss_sigma",
+    "radial_hess_sigma",
+    "radial_envelope_smooth_sigma",
+)
+
+
+def contour_tuning_boundary_params(dag_defaults: dict) -> BoundaryParams:
+    """Build the stage-level :class:`BoundaryParams` that seed the contour tuner.
+
+    ``BoundaryParams`` no longer carries the radial-detector scalars (they moved
+    onto the ``radial`` method's ``params_schema``) and the tuner seeds them from
+    that schema. The DAG node still lists radial seeds, so each must equal the
+    schema default the GUI actually uses: a differing value would be silently
+    ignored, so it raises instead. ``neuron_mode`` is never read by the tuner; it
+    is a required ``BoundaryParams`` field, not a data fallback.
+    """
+    required = (
+        "iff_metric", "min_overlap_pct", "median_filter_size",
+        *CONTOUR_TUNING_RADIAL_SEED_KEYS,
+    )
+    missing = [k for k in required if k not in dag_defaults]
+    if missing:
+        raise KeyError(f"contour tuning: dag_defaults is missing key(s) {missing}")
+    schema_defaults = {spec.key: spec.default for spec in params_schema_of("radial")}
+    differing = {
+        k: (dag_defaults[k], schema_defaults[k])
+        for k in CONTOUR_TUNING_RADIAL_SEED_KEYS
+        if float(dag_defaults[k]) != float(schema_defaults[k])
+    }
+    if differing:
+        raise ValueError(
+            "contour tuning: the tuner seeds the radial scalars from the 'radial' "
+            "method's schema defaults, but spatial_tune_rf_contours sets other "
+            f"values {{key: (dag, schema)}} = {differing}. Make them equal, or "
+            "change the radial method's ParamSpec defaults."
+        )
+    return BoundaryParams(
+        neuron_mode="iff",
+        min_overlap_pct=dag_defaults["min_overlap_pct"],
+        median_filter_size=dag_defaults["median_filter_size"],
+        iff_metric=dag_defaults["iff_metric"],
+    )
+
+
 def launch_rf_contour_tuning_viewer(
     missing_items: List[Tuple[Path, Path]],
     dag_defaults: dict,
@@ -654,8 +723,9 @@ def launch_rf_contour_tuning_viewer(
         DAG-level defaults.  Required keys: ``iff_metric`` (str) and the five
         global contour parameters (``min_overlap_pct``, ``median_filter_size``,
         ``radial_gauss_sigma``, ``radial_hess_sigma``,
-        ``radial_envelope_smooth_sigma``), used to seed a session/gesture that
-        has no saved JSON.
+        ``radial_envelope_smooth_sigma``). The radial three must equal the
+        ``radial`` schema defaults the GUI seeds from (see
+        :func:`contour_tuning_boundary_params`; raises otherwise).
 
     Raises
     ------
@@ -663,7 +733,6 @@ def launch_rf_contour_tuning_viewer(
         If ``missing_items`` is empty or a session's response-fields NPZ is
         absent (fail-fast — the tuner cannot preview a session without it).
     """
-    from analysis.receptive_field_mapping.data.rf_boundary_types import BoundaryParams
     from analysis.receptive_field_mapping.data.rf_contour_params_io import (
         contour_params_root,
     )
@@ -677,19 +746,7 @@ def launch_rf_contour_tuning_viewer(
         raise ValueError("launch_rf_contour_tuning_viewer: no sessions to display.")
 
     iff_metric = dag_defaults["iff_metric"]
-
-    # Global boundary params used only to seed the five sliders for an un-tuned
-    # (session, gesture).  neuron_mode is irrelevant to contour tuning (never read
-    # by the GUI) — it is a required BoundaryParams field, not a data fallback.
-    boundary_params = BoundaryParams(
-        neuron_mode="iff",
-        min_overlap_pct=dag_defaults["min_overlap_pct"],
-        median_filter_size=dag_defaults["median_filter_size"],
-        radial_gauss_sigma=dag_defaults["radial_gauss_sigma"],
-        radial_hess_sigma=dag_defaults["radial_hess_sigma"],
-        radial_envelope_smooth_sigma=dag_defaults["radial_envelope_smooth_sigma"],
-        iff_metric=iff_metric,
-    )
+    boundary_params = contour_tuning_boundary_params(dag_defaults)
 
     sessions: list[dict] = []
     for csv_path, database_path in missing_items:

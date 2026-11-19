@@ -26,6 +26,14 @@ if TYPE_CHECKING:  # avoid importing heavy loaders at module import time
     )
 
 
+# The pipeline's default boundary method: used wherever a single method must be
+# chosen without an explicit selection (``BoundaryParams.boundary_method``, viewers
+# that read one method's output folder). Every registered method stays selectable;
+# the DAG runs one node per method. Kept here (dependency-free) rather than in the
+# ``boundary`` package, whose import registers the methods (import cycle).
+DEFAULT_BOUNDARY_METHOD = "area_curve"
+
+
 @dataclass
 class BoundaryParams:
     """Per-run *stage-level* options for the boundary-extraction stage (from the DAG).
@@ -51,7 +59,7 @@ class BoundaryParams:
     flip_u: bool = False
     contour_color: str = "red"
     circular_crop_margin: float = 0.0
-    boundary_method: str = "gradient"
+    boundary_method: str = DEFAULT_BOUNDARY_METHOD
 
 
 @dataclass(frozen=True)

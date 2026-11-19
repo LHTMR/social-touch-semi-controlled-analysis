@@ -23,12 +23,17 @@ its contours generically under ``BoundaryResults.boundaries[method_name]``.
 
 import logging
 
+import numpy as np
+
 from analysis.receptive_field_mapping.boundary.contract import validate_contour
 from analysis.receptive_field_mapping.boundary.registry import get_method
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryParams,
     BoundaryResults,
     PreparedBoundaryData,
+)
+from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
+    compute_uv_to_mm_scale,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +66,7 @@ def extract_session_boundaries(
     params: BoundaryParams,
     *,
     method_params: dict | None = None,
+    vertex_contexts: dict | None = None,
 ) -> BoundaryResults:
     """Detect RF boundaries for every gesture grid of one session.
 
@@ -68,8 +74,45 @@ def extract_session_boundaries(
     registry (fail-fast on an unknown name), forwards the schema-declared subset
     of ``method_params`` (plus any per-gesture tuned overrides), and stores the
     resulting contours under ``results.boundaries[method_name][gtype]``.
+
+    ``vertex_contexts`` (``{gtype: GestureVertexContext}``) is required exactly
+    when the method declares ``requires_vertex_context`` (capability, not
+    identity): each gesture's context is passed as the ``vertex_context`` keyword.
+    Supplying contexts to a grid-only method, or omitting them (or one gesture's)
+    for a vertex-aware method, raises ``ValueError``.
+
+    A method declaring ``requires_uv_to_mm`` (capability) receives the session's
+    mm-per-UV-unit scale as the ``uv_to_mm`` keyword, computed once from the
+    prepared forearm mesh.
     """
     method = get_method(params.boundary_method)
+    if method.requires_vertex_context:
+        if vertex_contexts is None:
+            raise ValueError(
+                f"boundary method {method.name!r} requires per-gesture vertex contexts "
+                "but none were supplied"
+            )
+        missing = sorted(set(prepared.per_gesture_grids) - set(vertex_contexts))
+        if missing:
+            raise ValueError(
+                f"boundary method {method.name!r}: no vertex context for gesture(s) {missing}"
+            )
+    elif vertex_contexts is not None:
+        raise ValueError(
+            f"boundary method {method.name!r} takes no vertex context, but contexts were supplied"
+        )
+    uv_to_mm = None
+    if method.requires_uv_to_mm:
+        # Same scale as the vertex contexts and the figures (median 3-D / UV edge
+        # ratio of the prepared, aligned forearm mesh).
+        uv_to_mm = float(compute_uv_to_mm_scale(
+            prepared.forearm_uv, prepared.slim_V, prepared.slim_faces,
+        ))
+        if not (np.isfinite(uv_to_mm) and uv_to_mm > 0):
+            raise ValueError(
+                f"{prepared.session_id}: uv_to_mm must be a positive finite scale, "
+                f"got {uv_to_mm}"
+            )
     schema_keys = {spec.key for spec in method.params_schema}
     base_params = {
         key: value
@@ -86,6 +129,10 @@ def extract_session_boundaries(
             gesture_params.update(
                 _tuned_overrides(prepared.per_gesture_params[gtype], schema_keys)
             )
+        if method.requires_vertex_context:
+            gesture_params["vertex_context"] = vertex_contexts[gtype]
+        if method.requires_uv_to_mm:
+            gesture_params["uv_to_mm"] = uv_to_mm
         contour = method.compute(grid_u, grid_v, grid_z, **gesture_params)
         if contour is not None:
             validate_contour(contour)  # fail-fast at the fan-in boundary

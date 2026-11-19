@@ -5,9 +5,13 @@ This document describes the **`spatial_extract_boundaries`** step of the recepti
 contour**, walked through **in the order the subprocesses actually run**, with the **actual
 parameter values** from the checked-in DAG config.
 
-The pipeline is configured to run the **radial "foot of mountain"** method
-(`boundary_method: radial`), so this document covers **only that method** — the one that
-executes. For the end-to-end pipeline narrative (preprocessing → single touch → aggregation
+The stage fans out to one DAG node per registered boundary method
+(`spatial_extract_boundary__<method>`). The **default** method is **`area_curve`**
+(nested core / mid / foot levels read off the superlevel area curve of the map;
+[`metrics/rf_area_curve_boundary.py`](../../src/analysis/receptive_field_mapping/metrics/rf_area_curve_boundary.py),
+top-level contour = its `foot` level). This document covers **only the radial
+"foot of mountain"** method, which stays selectable alongside gradient, inflection and
+nested_levels. For the end-to-end pipeline narrative (preprocessing → single touch → aggregation
 → boundary), see the broader
 [receptive-field walkthrough](../receptive_field_workflow/README.md).
 

@@ -38,7 +38,8 @@ silent default).
 Config-driven, no hardcoded database path. The data root is resolved by
 ``path_tools.get_project_data_root()`` (the same resolver every entry script
 uses) unless ``--database`` overrides it; the global boundary scalars + iff
-metric come from the DAG config's ``spatial_extract_boundaries`` task options.
+metric come from the DAG config's ``spatial_extract_boundary__radial`` task
+options, and the grids from each session's ``radial/`` method folder.
 
 Fail-fast: a missing iff-metric directory, or a missing/unreadable session NPZ,
 raises loudly. A per-(session, gesture) *compute* failure (e.g. an all-NaN
@@ -51,7 +52,7 @@ Example
 
     # scan a specific (non-default) boundary output dir / metric:
     conda run -n social-touch-analysis python scripts/scan_edge_rfs.py --k 2 \
-        --boundary-subdir spatial_extract_boundaries_bkp --iff-metric mean
+        --boundary-dir <abs path>/50_extract_boundaries_bkp --iff-metric mean
 """
 
 from __future__ import annotations
@@ -76,6 +77,9 @@ from analysis.pipeline.output_dirs import (
     SPATIAL_TUNE_RF_CONTOURS,
     analysed_dir,
 )
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+)
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     ContourFailureBranch,
 )
@@ -93,7 +97,10 @@ from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (
     compute_radial_foot_stages,
 )
 
-_BOUNDARY_TASK = "spatial_extract_boundaries"
+# The scan reproduces the radial detector, so it reads the radial method node's
+# options and the grid NPZ the radial node wrote into its own method folder.
+_BOUNDARY_METHOD = "radial"
+_BOUNDARY_TASK = f"spatial_extract_boundary__{_BOUNDARY_METHOD}"
 _POP_NPZ_SUFFIX = "_population_response_fields.npz"
 
 
@@ -118,7 +125,7 @@ class ExtractionParams:
 def _global_params_from_dag(dag_handler: DagConfigHandler) -> dict:
     """Read the global boundary scalars + iff metric from the DAG task options.
 
-    These are the exact scalars the ``spatial_extract_boundaries`` stage uses
+    These are the exact scalars the radial boundary node uses
     when ``use_tuned_params`` is off — the honest global fallback for a
     (session, gesture) that has no tuned JSON.
     """
@@ -300,22 +307,33 @@ def _scan_one(
 def _discover_session_npzs(iff_dir: Path) -> list[tuple[str, Path]]:
     """Return ``[(session_id, npz_path), ...]`` under ``iff_dir``, sorted.
 
-    Fail-fast: raises if ``iff_dir`` is absent or contains no session NPZ.
+    Each session directory must hold the radial method folder's grid NPZ
+    (``<session>/radial/<session>_population_response_fields.npz``). Fail-fast:
+    raises if ``iff_dir`` is absent or empty, or if any session directory lacks
+    that NPZ (a session is never silently left out of the survey).
     """
     if not iff_dir.is_dir():
         raise FileNotFoundError(
-            f"Boundary iff directory not found: {iff_dir}. Check --boundary-subdir "
-            f"/ --iff-metric, or run 'spatial_extract_boundaries' first."
+            f"Boundary iff directory not found: {iff_dir}. Check --boundary-dir "
+            f"/ --iff-metric, or run '{_BOUNDARY_TASK}' first."
         )
     out: list[tuple[str, Path]] = []
+    missing: list[str] = []
     for session_dir in sorted(p for p in iff_dir.iterdir() if p.is_dir()):
         session_id = session_dir.name
-        npz_path = session_dir / f"{session_id}{_POP_NPZ_SUFFIX}"
+        npz_path = boundary_response_fields_npz_path(session_dir, _BOUNDARY_METHOD, session_id)
         if npz_path.exists():
             out.append((session_id, npz_path))
+        else:
+            missing.append(str(npz_path))
+    if missing:
+        raise FileNotFoundError(
+            f"{len(missing)} session folder(s) under {iff_dir} lack the "
+            f"'{_BOUNDARY_METHOD}' grid NPZ:\n  " + "\n  ".join(missing)
+        )
     if not out:
         raise FileNotFoundError(
-            f"No '*{_POP_NPZ_SUFFIX}' files found under {iff_dir}."
+            f"No session folders with '{_BOUNDARY_METHOD}/*{_POP_NPZ_SUFFIX}' under {iff_dir}."
         )
     return out
 
@@ -473,9 +491,9 @@ def main() -> None:
         type=Path,
         default=None,
         help=(
-            "Folder holding 'iff_<metric>/<session>/...' with the per-session "
+            "Folder holding 'iff_<metric>/<session>/radial/' with the per-session "
             "'*_population_response_fields.npz'. Omit to scan the canonical "
-            "spatial_extract_boundaries output of --database; pass an absolute "
+            "50_extract_boundaries output of --database; pass an absolute "
             "path to scan a renamed / backup / param-sweep variant."
         ),
     )
