@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FIRING_CONFIG = REPO_ROOT / "configs" / "touch_response_curves.yaml"
 DELIVERED = Path(
     ""
-    "4_analysed/4_cross/10_touch_response_curves_valid"
+    "4_analysed - backup - 2026-11-04/4_cross/10_touch_response_curves_valid"
 )
 DELIVERED_SHA256 = {
     "curve_fits.parquet": "2e61b1a4a12bafad0115bebcc9a445a009f75f2d3b1a22ebbf87155d0d2daba8",
@@ -43,16 +43,19 @@ DELIVERED_SHA256 = {
     "tally.csv": "c5cdc3eac11fa46605f97bf60d30334e7aff317b4b06124cab26a65215731a92",
 }
 REFITTED_NEURONS_AND_CONTACTS = (("ST16-02", "tap"), ("ST16-05", "tap"))
-needs_delivered_run = pytest.mark.skipif(not DELIVERED.is_dir(), reason=f"Delivered run not on this machine: {DELIVERED}")
 
 
-@needs_delivered_run
+@pytest.fixture(autouse=True)
+def delivered_run_must_exist():
+    if not DELIVERED.is_dir():
+        raise FileNotFoundError(f"Delivered run not found: {DELIVERED}")
+
+
 @pytest.mark.parametrize("name", list(DELIVERED_SHA256))
 def test_delivered_firing_tables_are_byte_identical(name):
     assert sha256_of_file(DELIVERED / name) == DELIVERED_SHA256[name]
 
 
-@needs_delivered_run
 def test_refit_of_a_sample_matches_the_delivered_tables_exactly():
     config = read_curves_config_file(FIRING_CONFIG)
     table = load_touch_table(config.touch_table_path, config.expectation)
@@ -88,7 +91,6 @@ def test_refit_of_a_sample_matches_the_delivered_tables_exactly():
                     assert value == stored[column], f"{task.neuron_id} {task.dimension} {row['shape']} {column}"
 
 
-@needs_delivered_run
 @pytest.mark.skipif(os.environ.get("RUN_FULL_FIRING_RERUN") != "1", reason="Takes minutes: set RUN_FULL_FIRING_RERUN=1")
 def test_full_refit_is_byte_identical_to_the_delivered_tables(tmp_path):
     config = read_curves_config_file(FIRING_CONFIG)

@@ -47,13 +47,15 @@ def test_forearm_slim_uv_requires_session_id(tmp_path, session_id):
     with pytest.raises(ValueError, match="session_id"):
         precompute_forearm_slim_uv(
             tmp_path / "S1_forearm.ply", tmp_path / "rf.npz",
-            session_id=session_id,
+            session_id=session_id, max_degenerate_faces_removed=0,
         )
 
 
 def test_forearm_slim_uv_session_id_is_keyword_required(tmp_path):
     with pytest.raises(TypeError):
-        precompute_forearm_slim_uv(tmp_path / "S1_forearm.ply", tmp_path / "rf.npz")
+        precompute_forearm_slim_uv(
+            tmp_path / "S1_forearm.ply", tmp_path / "rf.npz", max_degenerate_faces_removed=0,
+        )
 
 
 def test_explorer_cache_path_is_inside_given_cache_dir(tmp_path):

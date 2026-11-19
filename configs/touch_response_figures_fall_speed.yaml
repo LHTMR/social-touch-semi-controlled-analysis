@@ -1,7 +1,7 @@
 # The all-outcomes figures of the fall-speed run. Read through figures/figure_run_settings.py when the environment variable
 # TOUCH_RESPONSE_FIGURE_SETTINGS names this file. Every key is required and an unknown key raises.
-firing_dir: '4_analysed\4_cross\10_touch_response_curves_fall_speed'
-map_dir: '4_analysed\4_cross\10_touch_response_curves_map_outcomes_fall_speed'
+firing_dir: '4_analysed - backup - 2026-11-04\4_cross\10_touch_response_curves_fall_speed'
+map_dir: '4_analysed - backup - 2026-11-04\4_cross\10_touch_response_curves_map_outcomes_fall_speed'
 root: '../../../../../GitHub/touch_projects/figure_review_2026-10-05\touch_response_curves_gallery_2026-11-02\all_13_outcomes_fall_speed'
 n_table_map_outcomes: 6
 tables_hold_excluded_outcomes: false
