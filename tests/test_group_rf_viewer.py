@@ -126,6 +126,31 @@ def test_config_rejects_unknown_key(tmp_path):
         read_viewer_config(bad)
 
 
+def test_on_screen_section_names_the_depth_and_shows_the_note(app, tmp_path, config):
+    y = YAML(typ="rt")
+    with open(CONFIG, encoding="utf-8") as f:
+        data = y.load(f)
+    assert config.depth_label == "depth" and config.note == ""
+    data["on_screen"] = {"depth_label": "another depth", "note": "A note on this run."}
+    good = tmp_path / "good.yaml"
+    with open(good, "w", encoding="utf-8") as f:
+        y.dump(data, f)
+    named = read_viewer_config(good)
+    w = GroupRfViewer(GroupStore(named))
+    w.set_unit(*UNIT, "velocityxdepth")
+    assert w.lb_note.text() == "A note on this run."
+    assert w.grid_ax.get_ylabel().startswith("another depth (mm)")
+    assert "another depth" in w.grid_ax.get_title()
+    assert w.select_cell(*max(w.model.cells, key=lambda c: w.model.cells[c].n_touches))
+    assert "another depth" in w.text.toPlainText()
+    w.close()
+    data["on_screen"] = {"depth_label": "another depth"}
+    with open(good, "w", encoding="utf-8") as f:
+        y.dump(data, f)
+    with pytest.raises(ValueError, match="on_screen"):
+        read_viewer_config(good)
+
+
 def test_groups_and_boxes_load(store):
     assert len(store.groups) == 6166
     assert len(store.units()) == 22

@@ -185,6 +185,11 @@ class GroupRfViewer(QMainWindow):
         root = QWidget()
         lay = QVBoxLayout(root)
         lay.addLayout(top)
+        if self.cfg.note:
+            self.lb_note = QLabel(self.cfg.note)
+            self.lb_note.setWordWrap(True)
+            self.lb_note.setStyleSheet("font-weight: bold;")
+            lay.addWidget(self.lb_note)
         lay.addWidget(self.lb_error)
         lay.addWidget(split, 1)
         self.setCentralWidget(root)
@@ -481,11 +486,12 @@ class GroupRfViewer(QMainWindow):
         others = [x for x in g.labels if x != label]
         med = self.store.medians(g)
         state = self.store.state(g)
-        lines = [f"<b>Box {label}</b>: {m.x.name} {r_x[0]:.4g} to {r_x[1]:.4g} {m.x.unit}, "
-                 f"{m.y.name} {r_y[0]:.4g} to {r_y[1]:.4g} {m.y.unit}",
+        lines = [f"<b>Box {label}</b>: {html.escape(m.x.label)} {r_x[0]:.4g} to {r_x[1]:.4g} {m.x.unit}, "
+                 f"{html.escape(m.y.label)} {r_y[0]:.4g} to {r_y[1]:.4g} {m.y.unit}",
                  f"<b>Touches: {g.n_touches}</b>. Other boxes holding exactly the same touches: <b>{len(others)}</b>"
                  + (f" ({html.escape(', '.join(others))})" if others else ""),
-                 f"Medians: velocity {med['velocity']:.4g} mm/s, depth {med['depth']:.4g} mm, area {med['area']:.4g} mm²"]
+                 f"Medians: velocity {med['velocity']:.4g} mm/s, {html.escape(self.cfg.depth_label)} {med['depth']:.4g} mm, "
+                 f"area {med['area']:.4g} mm²"]
         rec, read_error = None, None
         if ctx is not None:
             try:

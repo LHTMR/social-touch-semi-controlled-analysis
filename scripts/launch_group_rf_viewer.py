@@ -2,9 +2,10 @@
 
 Launch from the repository root with::
 
-    python scripts/launch_group_rf_viewer.py
+    python scripts/launch_group_rf_viewer.py [--config <yaml>]
 """
 
+import argparse
 import sys
 import traceback
 from pathlib import Path
@@ -35,7 +36,9 @@ def _show_exceptions() -> None:
 
 
 def main() -> None:
-    config = read_viewer_config(REPO_ROOT / "configs" / "touch_response_curves_group_viewer.yaml")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "touch_response_curves_group_viewer.yaml")
+    config = read_viewer_config(parser.parse_args().config)
     app = QApplication(sys.argv)
     _show_exceptions()
     window = GroupRfViewer(GroupStore(config))

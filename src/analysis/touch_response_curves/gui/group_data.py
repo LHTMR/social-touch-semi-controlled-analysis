@@ -88,6 +88,9 @@ class ViewerConfig:
     manual_scale_hz: Tuple[float, float]
     perimeter_colours: Dict[str, str]
     window_size: Tuple[int, int]
+    # From the optional on_screen section. Without it the depth axis is called depth and no note is shown.
+    depth_label: str
+    note: str
 
 
 _CONFIG_KEYS = {
@@ -100,13 +103,18 @@ _CONFIG_KEYS = {
     "display": {"map_cache_size", "unit_cache_size", "map_margin_mm", "map_colormap", "grid_colormap",
                 "manual_scale_hz", "perimeter_colours", "window_size"},
 }
+# A run on another depth names it here, with both keys; existing configs have no such section.
+_ON_SCREEN_KEYS = {"depth_label", "note"}
 
 
 def read_viewer_config(path: Path) -> ViewerConfig:
     """Parse the YAML. A missing or unknown key, or an input file that does not exist, raises."""
     with open(path, "r", encoding="utf-8") as fh:
         y = YAML(typ="rt").load(fh)
-    if set(y) != set(_CONFIG_KEYS):
+    on_screen = y["on_screen"] if "on_screen" in y else {"depth_label": "depth", "note": ""}
+    if set(on_screen) != _ON_SCREEN_KEYS:
+        raise ValueError(f"{path} [on_screen]: keys {sorted(on_screen)}, expected {sorted(_ON_SCREEN_KEYS)}")
+    if set(y) - {"on_screen"} != set(_CONFIG_KEYS):
         raise ValueError(f"{path}: sections {sorted(y)}, expected {sorted(_CONFIG_KEYS)}")
     for section, keys in _CONFIG_KEYS.items():
         if set(y[section]) != keys:
@@ -131,7 +139,8 @@ def read_viewer_config(path: Path) -> ViewerConfig:
         map_margin_mm=float(d["map_margin_mm"]), map_colormap=str(d["map_colormap"]),
         grid_colormap=str(d["grid_colormap"]),
         manual_scale_hz=(float(d["manual_scale_hz"][0]), float(d["manual_scale_hz"][1])),
-        perimeter_colours=colours, window_size=(int(d["window_size"][0]), int(d["window_size"][1])))
+        perimeter_colours=colours, window_size=(int(d["window_size"][0]), int(d["window_size"][1])),
+        depth_label=str(on_screen["depth_label"]), note=str(on_screen["note"]))
 
 
 def _existing(p) -> Path:
@@ -167,6 +176,7 @@ class AxisSpec:
     tmin: float
     h: float
     n: int
+    label: str  # the axis as written on screen
 
     @property
     def unit(self) -> str:
@@ -530,7 +540,9 @@ class GroupStore:
 
     def _read_axes(self) -> None:
         df = pd.read_csv(self.config.axes_csv, float_precision="round_trip")
-        self._axes = {(r.neuron_id, r.contact_type, r.axis): AxisSpec(r.axis, float(r.tmin), float(r.h), int(r.n))
+        depth_label = self.config.depth_label
+        self._axes = {(r.neuron_id, r.contact_type, r.axis): AxisSpec(r.axis, float(r.tmin), float(r.h), int(r.n),
+                                                                      depth_label if r.axis == "depth" else r.axis)
                       for r in df.itertuples()}
         for (neuron, contact, lab), g in self._label_to_group.items():
             pair, i, j = lab.split(":")

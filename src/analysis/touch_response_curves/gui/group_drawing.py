@@ -88,7 +88,7 @@ def _grid_ticks(ax, model: GridModel) -> None:
             ax.set_xticklabels(labels, rotation=rot, fontsize=8)
         else:
             ax.set_yticklabels(labels, fontsize=8)
-        set_label(f"{spec.name} ({spec.unit}), box centre", fontsize=9)
+        set_label(f"{spec.label} ({spec.unit}), box centre", fontsize=9)
 
 
 def draw_grid(fig: Figure, model: GridModel, table: GridCellTable, value_name: str, value_label: str,
@@ -147,8 +147,7 @@ def draw_grid(fig: Figure, model: GridModel, table: GridCellTable, value_name: s
     ax.set_xlim(-.5, model.x.n - .5)
     ax.set_ylim(-.5, model.y.n - .5)
     _grid_ticks(ax, model)
-    a, b = model.pair.split("x")
-    ax.set_title(f"{model.neuron} {model.contact}: {a} × {b}\ncolour = {value_label}", fontsize=10)
+    ax.set_title(f"{model.neuron} {model.contact}: {model.x.label} × {model.y.label}\ncolour = {value_label}", fontsize=10)
     outer = Rectangle((0, 0), 1, 1, fill=False, ec=SELECT_COLOUR, lw=3.2, zorder=8, visible=False)
     inner = Rectangle((0, 0), 1, 1, fill=False, ec="white", lw=1.0, zorder=9, visible=False)
     ax.add_patch(outer)
