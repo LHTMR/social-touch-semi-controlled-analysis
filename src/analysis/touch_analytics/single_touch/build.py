@@ -14,14 +14,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from analysis.pipeline.compute_limits import HARD_MAX_WORKERS
 from analysis.touch_analytics.single_touch import table as T
 from analysis.touch_analytics.single_touch import validity as VAL
 from analysis.touch_analytics.single_touch import velocity as V
 from analysis.touch_analytics.single_touch.config import SingleTouchTableConfig
 from analysis.touch_analytics.single_touch.session_io import KEY, SessionFiles, resolve_data_root, session_files, touches_of_session
 
-MAX_WORKERS = HARD_MAX_WORKERS   # the stage checks the configured cap (compute_limits); this is the ceiling of any configuration
 BLAS_VARIABLES = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
 
 
@@ -62,8 +60,8 @@ class BuildResult:
 
 def build_table(cfg: SingleTouchTableConfig, neurons: tuple[str, ...], workers: int, data_root: Path | None = None) -> BuildResult:
     """All single touches of the given neurons (no files written)."""
-    if not 1 <= workers <= MAX_WORKERS:
-        raise ValueError(f"workers must be between 1 and {MAX_WORKERS}")
+    if workers < 1:
+        raise ValueError("workers must be >= 1 (the stage checks the configured cap, compute_limits)")
     unknown = set(neurons) - set(cfg.neurons)
     if unknown:
         raise ValueError(f"unknown neurons {sorted(unknown)}")

@@ -1152,7 +1152,7 @@ tasks:
   # Groups-of-5 feature-outcome chain (plan: groups-of-5-pipeline-port, phase 1.7).
   # Disabled by default (a full run takes about 13 hours). Every node reads
   # configs/feature_outcomes.yaml (run scope, worker cap, declared exclusions) and the step
-  # configs it names; `workers` may not exceed compute.max_workers (12) there.
+  # configs it names; `workers` may not exceed compute.max_workers (16) there.
   # ============================================================
 
   # Single-touch table of the groups-of-5 chain (rule set of the 2026-11-19 run): per single touch tap fall speed or stroke contact speed, along-normal depth, contact area and the validity flag, from the series CSVs and the Kinect data. Writes the velocity tables with it.

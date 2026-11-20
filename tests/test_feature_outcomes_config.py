@@ -25,7 +25,7 @@ def test_production_config_covers_all_units_and_has_no_suffix():
     c = FC.load_config(CONFIGS / "feature_outcomes.yaml")
     assert c.scope.is_complete and c.scope.units == c.expected.units and len(c.expected.units) == 22
     assert c.scope.output_suffix == "" and c.scope.chance_shuffles == 19
-    assert c.compute.max_workers <= 12
+    assert c.compute.max_workers == 16
     assert sum(c.expected.groups_per_unit.values()) == 1365
     assert [d.unit for d in c.expected.no_small_outline_units] == ["ST16-03 tap"] and c.expected.outline_free_outcomes == ("own__max_iff_raw_hz",)
     assert c.expected.excluded_fits == () and c.expected.skipped_grid_points == ()
@@ -65,9 +65,9 @@ def test_an_unknown_key_raises():
         parse(r)
 
 
-def test_worker_cap_above_twelve_raises():
+def test_worker_cap_below_one_raises():
     r = raw()
-    r["compute"]["max_workers"] = 13
+    r["compute"]["max_workers"] = 0
     with pytest.raises(ValueError, match="max_workers"):
         parse(r)
 

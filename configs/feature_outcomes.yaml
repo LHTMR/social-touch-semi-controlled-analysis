@@ -19,9 +19,9 @@ scope:
   chance_shuffles: 19
   output_suffix: ""
 
-# Worker cap and priority (src/analysis/pipeline/compute_limits.py). The cap is at most 12; a stage asked for more raises.
+# Worker cap and priority (src/analysis/pipeline/compute_limits.py). The cap is this value (16 = the 16 cores of the analysis machine, decision 2026-11-20); a stage asked for more raises.
 compute:
-  max_workers: 12
+  max_workers: 16
   idle_priority: true
 
 # Neuron type of every neuron (display only: colours and order on the results page).

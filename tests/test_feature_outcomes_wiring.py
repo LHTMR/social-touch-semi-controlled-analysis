@@ -51,7 +51,7 @@ def test_every_chain_node_is_in_the_dag_with_required_options(dag):
         assert node in t, node
         opts = t[node]["options"]
         assert set(opts) == {"force_processing", "config_path", "workers"}, node
-        assert isinstance(opts["workers"], int) and 1 <= opts["workers"] <= 12
+        assert isinstance(opts["workers"], int) and 1 <= opts["workers"] <= 16
         assert (ROOT / opts["config_path"]).is_file()
     DagPlan.from_tasks(t)   # acyclic, every dependency named
 

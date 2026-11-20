@@ -9,12 +9,15 @@ import pytest
 from analysis.pipeline import compute_limits as CL
 
 
-def test_hard_cap_is_twelve():
-    assert CL.HARD_MAX_WORKERS == 12
+def test_the_cap_is_a_config_value_without_a_built_in_ceiling():
+    assert not hasattr(CL, "HARD_MAX_WORKERS")
+    assert CL.ComputeLimits(max_workers=16, idle_priority=False).check_workers(16) == 16
+    with pytest.raises(ValueError, match="limit is 16"):
+        CL.ComputeLimits(max_workers=16, idle_priority=False).check_workers(17)
 
 
-@pytest.mark.parametrize("value", [0, -1, 13, 100, True, 2.5, "6", None])
-def test_max_workers_outside_1_to_12_raises(value):
+@pytest.mark.parametrize("value", [0, -1, True, 2.5, "6", None])
+def test_max_workers_that_is_not_a_positive_integer_raises(value):
     with pytest.raises(ValueError, match="max_workers"):
         CL.ComputeLimits(max_workers=value, idle_priority=False)
 

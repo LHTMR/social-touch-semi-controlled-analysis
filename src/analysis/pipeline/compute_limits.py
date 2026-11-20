@@ -1,6 +1,7 @@
 """Compute limits of the heavy stages: worker cap, Idle priority, one BLAS thread per worker.
 
-Limits come from a config (configs/feature_outcomes.yaml, block `compute`); there are no defaults. Exceeding a limit raises, nothing is clamped.
+Limits come from a config (configs/feature_outcomes.yaml, block `compute`); there are no defaults and no built-in ceiling: the cap is the configured max_workers
+(16 for the production run, the 16 cores of the analysis machine). Exceeding the configured cap raises, nothing is clamped.
 Idle priority and the switch-off of Windows power throttling are implemented for Windows only; any other platform raises when Idle priority is required
 (the stage would otherwise run silently at normal priority).
 """
@@ -11,8 +12,6 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-#: Hard ceiling on worker processes, whatever a config says (12 of the 16 cores of the analysis machine).
-HARD_MAX_WORKERS = 12
 BLAS_VARIABLES = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 _IDLE_PRIORITY_CLASS = 0x40
@@ -25,8 +24,8 @@ class ComputeLimits:
     idle_priority: bool
 
     def __post_init__(self) -> None:
-        if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int) or not 1 <= self.max_workers <= HARD_MAX_WORKERS:
-            raise ValueError(f"compute.max_workers must be an integer in 1..{HARD_MAX_WORKERS}, got {self.max_workers!r}")
+        if isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int) or self.max_workers < 1:
+            raise ValueError(f"compute.max_workers must be an integer >= 1, got {self.max_workers!r}")
         if not isinstance(self.idle_priority, bool):
             raise ValueError(f"compute.idle_priority must be true or false, got {self.idle_priority!r}")
         if self.idle_priority and sys.platform != "win32":
