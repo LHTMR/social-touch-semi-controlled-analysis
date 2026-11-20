@@ -1865,6 +1865,137 @@ def cross_touch_response_curves_flow(
     )
 
 
+# --- Groups-of-5 feature-outcome chain (analysis.feature_outcomes) ---
+
+#: DAG node -> (module, function) of the chain. Every node reads the run config named in its `config_path` option and its `workers` option (both required).
+FEATURE_OUTCOME_NODES: Dict[str, Tuple[str, str]] = {
+    "touch_build_touch_table": ("analysis.feature_outcomes.stages", "run_table"),
+    "spatial_build_global_rf": ("analysis.feature_outcomes.stages", "run_global_rf"),
+    "cross_feature_outcomes_inputs": ("analysis.feature_outcomes.stages", "run_inputs"),
+    "cross_search_groups": ("analysis.feature_outcomes.stages", "run_search"),
+    "cross_build_group_maps": ("analysis.feature_outcomes.stages", "run_maps"),
+    "cross_build_group_outcomes": ("analysis.feature_outcomes.stages", "run_outcomes"),
+    "cross_fit_equations": ("analysis.feature_outcomes.fits", "run_fits"),
+    "cross_test_chance": ("analysis.feature_outcomes.fits", "run_chance"),
+    "cross_collect_feature_outcomes": ("analysis.feature_outcomes.collect", "run_collect"),
+    "cross_verify_feature_outcomes": ("analysis.feature_outcomes.verify", "run_verify"),
+    "cross_report_feature_outcomes": ("analysis.feature_outcomes.report_page", "run_report"),
+}
+
+
+def _run_feature_outcome_node(node: str, input_items: List[Tuple[Path, Path]], config_path: Optional[str], workers: Optional[int],
+                              force_processing: bool) -> List[Path]:
+    """Run one node of the chain. No default for config_path and workers: an option missing in the DAG config raises. The output folder is under the
+    database root of the first input item; the node reads nothing from the other items."""
+    import importlib
+
+    if not input_items:
+        raise ValueError(f"{node}: no input item; the task was scheduled with nothing upstream.")
+    if config_path is None or workers is None:
+        raise ValueError(f"{node}: options 'config_path' and 'workers' are required in the DAG config.")
+    resolved = Path(config_path)
+    if not resolved.is_absolute():
+        resolved = Path(__file__).resolve().parents[1] / resolved
+    module, function = FEATURE_OUTCOME_NODES[node]
+    runner = getattr(importlib.import_module(module), function)
+    return [Path(runner(resolved, Path(input_items[0][1]), workers, force_processing))]
+
+
+@flow(name="touch_build_touch_table")
+def touch_build_touch_table_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                 force_processing: bool = False) -> List[Path]:
+    """Single-touch table into '4_analysed/0_foundation/30_build_touch_table'."""
+    return _run_feature_outcome_node("touch_build_touch_table", input_items, config_path, workers, force_processing)
+
+
+@flow(name="spatial_build_global_rf")
+def spatial_build_global_rf_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                 force_processing: bool = False) -> List[Path]:
+    """Small / large contact outlines into '4_analysed/2_spatial/70_build_global_rf'."""
+    return _run_feature_outcome_node("spatial_build_global_rf", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_feature_outcomes_inputs")
+def cross_feature_outcomes_inputs_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                       force_processing: bool = False) -> List[Path]:
+    """inputs_manifest.json into '4_analysed/4_cross/40_feature_outcomes_inputs'."""
+    return _run_feature_outcome_node("cross_feature_outcomes_inputs", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_search_groups")
+def cross_search_groups_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                             force_processing: bool = False) -> List[Path]:
+    """Groups of 5 single touches into '4_analysed/4_cross/50_search_groups'."""
+    return _run_feature_outcome_node("cross_search_groups", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_build_group_maps")
+def cross_build_group_maps_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                force_processing: bool = False) -> List[Path]:
+    """Group maps into '4_analysed/4_cross/60_build_group_maps'."""
+    return _run_feature_outcome_node("cross_build_group_maps", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_build_group_outcomes")
+def cross_build_group_outcomes_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                    force_processing: bool = False) -> List[Path]:
+    """Group outlines and outcomes into '4_analysed/4_cross/70_build_group_outcomes'."""
+    return _run_feature_outcome_node("cross_build_group_outcomes", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_fit_equations")
+def cross_fit_equations_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                             force_processing: bool = False) -> List[Path]:
+    """Equation fits into '4_analysed/4_cross/80_fit_equations'."""
+    return _run_feature_outcome_node("cross_fit_equations", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_test_chance")
+def cross_test_chance_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                           force_processing: bool = False) -> List[Path]:
+    """Chance test into '4_analysed/4_cross/90_test_chance'."""
+    return _run_feature_outcome_node("cross_test_chance", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_collect_feature_outcomes")
+def cross_collect_feature_outcomes_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                        force_processing: bool = False) -> List[Path]:
+    """Combined tables into '4_analysed/4_cross/95_collect_feature_outcomes'."""
+    return _run_feature_outcome_node("cross_collect_feature_outcomes", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_verify_feature_outcomes")
+def cross_verify_feature_outcomes_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                       force_processing: bool = False) -> List[Path]:
+    """verify.json into '4_analysed/4_cross/96_verify_feature_outcomes'."""
+    return _run_feature_outcome_node("cross_verify_feature_outcomes", input_items, config_path, workers, force_processing)
+
+
+@flow(name="cross_report_feature_outcomes")
+def cross_report_feature_outcomes_flow(input_items: List[Tuple[Path, Path]], config_path: Optional[str] = None, workers: Optional[int] = None,
+                                       force_processing: bool = False) -> List[Path]:
+    """Offline results page into '4_analysed/4_cross/97_report_feature_outcomes'."""
+    return _run_feature_outcome_node("cross_report_feature_outcomes", input_items, config_path, workers, force_processing)
+
+
+FEATURE_OUTCOME_FLOWS = {
+    "touch_build_touch_table": touch_build_touch_table_flow,
+    "spatial_build_global_rf": spatial_build_global_rf_flow,
+    "cross_feature_outcomes_inputs": cross_feature_outcomes_inputs_flow,
+    "cross_search_groups": cross_search_groups_flow,
+    "cross_build_group_maps": cross_build_group_maps_flow,
+    "cross_build_group_outcomes": cross_build_group_outcomes_flow,
+    "cross_fit_equations": cross_fit_equations_flow,
+    "cross_test_chance": cross_test_chance_flow,
+    "cross_collect_feature_outcomes": cross_collect_feature_outcomes_flow,
+    "cross_verify_feature_outcomes": cross_verify_feature_outcomes_flow,
+    "cross_report_feature_outcomes": cross_report_feature_outcomes_flow,
+}
+if set(FEATURE_OUTCOME_FLOWS) != set(FEATURE_OUTCOME_NODES):
+    raise RuntimeError("FEATURE_OUTCOME_FLOWS and FEATURE_OUTCOME_NODES name different nodes")
+
+
+
 #: Stages of the RF driver analysis, in the order they depend on each other.
 RF_DRIVER_STAGES: Tuple[str, ...] = (
     "location", "descriptors", "descriptive", "neurons", "iff_statistics", "stationarity", "figures", "sensitivity",
@@ -2565,6 +2696,15 @@ def _build_pipeline_stages(dag_handler: DagConfigHandler, items_to_process) -> l
                 "config_path": _required_option("cross_touch_response_curves", "config_path"),
             },
         },
+        # No fallback values: an option absent from the DAG config reaches the flow as None and raises there.
+        *(
+            {
+                "name": node,
+                "func": FEATURE_OUTCOME_FLOWS[node],
+                "params": (lambda node=node: {key: dag_handler.get_task_options(node).get(key) for key in ("config_path", "workers")}),
+            }
+            for node in FEATURE_OUTCOME_FLOWS
+        ),
         {
             "name": "cross_rf_drivers",
             "func": cross_rf_drivers_flow,
