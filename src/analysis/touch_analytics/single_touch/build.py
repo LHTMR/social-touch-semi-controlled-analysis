@@ -16,6 +16,7 @@ import pandas as pd
 
 from analysis.pipeline.compute_limits import HARD_MAX_WORKERS
 from analysis.touch_analytics.single_touch import table as T
+from analysis.touch_analytics.single_touch import validity as VAL
 from analysis.touch_analytics.single_touch import velocity as V
 from analysis.touch_analytics.single_touch.config import SingleTouchTableConfig
 from analysis.touch_analytics.single_touch.session_io import KEY, SessionFiles, resolve_data_root, session_files, touches_of_session
@@ -53,6 +54,7 @@ def session_job(args: tuple[SingleTouchTableConfig, SessionFiles, pd.DataFrame])
 @dataclass(frozen=True)
 class BuildResult:
     table: pd.DataFrame           # every single touch, with the 'valid' flag
+    invalid: pd.DataFrame         # the invalid single touches with their reason (validity.LIST_COLUMNS)
     taps: pd.DataFrame
     strokes: pd.DataFrame
     written: dict                 # name -> (path, sha256)
@@ -67,7 +69,7 @@ def build_table(cfg: SingleTouchTableConfig, neurons: tuple[str, ...], workers: 
         raise ValueError(f"unknown neurons {sorted(unknown)}")
     root = data_root if data_root is not None else resolve_data_root(cfg)
     files = [session_files(cfg, root, n) for n in neurons]
-    touches, frozen = T.select_single_touches(cfg, pd.concat([touches_of_session(cfg, f) for f in files], ignore_index=True))   # cheap, before any heavy work
+    touches, frozen, unfrozen = T.select_single_touches(cfg, pd.concat([touches_of_session(cfg, f) for f in files], ignore_index=True))   # cheap, before any heavy work
     jobs = [(cfg, f, touches[touches.neuron_id == f.neuron].reset_index(drop=True)) for f in files]
     for v in BLAS_VARIABLES:
         os.environ[v] = "1"   # inherited by the spawned workers before numpy loads its BLAS
@@ -82,9 +84,16 @@ def build_table(cfg: SingleTouchTableConfig, neurons: tuple[str, ...], workers: 
     t = t.merge(taps[["touch_id", "tap_fall_speed"]], on="touch_id", how="left", validate="one_to_one")
     t = t.merge(strokes[["touch_id", "stroke_contact_speed"]], on="touch_id", how="left", validate="one_to_one")
     t = t.merge(frozen[["touch_id", *cfg.frozen_touch_list.carried_columns]], on="touch_id", how="left", validate="one_to_one")
-    t["valid"] = T.valid_legacy(t, cfg.validity_rule)
+    if cfg.validity_rule != "depth_area_velocity_above_zero":
+        raise ValueError(f"validity_rule {cfg.validity_rule!r} is not implemented")
     t = t.sort_values(["neuron_id", "contact_type", "touch"], kind="stable").reset_index(drop=True)
-    return BuildResult(t, taps, strokes, {})
+    t["valid"] = VAL.valid_single_touch(t)
+    invalid = VAL.invalid_single_touches(t)
+    # single touches the frozen list of the 2026-11-19 run does not hold (the four taps without any contact row) are in the table only because the rule removes them
+    leaked = t[t.touch_id.isin(unfrozen) & t.valid].touch_id.tolist()
+    if leaked:
+        raise ValueError(f"single touches that are not in the frozen list but pass the validity rule: {leaked}")
+    return BuildResult(t, invalid, taps, strokes, {})
 
 
 def check_counts(cfg: SingleTouchTableConfig, table: pd.DataFrame) -> None:
@@ -93,6 +102,9 @@ def check_counts(cfg: SingleTouchTableConfig, table: pd.DataFrame) -> None:
         got = int((table.contact_type == g).sum())
         if got != n:
             raise ValueError(f"{got} {g} single touches, expected {n}")
+    got_invalid = VAL.count_by_reason(VAL.invalid_single_touches(table))
+    if got_invalid != cfg.expected.invalid_by_reason:
+        raise ValueError(f"invalid single touches by contact type and reason {got_invalid}, expected {cfg.expected.invalid_by_reason}")
     for neuron, counts in cfg.expected.valid_by_neuron_and_contact_type.items():
         for g, n in counts.items():
             got = int(((table.neuron_id == neuron) & (table.contact_type == g) & table.valid).sum())
@@ -139,6 +151,8 @@ def build_tables(cfg: SingleTouchTableConfig, out_dir: Path, workers: int, data_
                "touch_table_all": out_dir / "touch_table_all.csv"}
     frames = {"per_tap_fall_speed": res.taps.sort_values(["neuron_id", "touch"]), "per_stroke_contact_speed": res.strokes.sort_values(["neuron_id", "touch"]),
               "touch_table_all": res.table}
+    written["invalid_single_touches"] = out_dir / "invalid_single_touches.csv"
+    frames["invalid_single_touches"] = res.invalid
     out = {k: (p, _write_with_sha(frames[k], p)) for k, p in written.items()}
     for x in cfg.exports:
         part = res.table[res.table.neuron_id.isin(x.neurons)]
@@ -147,4 +161,4 @@ def build_tables(cfg: SingleTouchTableConfig, out_dir: Path, workers: int, data_
         if x.valid_only:
             part = part[part.valid]
         out[x.name] = (out_dir / x.file, _write_with_sha(part[list(x.columns)], out_dir / x.file))
-    return BuildResult(res.table, res.taps, res.strokes, out)
+    return BuildResult(res.table, res.invalid, res.taps, res.strokes, out)

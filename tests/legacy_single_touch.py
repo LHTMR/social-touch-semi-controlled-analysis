@@ -9,11 +9,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from analysis.touch_analytics.single_touch import table as T
+from analysis.touch_analytics.single_touch import validity as VAL
 from analysis.touch_analytics.single_touch.config import SingleTouchTableConfig
 from analysis.touch_analytics.single_touch.session_io import KEY, read_csv, session_files
 
-LEGACY_VALIDITY_RULE = "legacy_depth_area_velocity_above_zero"
 
 
 def legacy_all_rows_means(series_csv) -> pd.DataFrame:
@@ -34,5 +33,6 @@ def legacy_table(cfg: SingleTouchTableConfig, data_root, built_all: pd.DataFrame
         mine = built_all[built_all.neuron_id == neuron].drop(columns=["touch_depth", "touch_depth_along_normal", "touch_area"])
         parts.append(mine.merge(legacy_all_rows_means(files.series), on=KEY, how="left", validate="one_to_one"))
     t = pd.concat(parts, ignore_index=True).sort_values(["neuron_id", "contact_type", "touch"], kind="stable").reset_index(drop=True)
-    t["valid"] = (t.touch_depth_along_normal > 0) & (t.touch_area > 0) & (T.velocity_of(t) > 0)
+    # the legacy expression: depth along the normal, area and velocity above 0, a missing number is not above 0 (production: validity.valid_single_touch)
+    t["valid"] = (t.touch_depth_along_normal > 0) & (t.touch_area > 0) & (VAL.velocity_of(t) > 0)
     return t

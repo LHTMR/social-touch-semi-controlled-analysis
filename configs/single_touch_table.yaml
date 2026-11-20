@@ -16,8 +16,7 @@ stroke_gesture_types: [stroke_distal, stroke_proximal]
 # Plan phase 3: depth and area means of a single touch run over its contact rows only (contact_area > 0); the only allowed value. The 2026-11-19 run used every
 # 1 kHz row (no-contact rows included); that behaviour is no longer implemented, tests/legacy_single_touch.py rebuilds it to prove the phase-1 equivalence.
 depth_area_mean_rows: contact_rows
-# LEGACY validity expression of the 2026-11-19 run; plan phase 4 replaces it.
-validity_rule: legacy_depth_area_velocity_above_zero  # depth along normal > 0 and area > 0 and velocity > 0; a missing number makes the single touch invalid
+validity_rule: depth_area_velocity_above_zero         # plan phase 4, the only allowed value: depth along the normal > 0 and area > 0 and velocity > 0 (tap fall speed / stroke contact speed); a missing number is an invalid single touch with its own reason, listed in invalid_single_touches.csv
 
 # Tap fall speed (sandbox fs1_fall_speed.py).
 tap_fall_speed:
@@ -45,21 +44,24 @@ frozen_touch_list:
   path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv
   carried_columns: [source, own__max_iff_raw_hz]
 
-# Summary rows of a tap / stroke type that are NOT single touches of the 2026-11-19 table (the frozen list above does not hold them). Listed one by one: the
-# builder raises when a summary row is missing from the frozen list without being listed here, or when a listed row is in the frozen list.
+# Summary rows of a tap / stroke type that are NOT single touches of the table and are left out of it (plan phase 4: only what the validity rule cannot decide). Listed one
+# by one: the builder raises when a listed row is in the frozen list of the 2026-11-19 run or is not a summary row. Summary rows that the frozen list does not hold and that are
+# not listed here (the four taps ST13-03_tap_16, ST13-03_tap_21, ST14-04_tap_12, ST16-05_tap_1156 have no contact row at all) stay in the table and the builder raises unless the
+# validity rule finds them invalid (reason no_contact_rows).
 excluded_single_touches:
-  - {touch_id: ST13-03_tap_16, reason: "no contact row at all (contact_area 0 on every row), cannot be valid"}
-  - {touch_id: ST13-03_tap_21, reason: "no contact row at all (contact_area 0 on every row), cannot be valid"}
-  - {touch_id: ST14-04_tap_12, reason: "no contact row at all (contact_area 0 on every row), cannot be valid"}
-  - {touch_id: ST16-05_tap_1156, reason: "no contact row at all (contact_area 0 on every row), cannot be valid"}
   - {touch_id: ST18-01_stroke_1254, reason: "not a stroke of the frozen list (the original scan classified it as stroke_unknown); the reprocessed scan gives it contact"}
 
 # Counts the builder asserts (any difference raises, so a human decides).
 expected:
-  touches: {tap: 2581, stroke: 4575}
+  touches: {tap: 2585, stroke: 4575}                # every tap / stroke row of the summaries except the excluded list; valid and invalid
   valid_by_neuron_and_contact_type:
     ST18-01: {tap: 548, stroke: 1285}
   valid_total: 7145
+  # Invalid single touches by contact type and first applicable reason (validity.INVALID_REASONS; complete runs only). The five taps without contact rows are the four
+  # that the frozen list of the 2026-11-19 run does not hold plus ST18-01_tap_57; velocity_missing: strokes / a tap with fewer than 2 genuine contact frames or no fall.
+  invalid_by_reason:
+    tap:    {no_contact_rows: 5, depth_missing: 0, depth_not_positive: 0, area_missing: 0, area_not_positive: 0, velocity_missing: 1, velocity_not_positive: 0}
+    stroke: {no_contact_rows: 0, depth_missing: 0, depth_not_positive: 0, area_missing: 0, area_not_positive: 0, velocity_missing: 9, velocity_not_positive: 0}
 
 # Files written by build_tables, in the output folder. Rows are sorted by neuron_id, contact_type, touch.
 exports:

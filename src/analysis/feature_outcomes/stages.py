@@ -25,6 +25,7 @@ from analysis.receptive_field_mapping.groups import frozen_inputs as FI
 from analysis.receptive_field_mapping.groups import map_stage as MS
 from analysis.receptive_field_mapping.groups import outcome_stage as OS
 from analysis.receptive_field_mapping.groups import search_stage as SST
+from analysis.touch_analytics.single_touch import validity as VAL
 from analysis.touch_analytics.single_touch.build import build_tables
 from analysis.touch_analytics.single_touch.session_io import resolve_data_root, session_files
 
@@ -73,7 +74,7 @@ def run_table(cfg_path: str | Path, database_path: Path, workers: int, force: bo
     t = res.table
     SS.finish(folders.table, key, {
         "scope_neurons": list(cfg.scope.neurons), "complete": full, "seconds": round(time.time() - t0, 1),
-        "single_touches": int(len(t)), "valid": int(t.valid.sum()),
+        "single_touches": int(len(t)), "valid": int(t.valid.sum()), "invalid_by_contact_type_and_reason": VAL.count_by_reason(res.invalid),
         "by_neuron_and_contact": {f"{n} {c}": {"single_touches": int(len(d)), "valid": int(d.valid.sum())} for (n, c), d in t.groupby(["neuron_id", "contact_type"])},
         "excluded_single_touches": [{"touch_id": x.touch_id, "reason": x.reason} for x in steps.table.excluded_single_touches if x.touch_id.split("_")[0] in cfg.scope.neurons],
         "files_sha256": {Path(v[0]).name: v[1] for v in res.written.values()}})

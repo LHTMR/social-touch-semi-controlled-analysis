@@ -132,7 +132,7 @@ def test_st1801_equals_the_frozen_reprocessed_table(built, legacy, tmp_path):
 
 
 def test_legacy_totals_and_validity_counts(legacy):
-    assert len(legacy) == 7156 and int(legacy.valid.sum()) == 7145
+    assert len(legacy) == 7160 and int(legacy.valid.sum()) == 7145         # 7156 single touches of the frozen list plus the four taps without any contact row
     assert legacy[legacy.valid].groupby("contact_type").size().to_dict() == {"stroke": 4566, "tap": 2579}
 
 
@@ -140,7 +140,7 @@ def test_totals_and_contact_row_effect(built, legacy):
     """Contact-row means against the legacy all-rows means: same single touches, the valid set and the area change as the plan's phase 3 expects."""
     t = read(built / "touch_table_all.csv")
     cfg = load_config(CONFIG_PATH)
-    assert len(t) == 7156 and t.touch_id.tolist() == legacy.touch_id.tolist()
+    assert len(t) == 7160 and t.touch_id.tolist() == legacy.touch_id.tolist()
     assert int(t.valid.sum()) == cfg.expected.valid_total
     both = t.valid & legacy.valid
     assert (t.loc[both, "touch_area"] >= legacy.loc[both, "touch_area"] - 1e-9).all()      # dropping zero rows can only raise a mean of non-negative numbers

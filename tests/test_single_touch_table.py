@@ -1,4 +1,4 @@
-"""Unit tests of the single-touch table builder (block 1): config, depth and area means over contact rows, legacy validity, tap fall speed, stroke contact speed."""
+"""Unit tests of the single-touch table builder (block 1): config, depth and area means over contact rows, selection of single touches, tap fall speed, stroke contact speed."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,6 +10,7 @@ from ruamel.yaml import YAML
 from scipy.signal import butter
 
 from analysis.touch_analytics.single_touch import table as T
+from analysis.touch_analytics.single_touch import validity as VAL
 from analysis.touch_analytics.single_touch import velocity as V
 from analysis.touch_analytics.single_touch.config import StrokeContactSpeedConfig, TapFallSpeedConfig, load_config, parse_config
 from analysis.touch_analytics.single_touch.session_io import SessionFiles, touches_of_session
@@ -27,9 +28,9 @@ def raw_config() -> dict:
 def test_config_loads_and_marks_legacy_behaviour():
     cfg = load_config(CONFIG_PATH)
     assert cfg.depth_area_mean_rows == "contact_rows"
-    assert cfg.validity_rule == "legacy_depth_area_velocity_above_zero"
+    assert cfg.validity_rule == "depth_area_velocity_above_zero"
     assert len(cfg.neurons) == 11
-    assert cfg.expected.touches == {"tap": 2581, "stroke": 4575}
+    assert cfg.expected.touches == {"tap": 2585, "stroke": 4575}
 
 
 @pytest.mark.parametrize("mutate", [
@@ -38,6 +39,8 @@ def test_config_loads_and_marks_legacy_behaviour():
     lambda r: r.update(depth_area_mean_rows="contact_rows_only"),
     lambda r: r.update(depth_area_mean_rows="all_rows_legacy"),
     lambda r: r.update(validity_rule="strict"),
+    lambda r: r.update(validity_rule="legacy_depth_area_velocity_above_zero"),
+    lambda r: r["expected"]["invalid_by_reason"]["tap"].pop("no_contact_rows"),
     lambda r: r["tap_fall_speed"].update(cutoff_hz=15.0),
     lambda r: r["normal"].update(min_points=True),
     lambda r: r["exports"][0].update(neurons=["ST99-99"]),
@@ -89,9 +92,10 @@ def test_depth_area_single_touch_without_contact_rows_has_no_depth_and_no_area(t
     per = T.depth_area(write_session(tmp_path), "contact_rows").set_index("single_touch_id")
     assert per.loc[3, "n_contact_rows"] == 0 and per.loc[3, "n_contact_frames"] == 0
     assert per.loc[3, ["touch_depth", "touch_depth_along_normal", "touch_area"]].isna().all()   # undefined, not 0
-    # such a single touch cannot be valid under the (legacy) validity expression: NaN is not above 0
-    t = per.loc[[3]].assign(contact_type="tap", tap_fall_speed=5.0, stroke_contact_speed=np.nan)
-    assert T.valid_legacy(t, "legacy_depth_area_velocity_above_zero").tolist() == [False]
+    # such a single touch is invalid with the reason no_contact_rows, whatever its velocity
+    t = per.loc[[3]].reset_index().assign(touch_id="x", contact_type="tap", tap_fall_speed=5.0, stroke_contact_speed=np.nan)
+    assert VAL.valid_single_touch(t).tolist() == [False]
+    assert VAL.invalid_single_touches(t.assign(neuron_id="n", touch=0)).reason.tolist() == ["no_contact_rows"]
 
 
 def test_depth_area_unknown_rule_raises(tmp_path):
@@ -143,14 +147,16 @@ def _summary_touches(ids):
 def test_select_single_touches_drops_listed_exclusion(tmp_path):
     cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
     ids = ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]
-    kept, frozen = T.select_single_touches(cfg, _summary_touches(ids))
-    assert kept.touch_id.tolist() == ids[:2] and len(frozen) == 2
+    kept, frozen, unfrozen = T.select_single_touches(cfg, _summary_touches(ids))
+    assert kept.touch_id.tolist() == ids[:2] and len(frozen) == 2 and unfrozen == []
 
 
-def test_select_single_touches_raises_on_unlisted_extra_summary_row(tmp_path):
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0"])
-    with pytest.raises(ValueError, match="missing from the frozen list"):
-        T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]))
+def test_select_single_touches_keeps_an_unlisted_extra_summary_row_for_the_validity_rule(tmp_path):
+    # tap_3 is neither in the frozen list nor excluded: it stays in the table and is returned so that the builder can demand that the rule finds it invalid
+    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
+    ids = ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2", "ST00-01_tap_3"]
+    kept, frozen, unfrozen = T.select_single_touches(cfg, _summary_touches(ids))
+    assert kept.touch_id.tolist() == ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_3"] and unfrozen == ["ST00-01_tap_3"]
 
 
 def test_select_single_touches_raises_when_listed_row_is_in_the_frozen_list(tmp_path):
@@ -159,36 +165,23 @@ def test_select_single_touches_raises_when_listed_row_is_in_the_frozen_list(tmp_
         T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]))
 
 
+def test_select_single_touches_raises_when_listed_row_is_not_a_summary_row(tmp_path):
+    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
+    with pytest.raises(ValueError, match="listed as excluded"):
+        T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1"]))      # ST00-01_tap_2 is listed but absent
+
+
 def test_select_single_touches_raises_when_frozen_touch_is_not_in_the_summaries(tmp_path):
     cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_9"])
     with pytest.raises(ValueError, match="in the frozen list but not"):
         T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]))
 
 
-def test_valid_legacy_truth_table():
-    rule = "legacy_depth_area_velocity_above_zero"
-    rows = []
-    for ct in ("tap", "stroke"):
-        for depth in (1.0, 0.0, np.nan):
-            for area in (1.0, 0.0):
-                for vel in (1.0, 0.0, np.nan):
-                    rows.append(dict(contact_type=ct, touch_depth_along_normal=depth, touch_area=area,
-                                     tap_fall_speed=vel if ct == "tap" else np.nan, stroke_contact_speed=vel if ct == "stroke" else np.nan))
-    t = pd.DataFrame(rows)
-    expected = (t.touch_depth_along_normal.fillna(0) > 0) & (t.touch_area > 0) & (t.tap_fall_speed.fillna(t.stroke_contact_speed).fillna(0) > 0)
-    assert T.valid_legacy(t, rule).tolist() == expected.tolist()
-    assert int(expected.sum()) == 2
-
-
-def test_velocity_of_raises_on_other_contact_type_velocity():
-    t = pd.DataFrame(dict(contact_type=["tap"], tap_fall_speed=[1.0], stroke_contact_speed=[2.0]))
-    with pytest.raises(ValueError):
-        T.velocity_of(t)
-
-
-def test_valid_legacy_unknown_rule_raises():
-    with pytest.raises(ValueError, match="not implemented"):
-        T.valid_legacy(pd.DataFrame(), "strict")
+def test_the_four_no_contact_taps_are_not_excluded_by_the_config_but_the_reprocessed_stroke_is():
+    cfg = load_config(CONFIG_PATH)
+    assert [x.touch_id for x in cfg.excluded_single_touches] == ["ST18-01_stroke_1254"]
+    assert cfg.validity_rule == "depth_area_velocity_above_zero"
+    assert cfg.expected.invalid_by_reason["tap"]["no_contact_rows"] == 5
 
 
 # ---------------------------------------------------------------- tap fall speed

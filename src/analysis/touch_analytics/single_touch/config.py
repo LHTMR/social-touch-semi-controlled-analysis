@@ -10,8 +10,10 @@ from typing import Any, Mapping
 
 from ruamel.yaml import YAML
 
+from analysis.touch_analytics.single_touch.validity import INVALID_REASONS
+
 DEPTH_AREA_RULES = ("contact_rows",)
-VALIDITY_RULES = ("legacy_depth_area_velocity_above_zero",)
+VALIDITY_RULES = ("depth_area_velocity_above_zero",)
 CONTACT_TYPES = ("tap", "stroke")
 
 
@@ -55,6 +57,7 @@ class Expected:
     touches: dict
     valid_by_neuron_and_contact_type: dict
     valid_total: int
+    invalid_by_reason: dict      # contact type -> reason -> number of invalid single touches (first reason of each), complete runs only
 
 
 @dataclass(frozen=True)
@@ -167,7 +170,13 @@ def parse_config(raw: Mapping[str, Any]) -> SingleTouchTableConfig:
     if len({x.touch_id for x in excluded}) != len(excluded):
         raise ValueError("excluded_single_touches holds a duplicate touch_id")
     e = raw["expected"]
-    _keys(e, {"touches", "valid_by_neuron_and_contact_type", "valid_total"}, "expected")
+    _keys(e, {"touches", "valid_by_neuron_and_contact_type", "valid_total", "invalid_by_reason"}, "expected")
+    inv = e["invalid_by_reason"]
+    _keys(inv, set(CONTACT_TYPES), "expected.invalid_by_reason")
+    invalid = {g: {} for g in CONTACT_TYPES}
+    for g in CONTACT_TYPES:
+        _keys(inv[g], set(INVALID_REASONS), f"expected.invalid_by_reason.{g}")
+        invalid[g] = {r: _int(inv[g][r], f"expected.invalid_by_reason.{g}.{r}", 0) for r in INVALID_REASONS}
     vb = e["valid_by_neuron_and_contact_type"]
     if not isinstance(vb, Mapping):
         raise ValueError("expected.valid_by_neuron_and_contact_type must be a mapping")
@@ -175,7 +184,7 @@ def parse_config(raw: Mapping[str, Any]) -> SingleTouchTableConfig:
         if k not in neurons:
             raise ValueError(f"expected.valid_by_neuron_and_contact_type names unknown neuron {k!r}")
     expected = Expected(_counts(e["touches"], "expected.touches"), {k: _counts(v, f"expected.valid_by_neuron_and_contact_type.{k}") for k, v in vb.items()},
-                        _int(e["valid_total"], "expected.valid_total", 1))
+                        _int(e["valid_total"], "expected.valid_total", 1), invalid)
     ex = raw["exports"]
     if not isinstance(ex, list) or not ex:
         raise ValueError("exports must be a non-empty list")
