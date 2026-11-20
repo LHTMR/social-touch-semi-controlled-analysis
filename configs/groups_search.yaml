@@ -9,12 +9,32 @@ spread_limits:                   # largest allowed max - min inside one group
 search_steps: 50000              # fixed number of ruin-and-recreate steps (stops early when the upper bound is reached)
 seed_rule: sha256_first8_big_endian   # seed = int of the first 8 bytes of sha256("<neuron>|<contact type>"), big endian
 
-# Phase 1 only: the two frozen input tables of the 2026-11-19 run (removed when the repo builds the table, plan phase 6).
+# Where the single touches of the units come from (plan phase 3): the single-touch table the repo's own table stage wrote (touch_table_all.csv of the run, its
+# 'valid' column decides). expected_valid_by_unit: valid single touches of every unit of a complete run; a unit present in the table must equal its entry.
+# (The two frozen tables of the 2026-11-19 run stay available as configs/legacy/groups_search_2026-11-19.yaml for the phase-1 equivalence tests.)
 inputs:
-  frozen_table_old: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/inputs/touch_table_depth_along_normal_7145.csv
-  frozen_table_st1801: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/inputs/touch_table_valid_ST18-01.csv
-  reprocessed_neuron: ST18-01      # taken from frozen_table_st1801; its rows in frozen_table_old are dropped
-  expected_valid_old_table: 7145
-  expected_valid_st1801: {tap: 548, stroke: 1285}
-  expected_units: 22
-  expected_valid_total: 7145
+  table_source: repo_built
+  reprocessed_neuron: ST18-01      # its single-touch maps and raw maxima come from the reprocessed scan (removed with the old / new branch in plan phase 6)
+  expected_valid_by_unit:
+    "ST13-01 stroke": 264
+    "ST13-01 tap": 300
+    "ST13-02 stroke": 186
+    "ST13-02 tap": 76
+    "ST13-03 stroke": 148
+    "ST13-03 tap": 178
+    "ST14-01 stroke": 91
+    "ST14-01 tap": 151
+    "ST14-02 stroke": 530
+    "ST14-02 tap": 218
+    "ST14-04 stroke": 34
+    "ST14-04 tap": 100
+    "ST16-02 stroke": 509
+    "ST16-02 tap": 246
+    "ST16-03 stroke": 52
+    "ST16-03 tap": 36
+    "ST16-05 stroke": 1329
+    "ST16-05 tap": 651
+    "ST18-01 stroke": 1285
+    "ST18-01 tap": 548
+    "ST18-04 stroke": 138
+    "ST18-04 tap": 75

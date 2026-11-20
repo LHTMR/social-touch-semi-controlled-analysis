@@ -22,6 +22,7 @@ from analysis.feature_outcomes.common import StageFolders, StepConfigs, folders_
 from analysis.feature_outcomes.config import FeatureOutcomesConfig, load_config
 from analysis.pipeline import stage_state as SS
 from analysis.receptive_field_mapping.groups import frozen_inputs as FI
+from analysis.receptive_field_mapping.groups.config import TABLE_SOURCE_REPO
 from analysis.receptive_field_mapping.groups import outcome_stage as OS
 from analysis.receptive_field_mapping.groups import search as K
 
@@ -167,6 +168,23 @@ def check_refits(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, fol
     return done
 
 
+def check_table(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, folders: StageFolders) -> dict:
+    """Frozen table source (LEGACY): the repo-built table equals the frozen tables. Repo table source: the table the later stages read is the one the table
+    stage wrote, and its valid single touches per unit equal inputs.expected_valid_by_unit."""
+    if steps.search.inputs.table_source != TABLE_SOURCE_REPO:
+        return check_table_against_frozen(chk, cfg, steps, folders)
+    built = pd.read_csv(folders.table / "touch_table_all.csv", float_precision="round_trip")
+    chk(steps.search.inputs.repo_table == folders.table / "touch_table_all.csv", "the later stages do not read the table of this run")
+    expected = steps.search.inputs.expected_valid_by_unit
+    report = {}
+    for neuron in cfg.scope.neurons:
+        for contact in ("tap", "stroke"):
+            n = int(((built.neuron_id == neuron) & (built.contact_type == contact) & built.valid.astype(bool)).sum())
+            chk(n == expected[f"{neuron} {contact}"], f"{neuron} {contact}: {n} valid single touches in the table, expected {expected[f'{neuron} {contact}']}")
+            report[f"{neuron} {contact}"] = n
+    return report
+
+
 def check_table_against_frozen(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, folders: StageFolders) -> dict:
     """The repo-built single-touch table equals the frozen tables the later stages read (valid rows, same ids, numbers to rtol 1e-9)."""
     built = pd.read_csv(folders.table / "touch_table_all.csv", float_precision="round_trip")
@@ -211,7 +229,8 @@ def check_inputs(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, fol
 
 def run_verify(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     key = key_of("cross_verify_feature_outcomes", config=cfg.text_sha256, collect=SS.read_info(folders.collect)["input_key"])
     if SS.begin(folders.verify, key, force) is SS.Decision.SKIP:
         print(f"[cross_verify_feature_outcomes] up to date: {folders.verify}", flush=True)
@@ -223,7 +242,7 @@ def run_verify(cfg_path: str | Path, database_path: Path, workers: int, force: b
                            "chance_shuffles_complete_run": steps.equation.chance_test.n_shuffles}}
     rep["stage_keys"] = check_stage_hashes(chk, folders)
     rep["inputs"] = check_inputs(chk, cfg, steps, folders)
-    rep["single_touch_table_vs_frozen"] = check_table_against_frozen(chk, cfg, steps, folders)
+    rep["single_touch_table"] = check_table(chk, cfg, steps, folders)
     groups = read_groups(folders.search)
     out = pd.read_csv(folders.outcomes / "group_outcomes.csv")
     rep["groups_per_unit"] = check_groups(chk, cfg, steps, folders, groups)

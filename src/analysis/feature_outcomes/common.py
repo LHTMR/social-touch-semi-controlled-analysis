@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -14,7 +14,7 @@ from analysis.feature_outcomes.config import FeatureOutcomesConfig
 from analysis.pipeline import output_dirs as OD
 from analysis.pipeline.stage_state import canonical_hash, file_sha256
 from analysis.receptive_field_mapping.global_rf.config import GlobalRfConfig, load_config as load_global_config
-from analysis.receptive_field_mapping.groups.config import GroupsSearchConfig, load_config as load_search_config
+from analysis.receptive_field_mapping.groups.config import TABLE_SOURCE_REPO, GroupsSearchConfig, load_config as load_search_config, with_repo_table
 from analysis.receptive_field_mapping.groups.map_config import GroupMapConfig, load_config as load_map_config
 from analysis.receptive_field_mapping.groups.outcome_config import GroupOutcomesConfig, load_config as load_outcome_config
 from analysis.touch_analytics.single_touch.config import SingleTouchTableConfig, load_config as load_table_config
@@ -57,10 +57,18 @@ class StepConfigs:
     equation: EquationSearchConfig
 
 
-def load_steps(cfg: FeatureOutcomesConfig) -> StepConfigs:
+def load_steps(cfg: FeatureOutcomesConfig, folders: StageFolders) -> StepConfigs:
+    """The step configs of this run. With inputs.table_source repo_built the group search, the global RF and the group outcomes read the table of the
+    table stage of THIS run (folders.table / touch_table_all.csv)."""
     p = cfg.sub_config_paths
-    return StepConfigs(load_table_config(p["single_touch_table"]), load_global_config(p["global_rf"]), load_search_config(p["groups_search"]),
+    steps = StepConfigs(load_table_config(p["single_touch_table"]), load_global_config(p["global_rf"]), load_search_config(p["groups_search"]),
                        load_map_config(p["groups_maps"]), load_outcome_config(p["group_outcomes"]), load_equation_config(p["equation_search"]))
+    if steps.search.inputs.table_source != TABLE_SOURCE_REPO:
+        return steps
+    table = folders.table / "touch_table_all.csv"
+    return replace(steps, search=with_repo_table(steps.search, table),
+                   global_rf=replace(steps.global_rf, search=with_repo_table(steps.global_rf.search, table)),
+                   outcomes=replace(steps.outcomes, global_rf=replace(steps.outcomes.global_rf, search=with_repo_table(steps.outcomes.global_rf.search, table))))
 
 
 def unit_name(unit: str) -> str:

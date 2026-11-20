@@ -26,6 +26,7 @@ from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .feature_extraction import get_feature_extractor, AGGREGATION_NAMES
 from .pipeline_shared import SHARED_COLUMNS, _TqdmLineWrapper, filter_enabled_profiles, session_id_from_path
 from .non_feature_columns import FRAME_NON_FEATURE_COLUMNS
+from .contact_rows import CONTACT_ROW_MEAN_COLUMNS, contact_row_means
 from analysis.pipeline.shared_constants import TOUCH_ID_COLS, NERVE_SPIKE_COL
 
 # Backward-compat alias — use TOUCH_ID_COLS from analysis.pipeline.shared_constants directly.
@@ -439,6 +440,15 @@ def _extract_statistical_batch(
         agg_df = agg_df.reset_index()
     else:
         agg_df = g.size().reset_index(name='_n').drop(columns=['_n'])
+
+    # The depth and area means run over contact rows only (contact_rows.py): rows without contact must not pull them towards zero.
+    # Only the 'mean' aggregation of these columns changes; a single touch without any contact row gets NaN.
+    if 'mean' in enabled_aggregations:
+        contact_cols = [c for c in CONTACT_ROW_MEAN_COLUMNS if c in numeric_cols]
+        if contact_cols:
+            means = contact_row_means(df, TOUCH_KEYS, contact_cols).reset_index()
+            means.columns = TOUCH_KEYS + [f'{c}_mean' for c in contact_cols]
+            agg_df = agg_df.drop(columns=[f'{c}_mean' for c in contact_cols]).merge(means, on=TOUCH_KEYS, how='left', validate='one_to_one')
 
     if 'range' in enabled_aggregations and numeric_cols:
         for col in numeric_cols:

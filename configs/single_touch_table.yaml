@@ -13,8 +13,10 @@ neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03
 tap_gesture_types: [tap]
 stroke_gesture_types: [stroke_distal, stroke_proximal]
 
-# LEGACY behaviour of the 2026-11-19 run, kept so the port is provably equal; plan phases 3 and 4 replace both values.
-depth_area_mean_rows: all_rows_legacy                 # depth and area means over every 1 kHz row of the single touch, no-contact rows included
+# Plan phase 3: depth and area means of a single touch run over its contact rows only (contact_area > 0); the only allowed value. The 2026-11-19 run used every
+# 1 kHz row (no-contact rows included); that behaviour is no longer implemented, tests/legacy_single_touch.py rebuilds it to prove the phase-1 equivalence.
+depth_area_mean_rows: contact_rows
+# LEGACY validity expression of the 2026-11-19 run; plan phase 4 replaces it.
 validity_rule: legacy_depth_area_velocity_above_zero  # depth along normal > 0 and area > 0 and velocity > 0; a missing number makes the single touch invalid
 
 # Tap fall speed (sandbox fs1_fall_speed.py).

@@ -147,7 +147,8 @@ def check_page_text(page: str, forbidden: tuple[str, ...], units: list[str]) -> 
 
 def run_report(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     verify_info = SS.read_info(folders.verify)
     key = key_of("cross_report_feature_outcomes", config=cfg.text_sha256, verify=verify_info["input_key"], template=SS.file_sha256(TEMPLATE))
     if SS.begin(folders.report, key, force) is SS.Decision.SKIP:

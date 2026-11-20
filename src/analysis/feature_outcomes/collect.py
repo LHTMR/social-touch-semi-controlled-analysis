@@ -200,7 +200,8 @@ def page_fits(fits: list[dict], perm: pd.DataFrame, n_full: int) -> dict:
 
 def run_collect(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     key = key_of("cross_collect_feature_outcomes", config=cfg.text_sha256, equation=sub_text(cfg, "equation_search"), outcomes=SS.read_info(folders.outcomes)["input_key"],
                  fits=SS.read_info(folders.fits)["input_key"], chance=SS.read_info(folders.chance)["input_key"])
     if SS.begin(folders.collect, key, force) is SS.Decision.SKIP:

@@ -21,6 +21,7 @@ import legacy_coverage
 from analysis.receptive_field_mapping.global_rf import small_large as SL
 from analysis.receptive_field_mapping.global_rf import stage as ST
 from analysis.receptive_field_mapping.global_rf.config import load_config
+from legacy_frozen_inputs import frozen_global
 
 pytestmark = pytest.mark.equivalence
 
@@ -85,7 +86,7 @@ def same_masks(a: dict, b: dict) -> bool:
 
 def test_small_and_large_outlines_reproduce_the_cached_ones():
     cdir = cache_dir()
-    cfg = load_config(CONFIG_PATH)
+    cfg = frozen_global(load_config(CONFIG_PATH))
     units = selected(cfg)
     res = ST.build_unit_rfs(cfg, units, workers(), initializer=worker_init)
     n_masks = n_no_outline = n_map = 0

@@ -62,6 +62,7 @@ def _touch_frame(reasons) -> pd.DataFrame:
         "single_touch_id": [1] * n,
         "gesture_type": ["tap"] * n,
         "contact_depth": np.linspace(0.0, 2.5, n),
+        "contact_area": np.linspace(1.0, 10.0, n),   # the depth and area means run over contact rows (contact_area > 0): the frame must carry the area
         _NEW_DEPTH: np.linspace(0.0, 5.0, n),
         f"{_NEW_DEPTH}_1khz": np.linspace(0.0, 5.0, n),
         "implausible_geometry": [0.0, 1.0, 0.0, 0.0, 1.0, 0.0],

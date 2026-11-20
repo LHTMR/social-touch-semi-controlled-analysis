@@ -1,6 +1,10 @@
 """Equivalence of the ported single-touch table builder with the two frozen input tables of the 2026-11-19 run.
 
 Run with: pytest -m equivalence tests/test_single_touch_table_equivalence.py
+PLAN PHASE 3: the builder averages depth and area over contact rows only, so its tables differ from the frozen ones by design. These tests therefore put the
+legacy all-rows means (tests/legacy_single_touch.py, a test fixture, not part of src) and the legacy validity back into the built table before comparing, which keeps
+the phase-1 equivalence of the speeds, ids, counts and legacy validity provable. The contact-row effect itself is in test_totals_and_contact_row_effect.
+
 Needs GROUPS5_REFERENCE_DIR = the sandbox run folder (port_reference_2026-11-19/run); the frozen tables are read from the sibling folder inputs/ and their SHA-256
 is checked against MANIFEST_SHA256.txt. When the marker is selected and the variable is missing the tests FAIL (they never skip). The repo data root comes from
 configs/single_touch_table.yaml (data_root: auto), the frozen single-touch list from its frozen_touch_list.path.
@@ -24,6 +28,8 @@ import pytest
 
 from analysis.touch_analytics.single_touch.build import build_tables
 from analysis.touch_analytics.single_touch.config import load_config
+from analysis.touch_analytics.single_touch.session_io import resolve_data_root
+from legacy_single_touch import legacy_table
 
 pytestmark = pytest.mark.equivalence
 
@@ -63,6 +69,18 @@ def read(p: Path) -> pd.DataFrame:
     return pd.read_csv(p, float_precision="round_trip", low_memory=False)
 
 
+@pytest.fixture(scope="session")
+def legacy(built) -> pd.DataFrame:
+    cfg = load_config(CONFIG_PATH)
+    return legacy_table(cfg, resolve_data_root(cfg), read(built / "touch_table_all.csv"))
+
+
+def legacy_export(legacy: pd.DataFrame, name: str) -> pd.DataFrame:
+    x = next(e for e in load_config(CONFIG_PATH).exports if e.name == name)
+    part = legacy[legacy.neuron_id.isin(x.neurons)]
+    return part[part.valid][list(x.columns)].reset_index(drop=True)
+
+
 def compare(mine: pd.DataFrame, frozen: pd.DataFrame, label: str) -> dict:
     assert list(mine.columns) == list(frozen.columns), f"{label}: columns differ"
     assert len(mine) == len(frozen), f"{label}: {len(mine)} rows against {len(frozen)}"
@@ -94,10 +112,10 @@ def sha_of_frame(df: pd.DataFrame, path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_ten_old_scan_neurons_equal_their_rows_of_the_7145_table(built, tmp_path):
+def test_ten_old_scan_neurons_equal_their_rows_of_the_7145_table(built, legacy, tmp_path):
     cfg = load_config(CONFIG_PATH)
     export = next(x for x in cfg.exports if x.name == "old_scan_table")
-    mine = read(built / export.file)
+    mine = legacy_export(legacy, "old_scan_table")
     frozen = read(reference_inputs() / OLD_TABLE)
     frozen = frozen[frozen.neuron_id.isin(export.neurons)][list(export.columns)].reset_index(drop=True)
     compare(mine, frozen, "old-scan neurons vs 7145 table")
@@ -105,17 +123,26 @@ def test_ten_old_scan_neurons_equal_their_rows_of_the_7145_table(built, tmp_path
     print(f"SHA-256 of the 16-column subset: ported {a}, frozen {b}, {'MATCH' if a == b else 'NO MATCH'}")
 
 
-def test_st1801_equals_the_frozen_reprocessed_table(built):
-    cfg = load_config(CONFIG_PATH)
-    export = next(x for x in cfg.exports if x.name == "st1801_table")
-    mine = read(built / export.file)
+def test_st1801_equals_the_frozen_reprocessed_table(built, legacy, tmp_path):
     frozen_path = reference_inputs() / NEW_TABLE
+    mine = legacy_export(legacy, "st1801_table")
     compare(mine, read(frozen_path), "ST18-01 vs touch_table_valid_ST18-01.csv")
-    a, b = hashlib.sha256((built / export.file).read_bytes()).hexdigest(), hashlib.sha256(frozen_path.read_bytes()).hexdigest()
+    a, b = sha_of_frame(mine, tmp_path / "st1801.csv"), hashlib.sha256(frozen_path.read_bytes()).hexdigest()
     print(f"SHA-256 of the file: ported {a}, frozen {b}, {'MATCH' if a == b else 'NO MATCH'}")
 
 
-def test_totals_and_validity_counts(built):
+def test_legacy_totals_and_validity_counts(legacy):
+    assert len(legacy) == 7156 and int(legacy.valid.sum()) == 7145
+    assert legacy[legacy.valid].groupby("contact_type").size().to_dict() == {"stroke": 4566, "tap": 2579}
+
+
+def test_totals_and_contact_row_effect(built, legacy):
+    """Contact-row means against the legacy all-rows means: same single touches, the valid set and the area change as the plan's phase 3 expects."""
     t = read(built / "touch_table_all.csv")
-    assert len(t) == 7156 and int(t.valid.sum()) == 7145
-    assert t[t.valid].groupby("contact_type").size().to_dict() == {"stroke": 4566, "tap": 2579}
+    cfg = load_config(CONFIG_PATH)
+    assert len(t) == 7156 and t.touch_id.tolist() == legacy.touch_id.tolist()
+    assert int(t.valid.sum()) == cfg.expected.valid_total
+    both = t.valid & legacy.valid
+    assert (t.loc[both, "touch_area"] >= legacy.loc[both, "touch_area"] - 1e-9).all()      # dropping zero rows can only raise a mean of non-negative numbers
+    cross = (t.touch_area >= 350) != (legacy.touch_area >= 350)
+    print(f"\nsingle touches on the other side of 350 mm2 after contact-row means: {int(cross.sum())}")

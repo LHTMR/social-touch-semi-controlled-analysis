@@ -111,7 +111,8 @@ def fit_tasks(cfg: FeatureOutcomesConfig, outcomes: pd.DataFrame, eq_outcomes: l
 
 def run_fits(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = CL.prepare_parent(cfg.compute, workers)
     out_info = SS.read_info(folders.outcomes)
     key = key_of("cross_fit_equations", config=sub_text(cfg, "equation_search"), outcomes=out_info["input_key"], excluded=[vars(e) for e in cfg.expected.excluded_fits])
@@ -142,7 +143,8 @@ def run_fits(cfg_path: str | Path, database_path: Path, workers: int, force: boo
 
 def run_chance(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = CL.prepare_parent(cfg.compute, workers)
     n_full = steps.equation.chance_test.n_shuffles
     if cfg.scope.chance_shuffles > n_full:

@@ -59,7 +59,8 @@ def table_key(cfg: FeatureOutcomesConfig, steps: StepConfigs, data_root: Path) -
 def run_table(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     """Single-touch table of the neurons in scope (tap fall speed, stroke contact speed, depth, area, validity) from the repo's series and Kinect data."""
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     data_root = resolve_data_root(steps.table)
     key = table_key(cfg, steps, data_root)
@@ -81,8 +82,8 @@ def run_table(cfg_path: str | Path, database_path: Path, workers: int, force: bo
 
 # ---------------------------------------------------------------- stage: global receptive field (small / large contact)
 def global_rf_key(cfg: FeatureOutcomesConfig, steps: StepConfigs) -> str:
-    frozen = {"old": SS.file_sha256(steps.search.inputs.frozen_table_old), "st1801": SS.file_sha256(steps.search.inputs.frozen_table_st1801)}
-    return key_of("spatial_build_global_rf", config=sub_text(cfg, "global_rf", "groups_maps", "groups_search"), units=list(cfg.scope.units), frozen=frozen)
+    return key_of("spatial_build_global_rf", config=sub_text(cfg, "global_rf", "groups_maps", "groups_search"), units=list(cfg.scope.units),
+                  tables=IM.single_touch_table_files(steps))
 
 
 def _half_row(unit: str, h) -> dict:
@@ -93,7 +94,8 @@ def _half_row(unit: str, h) -> dict:
 def run_global_rf(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     """Small- and large-contact outlines of every unit in scope (single touch area below / at least the split threshold)."""
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     key = global_rf_key(cfg, steps)
     if SS.begin(folders.global_rf, key, force) is SS.Decision.SKIP:
@@ -131,7 +133,8 @@ def load_unit_rfs(folders: StageFolders, units: list[str]) -> dict[str, UnitRf]:
 # ---------------------------------------------------------------- stage: inputs manifest
 def run_inputs(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     parts = IM.manifest_key_parts(cfg, steps, folders)
     key = key_of("cross_feature_outcomes_inputs", **parts)
@@ -154,7 +157,8 @@ def manifest_key(folders: StageFolders) -> str:
 def run_search(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     """Groups of 5 single touches of every unit in scope: deterministic search with a fixed step budget, every unit alone."""
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     key = key_of("cross_search_groups", config=sub_text(cfg, "groups_search"), manifest=manifest_key(folders), units=list(cfg.scope.units))
     if SS.begin(folders.search, key, force) is SS.Decision.SKIP:
@@ -191,7 +195,8 @@ def run_search(cfg_path: str | Path, database_path: Path, workers: int, force: b
 def run_maps(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     """Map and area-curve outline of every group of 5 single touches (every group alone)."""
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     search_info = SS.read_info(folders.search)
     key = key_of("cross_build_group_maps", config=sub_text(cfg, "groups_maps"), manifest=manifest_key(folders), search=search_info["input_key"])
@@ -230,7 +235,8 @@ def load_records(folders: StageFolders, groups: pd.DataFrame) -> dict:
 def run_outcomes(cfg_path: str | Path, database_path: Path, workers: int, force: bool) -> Path:
     """Outlines grown inside the unit's small-contact foot, zone firing and areas of every group (7 outcomes with the raw maximum)."""
     cfg = load_config(cfg_path)
-    steps, folders = load_steps(cfg), folders_for(cfg, database_path)
+    folders = folders_for(cfg, database_path)
+    steps = load_steps(cfg, folders)
     workers = _setup(cfg, workers)
     key = key_of("cross_build_group_outcomes", config=sub_text(cfg, "group_outcomes", "global_rf", "groups_maps", "groups_search"), manifest=manifest_key(folders),
                  maps=SS.read_info(folders.maps)["input_key"], global_rf=SS.read_info(folders.global_rf)["input_key"])

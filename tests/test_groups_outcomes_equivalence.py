@@ -28,6 +28,7 @@ from analysis.receptive_field_mapping.groups import map_stage as MS
 from analysis.receptive_field_mapping.groups import outcome_stage as OS
 from analysis.receptive_field_mapping.groups import outline as OL
 from analysis.receptive_field_mapping.groups.outcome_config import load_config
+from legacy_frozen_inputs import frozen_outcomes
 
 pytestmark = pytest.mark.equivalence
 
@@ -79,7 +80,7 @@ def workers() -> int:
 
 @pytest.fixture(scope="module")
 def cfg():
-    return load_config(CONFIG_PATH)
+    return frozen_outcomes(load_config(CONFIG_PATH))
 
 
 _RFS: dict = {}

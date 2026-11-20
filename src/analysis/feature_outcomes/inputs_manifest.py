@@ -20,6 +20,7 @@ from analysis.feature_outcomes.common import StageFolders, StepConfigs, sha_of_f
 from analysis.feature_outcomes.config import FeatureOutcomesConfig
 from analysis.pipeline.stage_state import file_sha256, read_info
 from analysis.receptive_field_mapping.groups import frozen_inputs as FI
+from analysis.receptive_field_mapping.groups.config import TABLE_SOURCE_REPO
 
 
 def repo_root() -> Path:
@@ -57,9 +58,21 @@ def unit_input_files(steps: StepConfigs, unit: str) -> dict[str, Path]:
     return files
 
 
+def single_touch_table_files(steps: StepConfigs) -> dict[str, str]:
+    """SHA-256 of the single-touch table(s) the units are read from: the repo-built table, or (LEGACY source) the two frozen tables of the 2026-11-19 run."""
+    inp = steps.search.inputs
+    if inp.table_source == TABLE_SOURCE_REPO:
+        return {"repo_single_touch_table": file_sha256(inp.repo_table)}
+    return {"frozen_table_old": file_sha256(inp.frozen_table_old), "frozen_table_st1801": file_sha256(inp.frozen_table_st1801)}
+
+
 def all_input_files(cfg: FeatureOutcomesConfig, steps: StepConfigs) -> dict[str, Path]:
-    files: dict[str, Path] = {"frozen_table_old": steps.search.inputs.frozen_table_old, "frozen_table_st1801": steps.search.inputs.frozen_table_st1801,
-                              "frozen_single_touch_list": steps.table.frozen_touch_list.path}
+    inp = steps.search.inputs
+    files: dict[str, Path] = {"frozen_single_touch_list": steps.table.frozen_touch_list.path}
+    if inp.table_source == TABLE_SOURCE_REPO:
+        files["repo_single_touch_table"] = inp.repo_table
+    else:
+        files.update({"frozen_table_old": inp.frozen_table_old, "frozen_table_st1801": inp.frozen_table_st1801})
     for u in cfg.scope.units:
         files.update(unit_input_files(steps, u))
     missing = [k for k, p in files.items() if not Path(p).is_file()]

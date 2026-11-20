@@ -20,7 +20,7 @@ from analysis.receptive_field_mapping.groups import search_stage as SS
 
 pytestmark = pytest.mark.equivalence
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "groups_search.yaml"
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "groups_search_2026-11-19.yaml"
 MAX_TEST_WORKERS = 6
 
 

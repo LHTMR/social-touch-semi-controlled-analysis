@@ -10,7 +10,7 @@ from typing import Any, Mapping
 
 from ruamel.yaml import YAML
 
-DEPTH_AREA_RULES = ("all_rows_legacy",)
+DEPTH_AREA_RULES = ("contact_rows",)
 VALIDITY_RULES = ("legacy_depth_area_velocity_above_zero",)
 CONTACT_TYPES = ("tap", "stroke")
 

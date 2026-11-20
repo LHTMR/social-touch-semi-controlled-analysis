@@ -1,4 +1,4 @@
-"""Unit tests of the single-touch table builder (block 1): config, depth and area means, legacy validity, tap fall speed, stroke contact speed."""
+"""Unit tests of the single-touch table builder (block 1): config, depth and area means over contact rows, legacy validity, tap fall speed, stroke contact speed."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -26,7 +26,7 @@ def raw_config() -> dict:
 
 def test_config_loads_and_marks_legacy_behaviour():
     cfg = load_config(CONFIG_PATH)
-    assert cfg.depth_area_mean_rows == "all_rows_legacy"
+    assert cfg.depth_area_mean_rows == "contact_rows"
     assert cfg.validity_rule == "legacy_depth_area_velocity_above_zero"
     assert len(cfg.neurons) == 11
     assert cfg.expected.touches == {"tap": 2581, "stroke": 4575}
@@ -36,6 +36,7 @@ def test_config_loads_and_marks_legacy_behaviour():
     lambda r: r.pop("normal"),
     lambda r: r.update(extra_key=1),
     lambda r: r.update(depth_area_mean_rows="contact_rows_only"),
+    lambda r: r.update(depth_area_mean_rows="all_rows_legacy"),
     lambda r: r.update(validity_rule="strict"),
     lambda r: r["tap_fall_speed"].update(cutoff_hz=15.0),
     lambda r: r["normal"].update(min_points=True),
@@ -52,34 +53,51 @@ def test_config_raises_on_bad_input(mutate):
 # ---------------------------------------------------------------- depth and area, validity
 
 def write_session(tmp_path: Path) -> SessionFiles:
-    """One tap (touch 0): 4 contact rows with depth 2 / area 10 and 2 no-contact rows with depth 0 / area 0; one stroke_unknown row (touch 1)."""
+    """Three single touches. Touch id 1 (summary row 0, a tap): 4 contact rows (depth 1, 2, 3, 6 / along the normal twice that / area 10, 20, 30, 40) and 2 no-contact rows
+    (depth 0, area 0). Touch id 2 (summary row 1): a stroke_unknown row. Touch id 3 (summary row 2, a tap): 3 rows, none with contact (no-contact single touch)."""
     rows = []
+    depth = [1.0, 2.0, 3.0, 6.0, 0.0, 0.0]
+    area = [10.0, 20.0, 30.0, 40.0, 0.0, 0.0]
     for i in range(6):
-        rows.append(dict(block_order_id=1, trial_id=1, single_touch_id=1, frame_index=float(i), implausible_geometry=0, contact_depth=2.0 if i < 4 else 0.0,
-                         contact_depth_along_normal=4.0 if i < 4 else 0.0, contact_area=10.0 if i < 4 else 0.0))
+        rows.append(dict(block_order_id=1, trial_id=1, single_touch_id=1, frame_index=float(i), implausible_geometry=0, contact_depth=depth[i],
+                         contact_depth_along_normal=2 * depth[i], contact_area=area[i]))
     rows.append(dict(block_order_id=1, trial_id=1, single_touch_id=2, frame_index=np.nan, implausible_geometry=0, contact_depth=1.0, contact_depth_along_normal=1.0, contact_area=1.0))
+    for i in range(3):
+        rows.append(dict(block_order_id=1, trial_id=1, single_touch_id=3, frame_index=float(i), implausible_geometry=0, contact_depth=0.0, contact_depth_along_normal=0.0, contact_area=0.0))
     series = tmp_path / "s_series_augmented.csv"
     pd.DataFrame(rows).to_csv(series, index=False)
     summary = tmp_path / "s_summary.csv"
-    pd.DataFrame([dict(block_order_id=1, trial_id=1, single_touch_id=1, gesture_type="tap", contact_depth_mean=4 * 2.0 / 6, contact_depth_along_normal_mean=4 * 4.0 / 6,
-                       contact_area_mean=40.0 / 6),
+    pd.DataFrame([dict(block_order_id=1, trial_id=1, single_touch_id=1, gesture_type="tap", contact_depth_mean=3.0, contact_depth_along_normal_mean=6.0,
+                       contact_area_mean=25.0),
                   dict(block_order_id=1, trial_id=1, single_touch_id=2, gesture_type="stroke_unknown", contact_depth_mean=1.0, contact_depth_along_normal_mean=1.0,
-                       contact_area_mean=1.0)]).to_csv(summary, index=False)
+                       contact_area_mean=1.0),
+                  dict(block_order_id=1, trial_id=1, single_touch_id=3, gesture_type="tap", contact_depth_mean=np.nan, contact_depth_along_normal_mean=np.nan,
+                       contact_area_mean=np.nan)]).to_csv(summary, index=False)
     return SessionFiles("ST00-01", "2022-01-01_ST00-01", series, summary, tmp_path)
 
 
-def test_depth_area_legacy_mean_includes_no_contact_rows(tmp_path):
+def test_depth_area_mean_runs_over_contact_rows_only(tmp_path):
     files = write_session(tmp_path)
-    per = T.depth_area(files, "all_rows_legacy").set_index("single_touch_id")
-    assert per.loc[1, "touch_depth"] == pytest.approx(8.0 / 6)          # contact-only mean would be 2.0
-    assert per.loc[1, "touch_area"] == pytest.approx(40.0 / 6)          # contact-only mean would be 10.0
-    assert per.loc[1, "touch_depth_along_normal"] == pytest.approx(16.0 / 6)
-    assert per.loc[1, "n_contact_frames"] == 4 and per.loc[1, "n_flagged_frames"] == 0
+    per = T.depth_area(files, "contact_rows").set_index("single_touch_id")
+    assert per.loc[1, "touch_depth"] == pytest.approx(3.0)                # (1 + 2 + 3 + 6) / 4; an all-rows mean would be 12 / 6 = 2.0
+    assert per.loc[1, "touch_area"] == pytest.approx(25.0)                # (10 + 20 + 30 + 40) / 4; an all-rows mean would be 100 / 6
+    assert per.loc[1, "touch_depth_along_normal"] == pytest.approx(6.0)
+    assert per.loc[1, "n_contact_rows"] == 4 and per.loc[1, "n_contact_frames"] == 4 and per.loc[1, "n_flagged_frames"] == 0
+
+
+def test_depth_area_single_touch_without_contact_rows_has_no_depth_and_no_area(tmp_path):
+    per = T.depth_area(write_session(tmp_path), "contact_rows").set_index("single_touch_id")
+    assert per.loc[3, "n_contact_rows"] == 0 and per.loc[3, "n_contact_frames"] == 0
+    assert per.loc[3, ["touch_depth", "touch_depth_along_normal", "touch_area"]].isna().all()   # undefined, not 0
+    # such a single touch cannot be valid under the (legacy) validity expression: NaN is not above 0
+    t = per.loc[[3]].assign(contact_type="tap", tap_fall_speed=5.0, stroke_contact_speed=np.nan)
+    assert T.valid_legacy(t, "legacy_depth_area_velocity_above_zero").tolist() == [False]
 
 
 def test_depth_area_unknown_rule_raises(tmp_path):
-    with pytest.raises(ValueError, match="not implemented"):
-        T.depth_area(write_session(tmp_path), "contact_rows_only")
+    for rule in ("contact_rows_only", "all_rows_legacy"):
+        with pytest.raises(ValueError, match="not implemented"):
+            T.depth_area(write_session(tmp_path), rule)
 
 
 def test_depth_area_raises_when_summary_disagrees(tmp_path):
@@ -88,13 +106,23 @@ def test_depth_area_raises_when_summary_disagrees(tmp_path):
     s.loc[0, "contact_area_mean"] += 1e-3
     s.to_csv(files.summary, index=False)
     with pytest.raises(ValueError, match="differ"):
-        T.depth_area(files, "all_rows_legacy")
+        T.depth_area(files, "contact_rows")
+
+
+def test_depth_area_raises_on_a_summary_that_still_averages_all_rows(tmp_path):
+    files = write_session(tmp_path)
+    s = pd.read_csv(files.summary)
+    s.loc[0, ["contact_depth_mean", "contact_depth_along_normal_mean", "contact_area_mean"]] = [12.0 / 6, 24.0 / 6, 100.0 / 6]   # the pre-phase-3 values
+    s.loc[2, ["contact_depth_mean", "contact_depth_along_normal_mean", "contact_area_mean"]] = 0.0
+    s.to_csv(files.summary, index=False)
+    with pytest.raises(ValueError, match="touch_extract_features"):
+        T.depth_area(files, "contact_rows")
 
 
 def test_touches_of_session_keeps_only_tap_and_stroke_types(tmp_path):
     cfg = load_config(CONFIG_PATH)
     t = touches_of_session(cfg, write_session(tmp_path))
-    assert t.touch_id.tolist() == ["ST00-01_tap_0"] and t.contact_type.tolist() == ["tap"]
+    assert t.touch_id.tolist() == ["ST00-01_tap_0", "ST00-01_tap_2"] and t.contact_type.tolist() == ["tap", "tap"]
 
 
 def _frozen_setup(tmp_path, touch_ids, extra_rows=()):
