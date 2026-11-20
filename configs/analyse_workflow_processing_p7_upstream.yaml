@@ -1,0 +1,96 @@
+# P7 upstream reruns of the groups-of-5 port (plan phase 6b): the two DAG nodes whose code changed after their outputs in the data root were written.
+#   stimulus_extract_features          code changed 2026-11-20 (phase 3, contact-row means): the single-touch table raises on summaries written before it.
+#   spatial_extract_boundary__radial   code changed 2026-11-20 (phase 2, no coverage rule): the PCA alignment of the SLIM UV and the 150 x 150 grids that the chain reads
+#                                      from 2_spatial/50_extract_boundaries/iff_mean/<session>/radial/ move; outputs of 2026-11-04 / 2026-11-18 are out of date.
+# force_processing is true because the modification times of the old outputs are newer than their inputs, so the mtime caching would skip both nodes.
+# depends_on is empty on purpose: both nodes read only outputs that are not stale (series, single-touch stores, SLIM UV, response fields) and the tuner GUI must not open.
+# Start: scripts/run_feature_outcomes_p7.py (never run these nodes by hand on the data root before the plan's P7 gate has passed).
+
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, 
+      valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, 
+      valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, 
+      valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
+  # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
+  # to the database root (e.g. "03_metadata/MNG-DataSummary.xlsx").
+  # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
+  neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  stimulus_extract_features:
+    category: stimulus_sensitivity
+    enabled: true
+    bypass: false
+    options:
+      force_processing: true
+      # Each key is an aggregation family. StatisticalExtractor auto-discovers all numeric
+      # columns from the series-augmented CSV and applies the requested aggregation.
+      features:
+        max:
+          enabled: true
+        mean:
+          enabled: true
+        min:
+          enabled: true
+        median:
+          enabled: true
+        std:
+          enabled: true
+        range:
+          enabled: true
+        skewness:
+          enabled: true
+        # Mean of numeric columns over frames where Nerve_freq > 0 (fallback: contact_detected == 1)
+        mean_during_iff:
+          enabled: true
+        # Mean of numeric columns over the window before the first IFF-active frame
+        mean_before_iff:
+          enabled: true
+          pre_iff_window_ms: 250
+        spike_count:
+          enabled: true
+    depends_on: []
+
+  spatial_extract_boundary__radial:
+    category: spatial_sensitivity
+    enabled: true
+    bypass: false
+    options:
+      force_processing: true
+      neuron_mode: iff
+      iff_metric: mean
+      median_filter_size:        # null = filter disabled; set a positive odd int to enable
+      heatmap_space: linear
+      cmap: inferno
+      flip_u: true
+      contour_color: red
+      circular_crop_margin: 0.0
+      radial_gauss_sigma: 8.0
+      radial_hess_sigma: 5.0
+      radial_envelope_smooth_sigma: 1.5   # Gaussian smoothing (vertices) of the 2D-footprint envelope
+      radial_prominence:                  # null = no prominence gate on the per-ray λmax plateau detection
+      radial_plateau_size: 1              # min plateau length for find_peaks (1 = no plateau-length constraint)
+      # When true, regenerate each (session, gesture) contour from its tuned JSON
+      # written by spatial_tune_rf_contours (raises, naming the combo, if any is
+      # absent). When false (default), the scalars above are used unchanged.
+      use_tuned_params: false
+    depends_on: []
+

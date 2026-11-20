@@ -1,0 +1,87 @@
+# PHASE-6b ATTRIBUTION RUN (copy of feature_outcomes_smoke_phase6a.yaml; only the output suffix and the worker cap differ: folders end in _smoke_phase6b, 12 workers).
+# Run settings of the groups-of-5 feature-outcome chain (single-touch table -> global RF -> groups -> group maps -> outcomes -> equation fits -> chance test -> tables -> verify -> page).
+# Read only by src/analysis/feature_outcomes/config.py (ruamel.yaml round-trip; a missing or unknown key raises, there are no defaults).
+# The numerical settings of each step stay in the step's own config file named under `configs`.
+
+# Config files of the steps, relative to this file's folder.
+configs:
+  single_touch_table: single_touch_table.yaml
+  global_rf: global_rf.yaml
+  groups_search: groups_search.yaml
+  groups_maps: groups_maps.yaml
+  group_outcomes: group_outcomes.yaml
+  equation_search: equation_search.yaml
+
+# Which neuron x contact type units this run covers. 'all' = every unit of expected.units; otherwise a list of units (a smoke or partial run).
+# chance_shuffles: shuffles per fit with 20 or more groups that THIS run performs; it equals equation_search.chance_test.n_shuffles for a complete run.
+# output_suffix: appended to every 4_analysed output folder name of this chain ('' for the production run) so that a partial run never mixes with it.
+scope:
+  units: [ST16-03 tap, ST18-01 tap, ST13-03 stroke]
+  chance_shuffles: 1
+  output_suffix: "_smoke_phase6b"
+
+# Worker cap and priority (src/analysis/pipeline/compute_limits.py). The cap is at most 12; a stage asked for more raises.
+compute:
+  max_workers: 12
+  idle_priority: true
+
+# Neuron type of every neuron (display only: colours and order on the results page).
+neuron_types:
+  ST13-01: SAII
+  ST13-02: CT
+  ST13-03: HFA
+  ST14-01: SAI
+  ST14-02: HFA
+  ST14-04: Field
+  ST16-02: SAII
+  ST16-03: CT
+  ST16-05: SAI
+  ST18-01: Field
+  ST18-04: SAII
+
+# What a complete run must contain. verify.json compares these with what is on disk, in both directions.
+expected:
+  units: ["ST13-01 stroke", "ST13-01 tap", "ST13-02 stroke", "ST13-02 tap", "ST13-03 stroke", "ST13-03 tap", "ST14-01 stroke", "ST14-01 tap", "ST14-02 stroke", "ST14-02 tap", "ST14-04 stroke", "ST14-04 tap", "ST16-02 stroke", "ST16-02 tap", "ST16-03 stroke", "ST16-03 tap", "ST16-05 stroke", "ST16-05 tap", "ST18-01 stroke", "ST18-01 tap", "ST18-04 stroke", "ST18-04 tap"]
+  groups_per_unit:                 # 2026-11-19 run (deterministic search, 50,000 steps); a difference raises so that a human decides
+    "ST13-01 stroke": 51
+    "ST13-01 tap": 53
+    "ST13-02 stroke": 35
+    "ST13-02 tap": 14
+    "ST13-03 stroke": 26
+    "ST13-03 tap": 33
+    "ST14-01 stroke": 15
+    "ST14-01 tap": 27
+    "ST14-02 stroke": 102
+    "ST14-02 tap": 36
+    "ST14-04 stroke": 6
+    "ST14-04 tap": 18
+    "ST16-02 stroke": 100
+    "ST16-02 tap": 47
+    "ST16-03 stroke": 10
+    "ST16-03 tap": 6
+    "ST16-05 stroke": 263
+    "ST16-05 tap": 123
+    "ST18-01 stroke": 256
+    "ST18-01 tap": 106
+    "ST18-04 stroke": 26
+    "ST18-04 tap": 12
+  # Units without a small-contact outline (plan edge case 7.1, decided 2026-11-20). Their groups have no reference outline: the outline outcomes get status
+  # no_reference_outline, are blank and are not fitted (6 fits fewer per unit); the outcomes in outline_free_outcomes are still computed and fitted. verify.json
+  # checks this list against the units that really have no small-contact outline, in both directions.
+  no_small_outline_units:
+    - {unit: "ST16-03 tap", reason: "25 small single touches, below min_single_touches 30: no small-contact outline"}
+  outline_free_outcomes: [own__max_iff_raw_hz]
+  # Equation fits that are NOT made (unit, outcome column, reason). Empty: all 22 units x 7 outcomes are fitted.
+  excluded_fits: []
+  # Grid points of the equation search whose GLM could not be fitted and were skipped, per fit and shuffle file that has any (unit, outcome, shuffle -1 = the real fit,
+  # count, reason). Counted in every fit and shuffle file; verify compares the actual non-zero counts with this list.
+  skipped_grid_points: []
+
+verify:
+  determinism_rerun_units: 2         # the group search of the smallest units is run again in the verify step and must give the same groups
+  refit_count: 2                     # tier B fits recomputed from scratch in the verify step (smallest first)
+  refit_tolerance: 1.0e-9            # equation text equal, nested score equal to this
+
+page:
+  title: "Receptive-field outcomes against single-touch features"
+  forbidden_visible_words: ["tier ", "fix__", "__own", "footseed", "vLIN", "run_chain"]
