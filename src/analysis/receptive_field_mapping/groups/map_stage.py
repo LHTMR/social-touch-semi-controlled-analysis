@@ -27,7 +27,6 @@ class GroupRecord:
     group_id: int
     key: str
     n: int
-    threshold: int
     z: np.ndarray                      # float32, as the sandbox stored the map
     valid: tuple                       # packed mask
     masks: dict                        # {'core'|'mid'|'foot': packed mask}
@@ -58,11 +57,11 @@ def compute_group(args: tuple[GroupMapConfig, str, int, str]) -> GroupRecord:
     members = np.array(touches.split(), dtype=np.int64)
     session, touch = _unit_state(cfg, neuron, contact)
     try:
-        gm = GM.build_group_map(session, touch, members, cfg.coverage)
+        gm = GM.build_group_map(session, touch, members)
         res = OL.area_curve_outline(gm.z, gm.cell_mm, cfg.area_curve)
     except ValueError as e:
         raise ValueError(f"{unit} group {group_id} (single touches {touches}): {e}") from e
-    return GroupRecord(unit=unit, group_id=int(group_id), key=GM.group_key(neuron, contact, members), n=gm.n, threshold=gm.threshold,
+    return GroupRecord(unit=unit, group_id=int(group_id), key=GM.group_key(neuron, contact, members), n=gm.n,
                        z=gm.z_stored, valid=OL.pack_mask(gm.valid), masks={L: OL.pack_mask(res.masks[L]) for L in OL.LEVELS},
                        peaks=tuple(tuple(int(i) for i in p) for p in res.peaks), area_mm2=OL.zone_areas_mm2(res.masks, gm.cell_mm),
                        vertex_count=gm.vertex_count, map_status="ok")

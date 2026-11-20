@@ -7,7 +7,7 @@ missing the tests FAIL (they never skip). The single-touch inputs come from conf
 Optional: GROUPS5_MAP_UNITS = comma list of units or 'all' (default: ST16-03 tap, ST18-01 tap, ST13-03 stroke); WORKERS (at most 6, default 6).
 
 Per group the stored pickle is compared: valid mask and the three outline masks exactly, peaks exactly, map to rtol 1e-6 (both float32; the largest absolute
-deviation is printed), zone areas exactly equal to the stored _rows areas, press threshold 2 of 5.
+deviation is printed), zone areas exactly equal to the stored _rows areas. The stored maps were made under the legacy coverage rule (2 of 5), pinned in tests/legacy_coverage.py.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import legacy_coverage
 from analysis.receptive_field_mapping.groups import group_map as GM
 from analysis.receptive_field_mapping.groups import map_stage as MS
 from analysis.receptive_field_mapping.groups import outline as OL
@@ -58,6 +59,7 @@ def idle_priority() -> None:
 
 def worker_init(memoise: bool) -> None:
     idle_priority()
+    legacy_coverage.install()   # these equivalence tests assert the 2026-11-19 numbers, which were made under the pinned legacy coverage rule
     MS.init_worker(memoise)
 
 
@@ -99,7 +101,7 @@ def load_tables(ref: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 def compare_group(rec: MS.GroupRecord, o: dict, row: dict) -> float:
     """Raises AssertionError on any difference; returns the largest absolute deviation of the map."""
     where = f"{rec.unit} group {rec.group_id}"
-    assert rec.n == 5 and rec.n == o["n"] and rec.threshold == 2, where
+    assert rec.n == 5 and rec.n == o["n"] , where
     assert np.array_equal(OL.unpack_mask(rec.valid), GM_unpack(o["valid"])), f"{where}: valid mask differs"
     st = o["results"]["area_curve"]
     assert st["status"] == "ok", where

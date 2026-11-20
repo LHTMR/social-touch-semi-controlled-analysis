@@ -206,10 +206,9 @@ def run_maps(cfg_path: str | Path, database_path: Path, workers: int, force: boo
     for r in records:
         with open(folders.maps / "_cache" / f"{r.key}.pkl", "xb") as f:
             pickle.dump(r, f, protocol=4)
-        write_json_atomic(folders.maps / "_rows" / f"{r.key}.json", {"unit": r.unit, "group_id": r.group_id, "status": r.map_status, "n": r.n, "threshold": r.threshold,
+        write_json_atomic(folders.maps / "_rows" / f"{r.key}.json", {"unit": r.unit, "group_id": r.group_id, "status": r.map_status, "n": r.n,
                                                                   "area_mm2": r.area_mm2})
     SS.finish(folders.maps, key, {"groups": len(records), "map_status_counts": {s: int(sum(1 for r in records if r.map_status == s)) for s in sorted({r.map_status for r in records})},
-                                  "coverage_threshold_counts": {str(t): int(sum(1 for r in records if r.threshold == t)) for t in sorted({r.threshold for r in records})},
                                   "seconds": round(time.time() - t0, 1), "workers": workers})
     return folders.maps
 

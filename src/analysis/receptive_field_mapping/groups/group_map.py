@@ -5,13 +5,11 @@ the per-single-touch matrices of the neuron on the SLIM mesh vertices (R = depth
 
     pre[v]   = sum_t w_t R[t, v] / sum_t w_t M[t, v]     (w_t = 1 for the 5 single touches of the group, 0 otherwise)
     count[v] = sum_t w_t C[t, v]                           (number of single touches that pressed the vertex)
-    keep     = pre where count >= threshold, -1 where 0 < count < threshold
     z        = harmonic fill on the 3-D SLIM mesh + cubic interpolation on the stored 150 x 150 UV grid + NaN outside pressed faces + clip >= 0
     map      = z restricted to its largest island
 
-LEGACY coverage rule (plan phase 1 only, removed in phase 2): the threshold is an explicit config value, ceil(share_pct / 100 * 5) = 2 of 5
-single touches for share_pct 25. The sandbox obtained it by replacing rf_population_heatmap.compute_threshold_from_ratio inside the worker
-processes; here it is a field of the config and nothing is replaced.
+No coverage rule: a vertex pressed by at least one single touch of the group keeps its value (the 25 percent rule of the 2026-11-19 run was removed
+in plan phase 2). The per-vertex press count is stored with the map (GroupMap.vertex_count).
 
 Inputs are the frozen rfb results caches of the sandbox (results_dir/_touch/<neuron>.pkl and results_dir/_sessions/<neuron>_<contact>.pkl); their
 folders come from the config (configs/groups_maps.yaml), never from this code.
@@ -19,7 +17,6 @@ folders come from the config (configs/groups_maps.yaml), never from this code.
 from __future__ import annotations
 
 import hashlib
-import math
 import pickle
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,25 +29,6 @@ from analysis.receptive_field_mapping.data.rf_population_heatmap import clean_he
 
 CONTACT_GESTURES = {"tap": ("tap",), "stroke": ("stroke_proximal", "stroke_distal")}
 GROUP_SIZE = 5
-
-
-@dataclass(frozen=True)
-class LegacyCoverageRule:
-    """LEGACY (phase 1 only): a vertex pressed by fewer than ceil(share_pct / 100 * n) of the n single touches of a group is blanked."""
-    share_pct: int
-    rounding: str
-
-    def __post_init__(self) -> None:
-        if isinstance(self.share_pct, bool) or not isinstance(self.share_pct, int) or not 0 < self.share_pct <= 100:
-            raise ValueError(f"coverage share_pct must be an integer in (0, 100], got {self.share_pct!r}")
-        if self.rounding != "ceil":
-            raise ValueError(f"coverage rounding must be 'ceil' (the rule of the 2026-11-19 group maps), got {self.rounding!r}")
-
-    def threshold(self, n: int) -> int:
-        """Number of single touches a vertex needs: max(1, ceil(share_pct * n / 100))."""
-        if n < 1:
-            raise ValueError(f"n must be >= 1, got {n}")
-        return max(1, math.ceil(self.share_pct * n / 100))
 
 
 def load_touch_data(results_dir: Path, neuron: str) -> dict[str, Any]:
@@ -99,19 +77,11 @@ def single_touch_fields(d: Mapping[str, Any], w: np.ndarray) -> tuple[np.ndarray
     return pre, cnt
 
 
-def apply_vertex_threshold(pre: np.ndarray, count: np.ndarray, threshold: int) -> np.ndarray:
-    """Blank (-1) every pressed vertex whose press count is below the threshold; other vertices keep their value."""
-    out = pre.copy()
-    out[(count > 0) & (count < threshold)] = -1.0
-    return out
-
-
 @dataclass(frozen=True)
 class GroupMap:
     """Map of one group of 5 single touches on the 150 x 150 UV grid."""
     z: np.ndarray              # float64, NaN outside the largest island
     valid: np.ndarray          # bool, finite(z)
-    threshold: int             # press count a vertex needed (legacy rule)
     n: int                     # single touches in the group
     vertex_count: np.ndarray   # per SLIM vertex: single touches of the group that pressed it
     cell_mm: tuple[float, float]
@@ -140,20 +110,25 @@ def check_members(d: Mapping[str, Any], contact: str, members: np.ndarray) -> np
     return np.sort(m.astype(np.int64))
 
 
-def build_group_map(session: Mapping[str, Any], touch_data: Mapping[str, Any], members: np.ndarray, rule: LegacyCoverageRule) -> GroupMap:
+def map_from_fields(session: Mapping[str, Any], pre: np.ndarray, cnt: np.ndarray, n: int) -> GroupMap:
+    """Interpolate a per-vertex field (``pre``: mean value, NaN where unpressed; ``cnt``: press count) to the UV grid and keep the largest island.
+
+    Every pressed vertex keeps its value; nothing is blanked for a low press count.
+    """
+    vx = session["vertex"]
+    z = interpolate_on_mesh(vx["uv"], vx["faces"], vx["V"], pre, session["grid_u"], session["grid_v"], median_filter_size=None)
+    z = clean_heatmap_islands(z)
+    return GroupMap(z=z, valid=np.isfinite(z), n=n, vertex_count=cnt,
+                    cell_mm=(float(session["cell_mm"][0]), float(session["cell_mm"][1])))
+
+
+def build_group_map(session: Mapping[str, Any], touch_data: Mapping[str, Any], members: np.ndarray) -> GroupMap:
     """Map of the group made of ``members`` (indices into the neuron's single-touch matrices)."""
     members = check_members(touch_data, session["gesture"], members)
     w = np.zeros(touch_data["n_touches"])
     w[members] = 1
     pre, cnt = single_touch_fields(touch_data, w)
-    n = int(round(w.sum()))
-    thr = rule.threshold(n)
-    hm = apply_vertex_threshold(pre, cnt, thr)
-    vx = session["vertex"]
-    z = interpolate_on_mesh(vx["uv"], vx["faces"], vx["V"], hm, session["grid_u"], session["grid_v"], median_filter_size=None)
-    z = clean_heatmap_islands(z)
-    return GroupMap(z=z, valid=np.isfinite(z), threshold=thr, n=n, vertex_count=cnt,
-                    cell_mm=(float(session["cell_mm"][0]), float(session["cell_mm"][1])))
+    return map_from_fields(session, pre, cnt, int(round(w.sum())))
 
 
 def group_key(neuron: str, contact: str, members: np.ndarray) -> str:

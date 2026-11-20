@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from ruamel.yaml import YAML
 
 from analysis.pipeline.compute_limits import ComputeLimits, limits_from_mapping
+from utils.pipeline.coverage_guard import reject_coverage_keys
 
 SUB_CONFIGS = ("single_touch_table", "global_rf", "groups_search", "groups_maps", "group_outcomes", "equation_search")
 
@@ -115,6 +116,7 @@ def _list(v: Any, where: str) -> list:
 
 
 def parse_config(raw: Mapping[str, Any], path: Path, text: str) -> FeatureOutcomesConfig:
+    reject_coverage_keys(raw, "feature_outcomes", extra_keys=("coverage",))
     _keys(raw, {"configs", "scope", "compute", "neuron_types", "expected", "verify", "page"}, "feature_outcomes")
     _keys(raw["configs"], set(SUB_CONFIGS), "configs")
     subs = {k: (path.parent / _text(raw["configs"][k], f"configs.{k}")) for k in SUB_CONFIGS}

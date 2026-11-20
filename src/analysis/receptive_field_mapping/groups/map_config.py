@@ -10,8 +10,8 @@ from typing import Any, Mapping
 
 from ruamel.yaml import YAML
 
-from analysis.receptive_field_mapping.groups.group_map import LegacyCoverageRule
 from analysis.receptive_field_mapping.metrics.rf_area_curve_boundary import AreaCurveParams
+from utils.pipeline.coverage_guard import reject_coverage_keys
 
 AREA_CURVE_KEYS = {"sigma_mm", "level_method", "n_r", "sat_frac", "cens_frac", "flat_ratio", "min_foot_mm", "sigma_r_mm", "min_seg_mm",
                    "n_sat_probe", "prom_frac", "prom_noise_k", "min_peak_area_mm2", "fill_holes", "multi_peak"}
@@ -26,7 +26,6 @@ class SingleTouchSource:
 
 @dataclass(frozen=True)
 class GroupMapConfig:
-    coverage: LegacyCoverageRule
     sources: tuple[SingleTouchSource, ...]
     area_curve: AreaCurveParams
     memoise_interpolation: bool
@@ -47,10 +46,8 @@ def _keys(node: Any, expected: set[str], where: str) -> None:
 
 
 def parse_config(raw: Mapping[str, Any]) -> GroupMapConfig:
-    _keys(raw, {"coverage", "single_touch_sources", "area_curve", "performance"}, "groups_maps")
-    cov = raw["coverage"]
-    _keys(cov, {"legacy_share_pct", "rounding"}, "coverage")
-    rule = LegacyCoverageRule(share_pct=cov["legacy_share_pct"], rounding=cov["rounding"])
+    reject_coverage_keys(raw, "groups_maps", extra_keys=("coverage",))
+    _keys(raw, {"single_touch_sources", "area_curve", "performance"}, "groups_maps")
     srcs = raw["single_touch_sources"]
     if not isinstance(srcs, list) or not srcs:
         raise ValueError("single_touch_sources must be a non-empty list")
@@ -72,7 +69,7 @@ def parse_config(raw: Mapping[str, Any]) -> GroupMapConfig:
     _keys(perf, {"memoise_interpolation"}, "performance")
     if not isinstance(perf["memoise_interpolation"], bool):
         raise ValueError("performance.memoise_interpolation must be true or false")
-    return GroupMapConfig(coverage=rule, sources=tuple(sources), area_curve=AreaCurveParams(**{k: ac[k] for k in AREA_CURVE_KEYS}),
+    return GroupMapConfig(sources=tuple(sources), area_curve=AreaCurveParams(**{k: ac[k] for k in AREA_CURVE_KEYS}),
                           memoise_interpolation=perf["memoise_interpolation"])
 
 

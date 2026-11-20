@@ -5,10 +5,7 @@ split:
   threshold_mm2: 350          # single touch contact area: small < 350 mm2, large >= 350 mm2
   min_single_touches: 30      # a half with fewer single touches gets status no_outline (never silently skipped)
 
-# LEGACY, plan phase 1 only (removed in phase 2): vertices pressed by fewer than max(1, round(share_pct / 100 * n)) of the n single touches of a half are blanked.
-coverage:
-  legacy_share_pct: 25
-  rounding: round
+# No coverage rule (removed in plan phase 2): a vertex pressed by at least one single touch keeps its value. A coverage block raises.
 
 # Single-touch sources and area-curve parameters are those of the group maps, frozen tables those of the group search.
 shared_configs:

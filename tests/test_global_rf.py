@@ -1,4 +1,4 @@
-"""Unit tests of the global receptive field layer (small / large contact halves): split, legacy threshold, outline start rules, status rules, config."""
+"""Unit tests of the global receptive field layer (small / large contact halves): split, no coverage rule, outline start rules, status rules, config."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,9 @@ import pytest
 
 from analysis.receptive_field_mapping.global_rf import small_large as SL
 from analysis.receptive_field_mapping.global_rf import split as SPLIT
-from analysis.receptive_field_mapping.global_rf.config import LegacyRoundedShareRule, load_config, parse_config
+import legacy_coverage
+from analysis.receptive_field_mapping.global_rf import unit_map as UM
+from analysis.receptive_field_mapping.global_rf.config import load_config, parse_config
 from analysis.receptive_field_mapping.groups import outline as OL
 from analysis.receptive_field_mapping.metrics.rf_area_curve_boundary import AreaCurveParams
 
@@ -33,18 +35,17 @@ def test_split_raises_on_unusable_area(bad):
         SPLIT.small_mask(np.array([100.0, bad]), 350.0)
 
 
-def test_legacy_rounded_threshold_is_python_round_of_share():
-    r = LegacyRoundedShareRule(25)
-    assert [r.threshold(n) for n in (1, 2, 5, 6, 10, 30, 156)] == [1, 1, 1, 2, 2, 8, 39]   # round(0.25 n), half to even: 6 -> round(1.5) = 2, 10 -> round(2.5) = 2
+def test_pinned_legacy_threshold_is_python_round_of_share():
+    # only the pinned legacy fixture knows the 2026-11-19 rule; production code has none
+    assert [legacy_coverage.half_threshold(n) for n in (1, 2, 5, 6, 10, 30, 156)] == [1, 1, 1, 2, 2, 8, 39]   # round(0.25 n), half to even
     with pytest.raises(ValueError):
-        r.threshold(0)
-    with pytest.raises(ValueError):
-        LegacyRoundedShareRule(0)
+        legacy_coverage.half_threshold(0)
+    assert not hasattr(UM.HalfMap, "threshold") and not hasattr(UM, "LegacyRoundedShareRule")
 
 
 def test_config_loads_and_rejects_unknown_and_missing_keys():
     cfg = load_config(CONFIG)
-    assert cfg.split_threshold_mm2 == 350.0 and cfg.min_single_touches == 30 and cfg.coverage.share_pct == 25
+    assert cfg.split_threshold_mm2 == 350.0 and cfg.min_single_touches == 30
     assert cfg.maps.area_curve.multi_peak is False and cfg.search.inputs.expected_units == 22
     from ruamel.yaml import YAML
     raw = YAML(typ="rt").load(CONFIG.read_text(encoding="utf-8"))
@@ -55,10 +56,12 @@ def test_config_loads_and_rejects_unknown_and_missing_keys():
     bad = {k: v for k, v in raw.items() if k != "split"}
     with pytest.raises(ValueError, match="missing keys"):
         parse_config(bad, CONFIG.parent)
-    bad = dict(raw)
-    bad["coverage"] = {"legacy_share_pct": 25, "rounding": "ceil"}
-    with pytest.raises(ValueError, match="rounding"):
-        parse_config(bad, CONFIG.parent)
+    assert not hasattr(cfg, "coverage")
+    for key, value in (("coverage", {"legacy_share_pct": 25, "rounding": "round"}), ("min_overlap_pct", 25), ("vertex_threshold_ratio", 0.25), ("minimum_share", 1)):
+        bad = dict(raw)
+        bad[key] = value
+        with pytest.raises(ValueError, match="coverage rule was removed"):
+            parse_config(bad, CONFIG.parent)
 
 
 def test_grow_default_start_is_the_highest_smoothed_cell():
@@ -142,3 +145,14 @@ def test_unit_inputs_must_match():
     cfg = load_config(CONFIG)
     with pytest.raises(ValueError, match="areas"):
         SL.build_unit_rf(cfg, "X tap", _session(), {}, np.arange(5), np.ones(4))
+
+
+def test_feature_outcomes_config_with_coverage_block_raises():
+    from analysis.feature_outcomes import config as FC
+
+    path = CONFIG.parent / "feature_outcomes.yaml"
+    from ruamel.yaml import YAML
+    raw = YAML(typ="rt").load(path.read_text(encoding="utf-8"))
+    raw["coverage"] = {"threshold_count": 1}
+    with pytest.raises(ValueError, match="coverage rule was removed"):
+        FC.parse_config(raw, path, path.read_text(encoding="utf-8"))

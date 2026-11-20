@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import legacy_coverage
 from analysis.receptive_field_mapping.global_rf import stage as GST
 from analysis.receptive_field_mapping.global_rf.config import load_config as load_global
 from analysis.receptive_field_mapping.groups import map_stage as MS
@@ -66,6 +67,7 @@ def idle_priority() -> None:
 
 def map_worker_init(memoise: bool) -> None:
     idle_priority()
+    legacy_coverage.install()   # these equivalence tests assert the 2026-11-19 numbers, which were made under the pinned legacy coverage rule
     MS.init_worker(memoise)
 
 
@@ -105,7 +107,7 @@ def record_from_stored(ref: Path, unit: str, group_id: int, key: str) -> MS.Grou
         o = pickle.load(f)
     with open(ref / "maps" / "_rows" / f"{key}.pkl", "rb") as f:
         row = pickle.load(f)
-    return MS.GroupRecord(unit=unit, group_id=group_id, key=key, n=5, threshold=2, z=o["map"], valid=o["valid"], masks={}, peaks=(),
+    return MS.GroupRecord(unit=unit, group_id=group_id, key=key, n=5, z=o["map"], valid=o["valid"], masks={}, peaks=(),
                           area_mm2={}, vertex_count=np.zeros(0, np.int64), map_status=row["status"])
 
 

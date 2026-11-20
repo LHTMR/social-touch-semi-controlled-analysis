@@ -73,7 +73,7 @@ def small_outline(cfg: GlobalRfConfig, session: Mapping[str, Any], touch_data: M
     touches = np.sort(np.asarray(touches, np.int64))
     if len(touches) < cfg.min_single_touches:
         return _no_outline("small", touches, f"n = {len(touches)} < {cfg.min_single_touches}")
-    hm = UM.build_half_map(session, touch_data, touches, cfg.coverage)
+    hm = UM.build_half_map(session, touch_data, touches)
     if not np.isfinite(hm.z).any():
         raise ValueError(f"{where}: small map has no finite cell")
     cell = (float(session["cell_mm"][0]), float(session["cell_mm"][1]))
@@ -100,7 +100,7 @@ def large_outline(cfg: GlobalRfConfig, session: Mapping[str, Any], touch_data: M
         return _no_outline("large", touches, f"n = {len(touches)} < {cfg.min_single_touches}")
     if small.status != STATUS_OK:
         return _no_outline("large", touches, f"small half has no outline ({small.reason})")
-    hm = UM.build_half_map(session, touch_data, touches, cfg.coverage)
+    hm = UM.build_half_map(session, touch_data, touches)
     if not np.isfinite(hm.z).any():
         raise ValueError(f"{where}: large map has no finite cell")
     u_mm, v_mm = grid_axes_mm(session)

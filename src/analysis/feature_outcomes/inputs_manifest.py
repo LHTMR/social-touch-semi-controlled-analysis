@@ -2,7 +2,7 @@
 
 Versions of Python and the numerical libraries, the git commit and whether the working tree was clean, SHA-256 of every input file the chain reads
 (frozen single-touch tables, the single-touch maps and sessions of every unit in scope, the frozen single-touch list), the text of every config file
-(config snapshot), the coverage rule that is in force, the worker cap and the finished upstream stages. Nothing is guessed: a missing file raises.
+(config snapshot), the coverage rule (none: share_rules = 0, a vertex pressed by one single touch keeps its value), the worker cap and the finished upstream stages. Nothing is guessed: a missing file raises.
 """
 from __future__ import annotations
 
@@ -92,9 +92,7 @@ def build_manifest(cfg: FeatureOutcomesConfig, steps: StepConfigs, folders: Stag
                 "output_suffix": cfg.scope.output_suffix},
         "versions": key_parts["versions"], "git": git_state(),
         "compute": {"max_workers_config": cfg.compute.max_workers, "idle_priority": cfg.compute.idle_priority, "workers_this_run": workers, "blas_threads_per_worker": 1},
-        "coverage": {"rule": "legacy share of single touches that pressed a vertex (plan phase 1; removed in phase 2)",
-                     "group_maps": {"share_pct": steps.maps.coverage.share_pct, "rounding": steps.maps.coverage.rounding},
-                     "global_rf": {"share_pct": steps.global_rf.coverage.share_pct, "rounding": "round"}},
+        "coverage": {"rule": "none: a vertex pressed by at least one single touch keeps its value", "min_single_touches_per_vertex": 1, "share_rules": 0},
         "input_files_sha256": key_parts["inputs"],
         "upstream_stage_keys": key_parts["upstream"],
         "config_snapshot": {"feature_outcomes": cfg.path.read_text(encoding="utf-8"), **{n: cfg.sub_config_text(n) for n in cfg.sub_config_paths}},

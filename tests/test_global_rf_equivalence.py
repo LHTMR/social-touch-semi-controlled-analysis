@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import legacy_coverage
 from analysis.receptive_field_mapping.global_rf import small_large as SL
 from analysis.receptive_field_mapping.global_rf import stage as ST
 from analysis.receptive_field_mapping.global_rf.config import load_config
@@ -51,6 +52,7 @@ def idle_priority() -> None:
 
 def worker_init(memoise: bool) -> None:
     idle_priority()
+    legacy_coverage.install()   # these equivalence tests assert the 2026-11-19 numbers, which were made under the pinned legacy coverage rule
     ST.init_worker(memoise)
 
 

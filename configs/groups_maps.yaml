@@ -1,11 +1,7 @@
 # Group maps of 5 single touches (neuron x contact type) and their area-curve outlines, ported from the 2026-11-19 sandbox run.
 # Read only by src/analysis/receptive_field_mapping/groups/map_config.py (ruamel.yaml round-trip; missing or unknown keys raise).
 
-# LEGACY, plan phase 1 only (removed in phase 2): a vertex pressed by fewer than ceil(share_pct / 100 * 5) = 2 of the 5 single touches is blanked.
-# The sandbox imposed this by replacing a repo function inside the worker processes; here it is a plain value.
-coverage:
-  legacy_share_pct: 25
-  rounding: ceil
+# No coverage rule (removed in plan phase 2): a vertex pressed by at least one single touch keeps its value. A coverage block raises.
 
 # Frozen single-touch inputs of the 2026-11-19 run (the sandbox rfb results caches: _touch/<neuron>.pkl, _sessions/<neuron>_<contact>.pkl).
 # ST18-01 comes from the reprocessed (cloth-free) scan, the other 10 neurons from the original scan. Replaced by repo-built inputs in plan phase 6.
