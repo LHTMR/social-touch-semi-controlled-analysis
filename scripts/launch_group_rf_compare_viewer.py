@@ -39,8 +39,9 @@ def _show_exceptions() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--inputs-root", type=Path, required=True, help="folder the input paths of the viewer configs are relative to")
     args = parser.parse_args()
-    config = read_compare_config(args.config)
+    config = read_compare_config(args.config, args.inputs_root)
     app = QApplication(sys.argv)
     _show_exceptions()
     left = GroupStore(config.left.config)

@@ -46,8 +46,8 @@ class CompareConfig:
     difference_colormap: str
 
 
-def read_compare_config(path: Path) -> CompareConfig:
-    """Parse the YAML. A missing or unknown key raises; nothing has a default in code."""
+def read_compare_config(path: Path, inputs_root: Path) -> CompareConfig:
+    """Parse the YAML. A missing or unknown key raises; nothing has a default in code. inputs_root: see read_viewer_config."""
     with open(path, "r", encoding="utf-8") as fh:
         y = YAML(typ="safe").load(fh)
     if set(y) != _TOP_KEYS:
@@ -58,7 +58,7 @@ def read_compare_config(path: Path) -> CompareConfig:
     for s in sides:
         if set(s) != _SIDE_KEYS:
             raise ValueError(f"{path}: side keys {sorted(s)}, expected {sorted(_SIDE_KEYS)}")
-    built = [CompareSide(str(s["label"]), str(s["axis_label"]), read_viewer_config(Path(s["viewer_config"]))) for s in sides]
+    built = [CompareSide(str(s["label"]), str(s["axis_label"]), read_viewer_config(Path(s["viewer_config"]), inputs_root)) for s in sides]
     if len({s.label for s in built}) != len(built):
         raise ValueError(f"{path}: the labels of the runs must differ")
     values = tuple(str(v) for v in y["cell_values"])

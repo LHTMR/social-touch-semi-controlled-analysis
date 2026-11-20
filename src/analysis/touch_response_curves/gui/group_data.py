@@ -49,6 +49,8 @@ OUTCOMES: Tuple[Tuple[str, str, str], ...] = (
 )
 OUTCOME_NAMES = tuple(o[0] for o in OUTCOMES)
 CM_PENDING = "cm_not_computed_yet"
+CM_OUTCOMES = ("foot_area_ratio_cm", "foot_dice_cm", "peak_dist_cm_mm")
+CM_DROPPED = "coverage_matched_dropped"   # status of the coverage-matched outcomes of a run that has none (results.cm_dir null; dropped 2026-11-03)
 # What a truncated or foreign pickle, or an unexpected structure inside one, can raise.
 _READ_ERRORS = (OSError, EOFError, pickle.PickleError, ValueError, KeyError, TypeError, IndexError, AttributeError,
                 ImportError)
@@ -72,6 +74,8 @@ class ViewerConfig:
     axes_csv: Path
     touch_table_csv: Path
     results_dir: Path
+    references_dir: str       # folder of the unit sessions and references inside results_dir (e.g. references_contact_speed)
+    cm_dir: Optional[str]     # folder of the coverage-matched files inside results_dir; None (null in the config) = the run has none and its outcomes are read from groups_outcomes.csv only
     fixed_new_npz: Path
     fixed_old_npz: Path
     fixed_change_csv: Path
@@ -97,7 +101,7 @@ class ViewerConfig:
 
 _CONFIG_KEYS = {
     "input": {"groups_csv", "axes_csv", "touch_table_csv"},
-    "results": {"results_dir"},
+    "results": {"results_dir", "references_dir", "cm_dir"},
     "fixed_perimeters": {"new_masks_npz", "old_masks_npz", "change_csv"},
     "method": {"name", "hash_key"},
     "expected": {"n_groups", "n_neuron_contact_types"},
@@ -109,8 +113,14 @@ _CONFIG_KEYS = {
 _ON_SCREEN_KEYS = {"depth_label", "note"}
 
 
-def read_viewer_config(path: Path) -> ViewerConfig:
-    """Parse the YAML. A missing or unknown key, or an input file that does not exist, raises."""
+def read_viewer_config(path: Path, inputs_root: Path) -> ViewerConfig:
+    """Parse the YAML. A missing or unknown key, or an input file that does not exist, raises.
+
+    Every input path of the file is relative to `inputs_root` (the folder that holds the box run and its tables; the launcher requires it as --inputs-root, so a
+    config names no machine-specific folder). An absolute path in the file is used as it is."""
+    inputs_root = Path(inputs_root)
+    if not inputs_root.is_dir():
+        raise FileNotFoundError(f"inputs root {inputs_root} is not a folder")
     with open(path, "r", encoding="utf-8") as fh:
         y = YAML(typ="rt").load(fh)
     raise_if_retired_velocity(y, f"viewer config {path}")
@@ -129,11 +139,13 @@ def read_viewer_config(path: Path) -> ViewerConfig:
     if len(set(colours.values())) != 3:
         raise ValueError(f"{path}: the three perimeter colours must differ, got {colours}")
     return ViewerConfig(
-        groups_csv=_existing(y["input"]["groups_csv"]), axes_csv=_existing(y["input"]["axes_csv"]),
-        touch_table_csv=_existing(y["input"]["touch_table_csv"]), results_dir=_existing(y["results"]["results_dir"]),
-        fixed_new_npz=_existing(y["fixed_perimeters"]["new_masks_npz"]),
-        fixed_old_npz=_existing(y["fixed_perimeters"]["old_masks_npz"]),
-        fixed_change_csv=_existing(y["fixed_perimeters"]["change_csv"]),
+        groups_csv=_existing(y["input"]["groups_csv"], inputs_root), axes_csv=_existing(y["input"]["axes_csv"], inputs_root),
+        touch_table_csv=_existing(y["input"]["touch_table_csv"], inputs_root), results_dir=_existing(y["results"]["results_dir"], inputs_root),
+        references_dir=_existing_name(y["results"]["references_dir"], _existing(y["results"]["results_dir"], inputs_root)),
+        cm_dir=None if y["results"]["cm_dir"] is None else _existing_name(y["results"]["cm_dir"], _existing(y["results"]["results_dir"], inputs_root)),
+        fixed_new_npz=_existing(y["fixed_perimeters"]["new_masks_npz"], inputs_root),
+        fixed_old_npz=_existing(y["fixed_perimeters"]["old_masks_npz"], inputs_root),
+        fixed_change_csv=_existing(y["fixed_perimeters"]["change_csv"], inputs_root),
         method_name=str(y["method"]["name"]), hash_key=str(y["method"]["hash_key"]),
         n_groups=int(y["expected"]["n_groups"]), n_units=int(y["expected"]["n_neuron_contact_types"]),
         velocity_column={str(k): str(v) for k, v in y["touch_table"]["velocity_column"].items()},
@@ -146,11 +158,17 @@ def read_viewer_config(path: Path) -> ViewerConfig:
         depth_label=str(on_screen["depth_label"]), note=str(on_screen["note"]))
 
 
-def _existing(p) -> Path:
-    path = Path(str(p))
+def _existing(p, root: Path) -> Path:
+    path = root / str(p)
     if not path.exists():
         raise FileNotFoundError(f"configured path does not exist: {path}")
     return path
+
+
+def _existing_name(name, folder: Path) -> str:
+    if not (folder / str(name)).is_dir():
+        raise FileNotFoundError(f"configured folder does not exist: {folder / str(name)}")
+    return str(name)
 
 
 # ------------------------------------------------------------------------------------------------ groups and boxes
@@ -345,10 +363,10 @@ def fixed_change_columns() -> List[str]:
     return cols
 
 
-def read_unit_context(results_dir: Path, neuron: str, contact: str, method: str, margin_mm: float,
+def read_unit_context(results_dir: Path, references_dir: str, neuron: str, contact: str, method: str, margin_mm: float,
                       fixed_paths: Tuple[Path, Path, Path]) -> UnitContext:
     """Grid + fixed view + reference + fixed perimeters of a neuron x contact type."""
-    refs = results_dir / "references_valid_touches"
+    refs = results_dir / references_dir
     sp = refs / f"{neuron}_{contact}_session.pkl"
     try:
         s = _read_pickle(sp)
@@ -471,11 +489,13 @@ def _outcome_status(name: str, val: float, area_status: str, cm: Optional[dict],
     raise ValueError(f"{name} NaN with both Area curve runs ok")
 
 
-def _read_outcome_csv(path: Path) -> pd.DataFrame:
+def _read_outcome_csv(path: Path, with_cm: bool) -> pd.DataFrame:
+    """with_cm False (results.cm_dir null): the three coverage-matched outcomes are not in the table and are not required."""
     df = pd.read_csv(path, float_precision="round_trip", keep_default_na=False, na_values=[""], low_memory=False)
     if "group_key" in df.columns:  # the final table names it group_key, the per-unit tables key
         df = df.rename(columns={"group_key": "key"})
-    need = {"key", "status", "reason"} | set(OUTCOME_NAMES) | {f"status__{c}" for c in OUTCOME_NAMES}
+    names = [n for n in OUTCOME_NAMES if with_cm or n not in CM_OUTCOMES]
+    need = {"key", "status", "reason"} | set(names) | {f"status__{c}" for c in names}
     if need - set(df.columns):
         raise ValueError(f"{path} lacks columns {sorted(need - set(df.columns))}")
     if df.key.duplicated().any():
@@ -483,9 +503,11 @@ def _read_outcome_csv(path: Path) -> pd.DataFrame:
     return df
 
 
-def _row_to_record(row) -> OutcomeRecord:
+def _row_to_record(row, with_cm: bool) -> OutcomeRecord:
     reason = row["reason"]
-    return OutcomeRecord({k: float(row[k]) for k in OUTCOME_NAMES}, {k: str(row[f"status__{k}"]) for k in OUTCOME_NAMES},
+    values = {k: (float(row[k]) if with_cm or k not in CM_OUTCOMES else float("nan")) for k in OUTCOME_NAMES}
+    statuses = {k: (str(row[f"status__{k}"]) if with_cm or k not in CM_OUTCOMES else CM_DROPPED) for k in OUTCOME_NAMES}
+    return OutcomeRecord(values, statuses,
                          str(row["status"]), "" if pd.isna(reason) else str(reason), "run CSV")
 
 
@@ -569,7 +591,7 @@ class GroupStore:
         """Rescan the run's folders. Called at start and by the Refresh button."""
         rd = self.config.results_dir
         map_files = self._scan(rd / "_cache", self.groups)
-        cm_files = self._scan(rd / "_cache_cm", self._cm_keys)
+        cm_files = set() if self.config.cm_dir is None else self._scan(rd / self.config.cm_dir, self._cm_keys)
         self._csv_rows = self._read_csv_rows(rd)
         self._map_files, self._cm_files = map_files, cm_files
         # A derived record is final once its coverage-matched file was there; else derive it again.
@@ -591,11 +613,12 @@ class GroupStore:
         paths = [final] if final.is_file() else sorted((rd / "_partial").glob("*.csv"))
         rows: Dict[str, OutcomeRecord] = {}
         for p in paths:
-            df = _read_outcome_csv(p)
+            with_cm = self.config.cm_dir is not None
+            df = _read_outcome_csv(p, with_cm)
             for row in df.to_dict("records"):
                 if row["key"] not in self.groups:
                     raise ValueError(f"{p}: key {row['key']} matches no group")
-                rows[row["key"]] = _row_to_record(row)
+                rows[row["key"]] = _row_to_record(row, with_cm)
         return rows
 
     # ------------------------------------------------------------------ state of a group
@@ -628,7 +651,9 @@ class GroupStore:
         return self.config.results_dir / "_cache" / f"{g.key}.pkl"
 
     def cm_path(self, g: Group) -> Path:
-        return self.config.results_dir / "_cache_cm" / f"{g.cm_key}.pkl"
+        if self.config.cm_dir is None:
+            raise ValueError("this run has no coverage-matched folder (results.cm_dir is null): its outcomes come from groups_outcomes.csv only")
+        return self.config.results_dir / self.config.cm_dir / f"{g.cm_key}.pkl"
 
     # ------------------------------------------------------------------ grids and box text
     def units(self) -> List[Tuple[str, str]]:
@@ -661,7 +686,7 @@ class GroupStore:
             self._units.move_to_end(k)
             return self._units[k]
         c = self.config
-        ctx = read_unit_context(c.results_dir, neuron, contact, c.method_name, c.map_margin_mm,
+        ctx = read_unit_context(c.results_dir, c.references_dir, neuron, contact, c.method_name, c.map_margin_mm,
                                 (c.fixed_new_npz, c.fixed_old_npz, c.fixed_change_csv))
         self._units[k] = ctx
         while len(self._units) > c.unit_cache_size:
