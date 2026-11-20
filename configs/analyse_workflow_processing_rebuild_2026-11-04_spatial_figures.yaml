@@ -1000,7 +1000,7 @@ tasks:
 
   # Touch response curves for the 7 firing outcomes: six shapes per neuron x contact
   # type x outcome x dimension, scored on held-out touches. Reads the frozen snapshot
-  # named in configs/touch_response_curves.yaml, so it depends on no other task.
+  # named in configs/touch_response_curves_contact_speed.yaml, so it depends on no other task.
   # Output: 4_analysed/4_cross/10_touch_response_curves/
   cross_touch_response_curves:
     category: cross_domain
@@ -1008,5 +1008,5 @@ tasks:
     bypass: false
     options:
       force_processing: false
-      config_path: configs/touch_response_curves.yaml
+      config_path: configs/touch_response_curves_contact_speed.yaml
     depends_on: []

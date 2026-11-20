@@ -1,26 +1,29 @@
+# RETIRED velocity (tap_approach_w100 / stroke_tangential): not runnable under production rules (2026-11-20, groups-of-5 port, phase 5).
+# The velocity-reading code raises on these names. Kept only as a record of how the historical outputs were produced.
+# Production velocity: tap_fall_speed (tap), stroke_contact_speed (stroke); see configs/*_contact_speed.yaml.
 # Group receptive field viewer (scripts/launch_group_rf_viewer.py).
 # Read with ruamel.yaml. Every key is required and an unknown key raises: nothing has a default in code.
 # The viewer only reads these paths. It never writes into them.
 
 input:
   # 6166 distinct touch sets; `labels` lists every box a set belongs to, `members` its touches.
-  groups_csv: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/groups.csv"
+  groups_csv: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/groups.csv"
   # Box centres per neuron x contact type and axis: centre i = tmin + i * h, box = centre +- h.
-  axes_csv: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/axes.csv"
+  axes_csv: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/axes.csv"
   # Measured velocity, depth and area per touch (medians of the selected group).
-  touch_table_csv: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv"
+  touch_table_csv: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv"
 
 results:
   # Holds _cache, _cache_cm, _partial and references_valid_touches. Being written while the run is going on.
-  results_dir: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin"
+  results_dir: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin"
 
 fixed_perimeters:
   # Per-neuron perimeters from tap and stroke touches pooled, keys <neuron>__all__<core|mid|foot>, on the same 150 x 150
   # grid as the contact type maps. New: valid touches only. Old: the earlier touch set.
-  new_masks_npz: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/refs_masks_valid.npz"
-  old_masks_npz: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/analysis_v1/out/refs_masks.npz"
+  new_masks_npz: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/refs_masks_valid.npz"
+  old_masks_npz: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/analysis_v1/out/refs_masks.npz"
   # Areas and Dice old vs new, printed in the viewer and checked against the masks when a neuron is opened.
-  change_csv: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/perimeter_change_per_neuron.csv"
+  change_csv: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/perimeter_change_per_neuron.csv"
 
 method:
   name: area_curve

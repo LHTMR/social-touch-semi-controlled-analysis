@@ -16,6 +16,7 @@ from ruamel.yaml import YAML
 from analysis.touch_response_curves.curve_description import BehaviourThresholds, CoverageSettings
 from analysis.touch_response_curves.curve_scoring import SplitSettings
 from analysis.touch_response_curves.curve_shapes import SolverSettings
+from analysis.touch_response_curves.retired_velocity import raise_if_retired_velocity
 from analysis.touch_response_curves.run_curves import (
     ComputeSettings,
     CurveFitSettings,
@@ -107,6 +108,7 @@ _DIMENSION_KEYS = (
 
 def parse_curves_config(raw: Mapping) -> CurvesConfig:
     """Return the settings of a plain-data config, or raise on a missing or unknown key."""
+    raise_if_retired_velocity(raw, "touch response curves config")
     _raise_unless_exact_keys(raw, _TOP_LEVEL_KEYS, "top level")
     source = _section(
         raw,

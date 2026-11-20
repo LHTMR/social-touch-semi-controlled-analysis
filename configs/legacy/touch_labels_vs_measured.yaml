@@ -1,20 +1,23 @@
+# RETIRED velocity (tap_approach_w100 / stroke_tangential): not runnable under production rules (2026-11-20, groups-of-5 port, phase 5).
+# The velocity-reading code raises on these names. Kept only as a record of how the historical outputs were produced.
+# Production velocity: tap_fall_speed (tap), stroke_contact_speed (stroke); see configs/*_contact_speed.yaml.
 # Instructed labels against measured values: one stacked count histogram per
 # neuron x contact type x dimension. Read with ruamel.yaml at the entry point only
 # (touch_labels_vs_measured.read_config). Every key is required, an unknown key raises.
 
 input:
   # The valid touches: depth, area and new velocity all above 0.
-  valid_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/touch_table_6723.csv"
+  valid_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/touch_table_6723.csv"
   valid_table_sha256: "6e60b181d9f25f1c0004415b10198b281954f2a423fab3ad273e5e96b9ae318b"
   # All touches, needed to count the invalid touches each label lost.
-  all_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv"
+  all_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv"
   all_table_sha256: "23111debb64e4324df6de02e9824e8ee1845db20f215da594051569f5a107941"
-  invalid_list_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/invalid_touches.csv"
+  invalid_list_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/invalid_touches.csv"
   # Where the instructed labels live: the four *_metadata columns of the merged session CSV.
-  merged_root: "3_merged"
+  merged_root: "<data root>/3_merged"
   merged_csv_name: "{session}_semicontrolled_aggregated_session.csv"
   # The placement of the similarity boxes: the valid-touch heatmaps' t_min and half-width.
-  box_axes_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/axes.csv"
+  box_axes_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin_groups/axes.csv"
 
 expected:
   n_all_touches: 7156
@@ -24,7 +27,7 @@ expected:
   contact_types: [tap, stroke]
 
 output:
-  folder: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/touch_labels_vs_measured_2026-11-03"
+  folder: "<figure-review folder>/touch_labels_vs_measured_2026-11-03"
   summary_csv_name: label_summary.csv
   # The dot-style figures, same file names as the histograms.
   dots_folder: dots

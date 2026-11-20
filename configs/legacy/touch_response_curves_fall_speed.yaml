@@ -1,3 +1,6 @@
+# RETIRED velocity (tap_approach_w100 / stroke_tangential): not runnable under production rules (2026-11-20, groups-of-5 port, phase 5).
+# The velocity-reading code raises on these names. Kept only as a record of how the historical outputs were produced.
+# Production velocity: tap_fall_speed (tap), stroke_contact_speed (stroke); see configs/*_contact_speed.yaml.
 # Touch response curves for the 7 firing outcomes, tap velocity = fall speed per tap (the researcher's decision, 2026-11-03).
 # Definition: touch_response_curves_input_fall_speed/code/fs1_fall_speed.py. Results go to 4_cross/10_touch_response_curves_fall_speed.
 # Plan: docs/development/plans/active/touch-response-curves-firing.md
@@ -12,10 +15,10 @@ input:
   # output folder: run scripts/run_touch_response_curves.py with that folder. The workflow
   # node still points at 4_cross/10_touch_response_curves, and raises on that folder's older
   # results unless forced.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_fall_speed/touch_table_fall_speed_6935.csv"
+  touch_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_fall_speed/touch_table_fall_speed_6935.csv"
   touch_table_sha256: "15da059095d296e6f5422ec2041ab101f85f7cbcd075cb4a96ab73d71d8904e0"
   # The 4 touches with no contact (plan's choice P2), listed by id and left out.
-  no_contact_touches_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/no_contact_touches.csv"
+  no_contact_touches_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/no_contact_touches.csv"
   touch_id_column: touch_id
   neuron_column: neuron_id
   contact_type_column: contact_type

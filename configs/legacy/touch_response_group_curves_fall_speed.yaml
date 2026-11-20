@@ -1,3 +1,6 @@
+# RETIRED velocity (tap_approach_w100 / stroke_tangential): not runnable under production rules (2026-11-20, groups-of-5 port, phase 5).
+# The velocity-reading code raises on these names. Kept only as a record of how the historical outputs were produced.
+# Production velocity: tap_fall_speed (tap), stroke_contact_speed (stroke); see configs/*_contact_speed.yaml.
 # Touch response curves for the 6 receptive-field map outcomes, on groups of touches, tap velocity = fall speed per tap (the researcher's decision, 2026-11-03).
 # The 3 coverage-matched outcomes are dropped. Results go to 4_cross/10_touch_response_curves_map_outcomes_fall_speed.
 # Read with ruamel.yaml at the entry point only (group_curve_config.read_group_curves_config_file).
@@ -5,13 +8,13 @@
 # No key here sets the output folder: run scripts/run_touch_response_group_curves.py with it.
 
 input:
-  groups_outcomes_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/groups_outcomes.csv"
+  groups_outcomes_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/groups_outcomes.csv"
   groups_outcomes_sha256: "f1a95edfaaa4a70cbe65605f50af5ed213c3b54f304fc97ea8dc46ebb708a94e"
-  groups_run_meta_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/run_meta.json"
-  groups_checks_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/checks.json"
+  groups_run_meta_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/run_meta.json"
+  groups_checks_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_fall_speed/checks.json"
   # The valid touches. Each group's medians are recomputed from it at every load, and the
   # simulation draws its per-touch values on it.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_fall_speed/touch_table_fall_speed_6935.csv"
+  touch_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_fall_speed/touch_table_fall_speed_6935.csv"
   touch_table_sha256: "15da059095d296e6f5422ec2041ab101f85f7cbcd075cb4a96ab73d71d8904e0"
   group_key_column: group_key
   neuron_column: session_id

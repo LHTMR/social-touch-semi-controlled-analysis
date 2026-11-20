@@ -1,16 +1,19 @@
+# RETIRED velocity (tap_approach_w100 / stroke_tangential): not runnable under production rules (2026-11-20, groups-of-5 port, phase 5).
+# The velocity-reading code raises on these names. Kept only as a record of how the historical outputs were produced.
+# Production velocity: tap_fall_speed (tap), stroke_contact_speed (stroke); see configs/*_contact_speed.yaml.
 # Touch response curves for the 9 receptive-field map outcomes, on groups of touches.
 # Read with ruamel.yaml at the entry point only (group_curve_config.read_group_curves_config_file).
 # Every key is required and an unknown key raises: nothing has a default in code.
 # No key here sets the output folder: run scripts/run_touch_response_group_curves.py with it.
 
 input:
-  groups_outcomes_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/groups_outcomes.csv"
+  groups_outcomes_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/groups_outcomes.csv"
   groups_outcomes_sha256: "17147bc7ddbeb2df682ada8f03763a19df750b13eb909feaed7986d84aac8dbb"
-  groups_run_meta_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/run_meta.json"
-  groups_checks_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/checks.json"
+  groups_run_meta_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/run_meta.json"
+  groups_checks_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/checks.json"
   # The valid touches. Each group's medians are recomputed from it at every load, and the
   # simulation draws its per-touch values on it.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/touch_table_6723.csv"
+  touch_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_valid/touch_table_6723.csv"
   touch_table_sha256: "6e60b181d9f25f1c0004415b10198b281954f2a423fab3ad273e5e96b9ae318b"
   group_key_column: group_key
   neuron_column: session_id

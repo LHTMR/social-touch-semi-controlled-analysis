@@ -23,7 +23,7 @@ from analysis.touch_response_curves.sentence_check import (
 from analysis.touch_response_curves.touch_table import sha256_of_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_curves.yaml"
+SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_curves_contact_speed.yaml"
 N_FEW_TOUCHES = 3
 
 
@@ -505,7 +505,7 @@ def test_config_raises_on_a_missing_and_an_unknown_key(input_files):
 
 def test_shipped_config_declares_the_planned_analysis():
     config = read_curves_config_file(SHIPPED_CONFIG)
-    assert config.expectation.n_touches == 6723
+    assert config.expectation.n_touches == 7145
     assert all(entry.n_blank == 0 and entry.n_non_positive == 0 for entry in config.expectation.x_columns)
     assert config.columns.n_curve_sets == 462
     assert len(config.columns.outcomes) == 7

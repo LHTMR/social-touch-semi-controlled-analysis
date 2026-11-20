@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 from ruamel.yaml import YAML
 
+from analysis.touch_response_curves.retired_velocity import raise_if_retired_velocity
+
 LEVELS = ("core", "mid", "foot")
 PAIRS = ("velocityxdepth", "velocityxarea", "depthxarea")
 AXIS_UNITS = {"velocity": "mm/s", "depth": "mm", "area": "mm²"}
@@ -111,6 +113,7 @@ def read_viewer_config(path: Path) -> ViewerConfig:
     """Parse the YAML. A missing or unknown key, or an input file that does not exist, raises."""
     with open(path, "r", encoding="utf-8") as fh:
         y = YAML(typ="rt").load(fh)
+    raise_if_retired_velocity(y, f"viewer config {path}")
     on_screen = y["on_screen"] if "on_screen" in y else {"depth_label": "depth", "note": ""}
     if set(on_screen) != _ON_SCREEN_KEYS:
         raise ValueError(f"{path} [on_screen]: keys {sorted(on_screen)}, expected {sorted(_ON_SCREEN_KEYS)}")

@@ -28,6 +28,8 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator, MultipleLocator
 from ruamel.yaml import YAML
 
+from analysis.touch_response_curves.retired_velocity import raise_if_retired_velocity
+
 TOP_LEVEL_KEYS = {"input", "expected", "output", "colours", "dimensions", "figure", "dots"}
 KEY_COLUMNS = ["block_order_id", "trial_id", "single_touch_id"]
 ID_COLUMNS = ["touch_id", "neuron_id", "contact_type", "touch"]
@@ -39,6 +41,7 @@ TOP_N_LISTED = 5
 def read_config(path: Path) -> dict[str, Any]:
     """Read and check the config. Raises on an unknown or missing top-level key or a bad colour ramp."""
     config = YAML(typ="safe").load(Path(path).read_text(encoding="utf-8"))
+    raise_if_retired_velocity(config, f"touch labels config {path}")
     if set(config) != TOP_LEVEL_KEYS:
         raise ValueError(f"{path}: top-level keys {sorted(config)} != {sorted(TOP_LEVEL_KEYS)}")
     for dimension in config["dimensions"]:

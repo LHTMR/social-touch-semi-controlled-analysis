@@ -30,9 +30,9 @@ from analysis.touch_response_curves.sentence_check import SentenceMismatch
 from analysis.touch_response_curves.touch_table import sha256_of_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_group_curves.yaml"
-FIRING_CONFIG = REPO_ROOT / "configs" / "touch_response_curves.yaml"
-TEST_OUTCOMES = ("area_core_mm2", "foot_dice_cm", "coverage_mm2")
+SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_group_curves_contact_speed.yaml"
+FIRING_CONFIG = REPO_ROOT / "configs" / "touch_response_curves_contact_speed.yaml"
+TEST_OUTCOMES = ("area_core_mm2", "foot_dice", "coverage_mm2")
 
 
 def _read_yaml(path: Path) -> dict:
@@ -56,8 +56,8 @@ def _write_group_inputs(folder: Path) -> tuple[dict, pd.DataFrame]:
                         "neuron_id": neuron,
                         "contact_type": contact_type,
                         "touch": touch,
-                        "tap_approach_w100": velocity[touch] if contact_type == "tap" else np.nan,
-                        "stroke_tangential": velocity[touch] if contact_type == "stroke" else np.nan,
+                        "tap_fall_speed": velocity[touch] if contact_type == "tap" else np.nan,
+                        "stroke_contact_speed": velocity[touch] if contact_type == "stroke" else np.nan,
                         "touch_depth": depth[touch],
                         "touch_area": area[touch],
                     }
@@ -79,12 +79,12 @@ def _write_group_inputs(folder: Path) -> tuple[dict, pd.DataFrame]:
                         "status": "partial" if is_blank else "ok",
                         "reason": "cm_failed: no overlap" if is_blank else "",
                         "area_core_mm2": 3.0 if neuron == "N2" and contact_type == "tap" else float(10 + rng.normal(0, 1)),
-                        "foot_dice_cm": np.nan
+                        "foot_dice": np.nan
                         if is_blank
                         else float(0.2 + (0.003 * median_velocity if rises else 0.0) + rng.normal(0, 0.01)),
                         "coverage_mm2": float(1000 + 4 * median_velocity + rng.normal(0, 30)),
                         "status__area_core_mm2": "ok",
-                        "status__foot_dice_cm": "cm_no_coverage_overlap" if is_blank else "ok",
+                        "status__foot_dice": "cm_no_coverage_overlap" if is_blank else "ok",
                         "status__coverage_mm2": "ok",
                         "members": " ".join(str(member) for member in members),
                     }
@@ -221,14 +221,14 @@ def test_zero_blank_and_constant_outcomes_take_their_rules(finished_run):
     assert (constant["status"] == "outcome_has_no_variation").all()
     assert not constant["is_scored"].any()
     blank = summary[
-        (summary["neuron_id"] == "N1") & (summary["contact_type"] == "tap") & (summary["outcome"] == "foot_dice_cm")
+        (summary["neuron_id"] == "N1") & (summary["contact_type"] == "tap") & (summary["outcome"] == "foot_dice")
     ]
     assert (blank["n_no_outcome_value"] == 1).all()
     n_unit = len(groups[(groups["session_id"] == "N1") & (groups["gesture"] == "tap")])
     assert (blank["n_groups"] == n_unit - 1).all()
     excluded = pd.read_csv(output_dir / "excluded_groups.csv")
     assert len(excluded) == 1
-    assert excluded.iloc[0]["left_out_of"] == "foot_dice_cm curves"
+    assert excluded.iloc[0]["left_out_of"] == "foot_dice curves"
     assert excluded.iloc[0]["status"] == "cm_no_coverage_overlap"
 
 
@@ -238,7 +238,7 @@ def test_rising_relation_is_found_and_stated_in_groups(finished_run):
     line = next(
         line
         for line in text.splitlines()
-        if line.startswith("- N1 × stroke: foot Dice, coverage-matched rises") and "velocity" in line
+        if line.startswith("- N1 × stroke: foot Dice rises") and "velocity" in line
     )
     assert re.search(r"n = \d+ groups", line)
     assert "of its own groups" in line and "against the overall average" in line
@@ -313,7 +313,7 @@ def test_tally_has_both_scores_side_by_side_and_naming_ignores_them(finished_run
 def test_sentences_name_both_scores(finished_run):
     _, output_dir, _, _, _ = finished_run
     text = (output_dir / "sentences.md").read_text(encoding="utf-8")
-    line = next(line for line in text.splitlines() if line.startswith("- N1 × stroke: foot Dice, coverage-matched rises"))
+    line = next(line for line in text.splitlines() if line.startswith("- N1 × stroke: foot Dice rises"))
     assert re.search(r"predicts −?[\d.]+% against the training average and −?[\d.]+% against the overall average", line)
 
 

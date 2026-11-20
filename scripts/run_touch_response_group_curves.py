@@ -58,7 +58,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("run", "time-sample", "rename"))
     parser.add_argument("output_dir", type=Path, nargs="?")
-    parser.add_argument("--config", type=Path, default=Path("configs/touch_response_group_curves.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/touch_response_group_curves_contact_speed.yaml"))
     parser.add_argument("--workers", type=int)
     args = parser.parse_args()
     config = read_group_curves_config_file(args.config)

@@ -20,7 +20,7 @@ from analysis.touch_response_curves.figures.touch_labels_vs_measured import (
     stack_counts,
 )
 
-CONFIG = Path(__file__).resolve().parents[1] / "configs" / "touch_labels_vs_measured.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "configs" / "touch_labels_vs_measured_contact_speed.yaml"
 
 
 def test_edges_are_every_second_box_and_the_maximum_is_inside() -> None:

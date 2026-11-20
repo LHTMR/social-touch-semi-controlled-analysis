@@ -37,7 +37,7 @@ def _show_exceptions() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "touch_response_curves_group_viewer.yaml")
+    parser.add_argument("--config", type=Path, required=True)
     config = read_viewer_config(parser.parse_args().config)
     app = QApplication(sys.argv)
     _show_exceptions()

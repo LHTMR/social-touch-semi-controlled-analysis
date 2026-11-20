@@ -52,7 +52,7 @@ _FORBIDDEN_WORDS = re.compile(r"\b(cell|cells|leak|leaks|leakage)\b", flags=re.I
 
 _COVERAGE_INK = CATEGORICAL_COLORS[0]
 
-_VIEWER_CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "touch_response_curves_group_viewer.yaml"
+_VIEWER_CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "legacy" / "touch_response_curves_group_viewer.yaml"
 # Copied from gui/group_drawing.py, where they are inline: _draw_record_perimeters,
 # _add_line and _panel_map. tests/test_touch_response_outcome_guide.py fails if they stop agreeing.
 RECORD_PERIMETER_WIDTH_PT = 1.5
