@@ -4,6 +4,7 @@ Replaces the frozen sandbox caches of the 2026-11-19 run (rfb results _touch / _
 
     4_analysed/2_spatial/10_map_single_touch/<session>/single_touch_rf_mean_depthw.npz    R  (depth-weighted rate; its entries also define M)
     4_analysed/2_spatial/10_map_single_touch/<session>/single_touch_rf_mean_basic.npz     R_basic (plain rate; the single-touch maps of the outcomes)
+    4_analysed/2_spatial/10_map_single_touch/<session>/single_touch_rf_max_basic.npz      largest raw IFF per single touch and vertex (load_raw_max, plan phase 6b)
     4_analysed/0_foundation/20_compute_series/<session>_series_augmented_population_cache.npz   contact points (C), single-touch gesture labels, raw mesh
     4_analysed/2_spatial/50_extract_boundaries/iff_mean/<session>/radial/<session>_population_response_fields.npz   SLIM mesh, aligned UV, 150 x 150 grids
 
@@ -62,6 +63,7 @@ class SingleTouchInputs:
         s = self.session_of(neuron)
         d = self.store_folder(s)
         return {"store_mean_depthw": d / single_touch_rf_store_filename("mean", "depthw"), "store_mean_basic": d / single_touch_rf_store_filename("mean", "basic"),
+                "store_max_basic": d / single_touch_rf_store_filename("max", "basic"),
                 "population_cache": self.population_cache(s), "geometry": self.geometry_file(s)}
 
 
@@ -71,26 +73,51 @@ def _need(p: Path) -> Path:
     return p
 
 
-def _store_matrix(folder: Path, weighting: str, uids: list, nn: np.ndarray, n_raw: int) -> tuple[sparse.csr_matrix, sparse.csr_matrix, list]:
-    """(values, support, per-touch sorted raw vertex sets) of one single-touch store on the SLIM vertices; rows follow uids."""
+def _store_matrix(folder: Path, weighting: str, uids: list, nn: np.ndarray, n_raw: int) -> tuple[sparse.csr_matrix, sparse.csr_matrix, list, list]:
+    """(values, support, per-touch sorted raw vertex sets, the values in that vertex order) of one single-touch store on the SLIM vertices; rows follow uids."""
     meta = read_store_metadata(folder, "mean", weighting)
     if meta["mesh"]["n_vertices"] != n_raw:
         raise ValueError(f"{folder} mean_{weighting}: store mesh has {meta['mesh']['n_vertices']} vertices, population cache {n_raw}")
     st = load_touch_rfs(folder, "mean", weighting, uids)
-    rows, cols, vals, sets = [], [], [], []
+    rows, cols, vals, sets, sorted_vals = [], [], [], [], []
     for t, u in enumerate(uids):
         tr = st[u]
         rows.append(np.full(len(tr.vertex_index), t))
         cols.append(tr.vertex_index.astype(np.int64))
         vals.append(tr.value)
-        sets.append(np.sort(tr.vertex_index))
+        o = np.argsort(tr.vertex_index, kind="stable")
+        sets.append(tr.vertex_index[o])
+        sorted_vals.append(tr.value[o])
     rows, cols, vals = (np.concatenate(x) for x in (rows, cols, vals))
     shape = (len(uids), n_raw)
     R = sparse.csr_matrix((vals, (rows, cols)), shape=shape)
     M = sparse.csr_matrix((np.ones_like(vals), (rows, cols)), shape=shape)
     if M.nnz and M.max() > 1:
         raise ValueError(f"{folder} mean_{weighting}: duplicate (single touch, vertex) entries")
-    return R.tocsc()[:, nn].tocsr(), M.tocsc()[:, nn].tocsr(), sets
+    return R.tocsc()[:, nn].tocsr(), M.tocsc()[:, nn].tocsr(), sets, sorted_vals
+
+
+def _raw_max(folder: Path, uids: list, nn: np.ndarray, n_raw: int, mean_sets: list, mean_values: list, neuron: str) -> np.ndarray:
+    """Largest raw IFF (Hz) of each single touch: the maximum of the max_basic store (unweighted largest frame IFF per vertex over the frames in which the vertex
+    was pressed in) over the vertices that reach the SLIM map (a raw vertex that is the nearest raw vertex of some SLIM vertex), as the sandbox
+    touch_raw_max did. NaN for a single touch with no such vertex. Checks: same vertices as mean_basic, finite values, max >= mean at every vertex."""
+    st = load_touch_rfs(folder, "max", "basic", uids)
+    on_map = np.zeros(n_raw, bool)
+    on_map[nn] = True
+    out = np.full(len(uids), np.nan)
+    for t, u in enumerate(uids):
+        tr = st[u]
+        if not np.isfinite(tr.value).all():
+            raise ValueError(f"{neuron}: single touch {t} has a non-finite largest raw IFF")
+        order = np.argsort(tr.vertex_index, kind="stable")
+        if not np.array_equal(tr.vertex_index[order], mean_sets[t]):
+            raise ValueError(f"{neuron}: single touch {t}: max_basic and mean_basic hold different vertices")
+        if (tr.value[order] < mean_values[t] - 1e-9).any():
+            raise ValueError(f"{neuron}: single touch {t}: largest raw IFF below the mean at some vertex")
+        sel = on_map[tr.vertex_index.astype(np.int64)]
+        if sel.any():
+            out[t] = float(tr.value[sel].max())
+    return out
 
 
 def load_touch_data(inp: SingleTouchInputs, neuron: str) -> dict[str, Any]:
@@ -118,11 +145,26 @@ def load_touch_data(inp: SingleTouchInputs, neuron: str) -> dict[str, Any]:
     row_of = {tuple(k): i for i, k in enumerate(store_keys.tolist())}
     if not np.array_equal(store_gestures[[row_of[u] for u in uids]], gtypes):
         raise ValueError(f"{neuron}: gesture labels of the store differ from the population cache")
-    R, M, sets_dw = _store_matrix(folder, "depthw", uids, nn, n_raw)
-    R_basic, _, sets_b = _store_matrix(folder, "basic", uids, nn, n_raw)
+    R, M, sets_dw, _ = _store_matrix(folder, "depthw", uids, nn, n_raw)
+    R_basic, _, sets_b, vals_b = _store_matrix(folder, "basic", uids, nn, n_raw)
     if any(not np.array_equal(a, b) for a, b in zip(sets_dw, sets_b)):
         raise ValueError(f"{neuron}: mean_basic and mean_depthw hold different vertex sets for some single touch")
     return dict(session_id=neuron, full_id=session, gtypes=gtypes, R=R, M=M, C=C, R_basic=R_basic, n_touches=T, touch_keys=keys)
+
+
+def load_raw_max(inp: SingleTouchInputs, neuron: str) -> np.ndarray:
+    """Largest raw IFF (Hz) of every single touch of a neuron, in the row order of load_touch_data (population cache order); NaN when no vertex reaches the map."""
+    session = inp.session_of(neuron)
+    pop = np.load(_need(inp.population_cache(session)), allow_pickle=True)
+    keys, raw_V = pop["touch_triple_keys"].astype(np.int64), pop["forearm_vertices"]
+    geo = np.load(_need(inp.geometry_file(session)), allow_pickle=True)
+    dist, nn = KDTree(raw_V).query(geo["forearm_V"])
+    if dist.max() > inp.max_slim_to_raw_distance_mm:
+        raise ValueError(f"{neuron}: SLIM to raw nearest-neighbour distance {dist.max():.2f} mm exceeds {inp.max_slim_to_raw_distance_mm} mm")
+    folder = inp.store_folder(session)
+    uids = [tuple(int(c) for c in k) for k in keys]
+    _, _, sets_b, vals_b = _store_matrix(folder, "basic", uids, nn, len(raw_V))
+    return _raw_max(folder, uids, nn, len(raw_V), sets_b, vals_b, neuron)
 
 
 def load_session(inp: SingleTouchInputs, neuron: str, contact: str) -> dict[str, Any]:

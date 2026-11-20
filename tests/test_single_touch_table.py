@@ -129,52 +129,36 @@ def test_touches_of_session_keeps_only_tap_and_stroke_types(tmp_path):
     assert t.touch_id.tolist() == ["ST00-01_tap_0", "ST00-01_tap_2"] and t.contact_type.tolist() == ["tap", "tap"]
 
 
-def _frozen_setup(tmp_path, touch_ids, extra_rows=()):
-    cfg = load_config(CONFIG_PATH)
-    rows = [dict(touch_id=t, neuron_id="ST00-01", contact_type="tap", touch=i, block_order_id=1, trial_id=1, single_touch_id=i + 1, source="friday_7084",
-                 own__max_iff_raw_hz=1.0) for i, t in enumerate(touch_ids)]
-    path = tmp_path / "frozen.csv"
-    pd.DataFrame(rows + list(extra_rows)).to_csv(path, index=False)
+def _cfg_excluding_tap_2():
     from dataclasses import replace
-    from analysis.touch_analytics.single_touch.config import ExcludedTouch, FrozenTouchList
-    return replace(cfg, frozen_touch_list=FrozenTouchList(path, ("source", "own__max_iff_raw_hz")), excluded_single_touches=(ExcludedTouch("ST00-01_tap_2", "test"),))
+    from analysis.touch_analytics.single_touch.config import ExcludedTouch
+    return replace(load_config(CONFIG_PATH), excluded_single_touches=(ExcludedTouch("ST00-01_tap_2", "test"),))
 
 
 def _summary_touches(ids):
     return pd.DataFrame([dict(touch_id=t, neuron_id="ST00-01", contact_type="tap", touch=i, block_order_id=1, trial_id=1, single_touch_id=i + 1) for i, t in enumerate(ids)])
 
 
-def test_select_single_touches_drops_listed_exclusion(tmp_path):
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
-    ids = ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]
-    kept, frozen, unfrozen = T.select_single_touches(cfg, _summary_touches(ids))
-    assert kept.touch_id.tolist() == ids[:2] and len(frozen) == 2 and unfrozen == []
-
-
-def test_select_single_touches_keeps_an_unlisted_extra_summary_row_for_the_validity_rule(tmp_path):
-    # tap_3 is neither in the frozen list nor excluded: it stays in the table and is returned so that the builder can demand that the rule finds it invalid
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
+def test_select_single_touches_drops_only_the_listed_exclusion():
     ids = ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2", "ST00-01_tap_3"]
-    kept, frozen, unfrozen = T.select_single_touches(cfg, _summary_touches(ids))
-    assert kept.touch_id.tolist() == ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_3"] and unfrozen == ["ST00-01_tap_3"]
+    kept = T.select_single_touches(_cfg_excluding_tap_2(), _summary_touches(ids))
+    assert kept.touch_id.tolist() == ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_3"]      # membership comes from the summaries alone, no frozen list
 
 
-def test_select_single_touches_raises_when_listed_row_is_in_the_frozen_list(tmp_path):
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"])
+def test_select_single_touches_raises_when_listed_row_is_not_a_summary_row():
     with pytest.raises(ValueError, match="listed as excluded"):
-        T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]))
+        T.select_single_touches(_cfg_excluding_tap_2(), _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1"]))      # ST00-01_tap_2 is listed but absent
 
 
-def test_select_single_touches_raises_when_listed_row_is_not_a_summary_row(tmp_path):
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1"])
-    with pytest.raises(ValueError, match="listed as excluded"):
-        T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1"]))      # ST00-01_tap_2 is listed but absent
+def test_select_single_touches_raises_on_a_duplicate_summary_row():
+    with pytest.raises(ValueError, match="duplicate"):
+        T.select_single_touches(_cfg_excluding_tap_2(), _summary_touches(["ST00-01_tap_0", "ST00-01_tap_0", "ST00-01_tap_2"]))
 
 
-def test_select_single_touches_raises_when_frozen_touch_is_not_in_the_summaries(tmp_path):
-    cfg = _frozen_setup(tmp_path, ["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_9"])
-    with pytest.raises(ValueError, match="in the frozen list but not"):
-        T.select_single_touches(cfg, _summary_touches(["ST00-01_tap_0", "ST00-01_tap_1", "ST00-01_tap_2"]))
+def test_the_config_has_no_frozen_list_and_the_table_has_no_legacy_columns():
+    cfg = load_config(CONFIG_PATH)
+    assert not hasattr(cfg, "frozen_touch_list")
+    assert all("own__max_iff_raw_hz" not in x.columns and "source" not in x.columns for x in cfg.exports)
 
 
 def test_the_four_no_contact_taps_are_not_excluded_by_the_config_but_the_reprocessed_stroke_is():

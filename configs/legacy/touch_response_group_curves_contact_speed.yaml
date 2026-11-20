@@ -5,13 +5,13 @@
 # No key here sets the output folder: run scripts/run_touch_response_group_curves.py with it.
 
 input:
-  groups_outcomes_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/groups_outcomes.csv"
+  groups_outcomes_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/groups_outcomes.csv"
   groups_outcomes_sha256: "6c26f6677fd14a5707a26e09ce055fa2aa1082b6f6cd0faf63c1e5614ab409bf"
-  groups_run_meta_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/run_meta.json"
-  groups_checks_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/checks.json"
+  groups_run_meta_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/run_meta.json"
+  groups_checks_path: "<figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed/checks.json"
   # The valid touches. Each group's medians are recomputed from it at every load, and the
   # simulation draws its per-touch values on it.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv"
+  touch_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv"
   touch_table_sha256: "d4669003dccf70e2c53e8aa6f3aea2518daf15e3b8491ddf09ea3ee34915e7ae"
   group_key_column: group_key
   neuron_column: session_id

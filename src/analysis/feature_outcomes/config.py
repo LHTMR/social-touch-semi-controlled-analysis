@@ -55,9 +55,19 @@ class DeclaredSkip:
 class Expected:
     units: tuple[str, ...]
     groups_per_unit: Mapping[str, int]
-    unrestricted_start_units: tuple[DeclaredUnit, ...]
+    no_small_outline_units: tuple[DeclaredUnit, ...]
+    outline_free_outcomes: tuple[str, ...]          # outcome columns that need no outline; every other outcome of a no-small-outline unit is blank and not fitted
     excluded_fits: tuple[DeclaredFit, ...]
     skipped_grid_points: tuple[DeclaredSkip, ...]
+
+    def excluded_pairs(self, outcome_columns: list[str]) -> set[tuple[str, str]]:
+        """(unit, outcome) pairs that are not fitted: the declared exclusions plus every outline outcome of every unit without a small-contact outline."""
+        free = set(self.outline_free_outcomes)
+        unknown = free - set(outcome_columns)
+        if unknown:
+            raise ValueError(f"expected.outline_free_outcomes names unknown outcomes: {sorted(unknown)}")
+        derived = {(d.unit, o) for d in self.no_small_outline_units for o in outcome_columns if o not in free}
+        return {(e.unit, e.outcome) for e in self.excluded_fits} | derived
 
 
 @dataclass(frozen=True)
@@ -124,7 +134,7 @@ def parse_config(raw: Mapping[str, Any], path: Path, text: str) -> FeatureOutcom
         if not p.is_file():
             raise FileNotFoundError(f"configs.{k}: {p}")
     ex = raw["expected"]
-    _keys(ex, {"units", "groups_per_unit", "unrestricted_start_units", "excluded_fits", "skipped_grid_points"}, "expected")
+    _keys(ex, {"units", "groups_per_unit", "no_small_outline_units", "outline_free_outcomes", "excluded_fits", "skipped_grid_points"}, "expected")
     units = tuple(_text(u, "expected.units[]") for u in _list(ex["units"], "expected.units"))
     if len(units) == 0 or len(set(units)) != len(units) or list(units) != sorted(units):
         raise ValueError("expected.units must be a non-empty sorted list without duplicates")
@@ -132,13 +142,16 @@ def parse_config(raw: Mapping[str, Any], path: Path, text: str) -> FeatureOutcom
     _keys(gpu, set(units), "expected.groups_per_unit")
     groups = {u: _int(gpu[u], f"expected.groups_per_unit.{u}", 1) for u in units}
     declared_units = []
-    for i, d in enumerate(_list(ex["unrestricted_start_units"], "expected.unrestricted_start_units")):
-        _keys(d, {"unit", "reason"}, f"expected.unrestricted_start_units[{i}]")
+    for i, d in enumerate(_list(ex["no_small_outline_units"], "expected.no_small_outline_units")):
+        _keys(d, {"unit", "reason"}, f"expected.no_small_outline_units[{i}]")
         if d["unit"] not in units:
-            raise ValueError(f"expected.unrestricted_start_units[{i}]: unit {d['unit']!r} is not in expected.units")
+            raise ValueError(f"expected.no_small_outline_units[{i}]: unit {d['unit']!r} is not in expected.units")
         declared_units.append(DeclaredUnit(d["unit"], _text(d["reason"], "reason")))
     if len({d.unit for d in declared_units}) != len(declared_units):
-        raise ValueError("expected.unrestricted_start_units lists a unit twice")
+        raise ValueError("expected.no_small_outline_units lists a unit twice")
+    free = tuple(_text(c, "expected.outline_free_outcomes[]") for c in _list(ex["outline_free_outcomes"], "expected.outline_free_outcomes"))
+    if len(set(free)) != len(free):
+        raise ValueError("expected.outline_free_outcomes lists an outcome twice")
     excluded = []
     for i, d in enumerate(_list(ex["excluded_fits"], "expected.excluded_fits")):
         _keys(d, {"unit", "outcome", "reason"}, f"expected.excluded_fits[{i}]")
@@ -180,7 +193,7 @@ def parse_config(raw: Mapping[str, Any], path: Path, text: str) -> FeatureOutcom
         path=path, sub_config_paths=subs,
         scope=Scope(units=scope_units, is_complete=complete, chance_shuffles=_int(sc["chance_shuffles"], "scope.chance_shuffles", 1), output_suffix=suffix),
         compute=limits_from_mapping(raw["compute"]), neuron_types={n: _text(types[n], f"neuron_types.{n}") for n in sorted(neurons)},
-        expected=Expected(units, groups, tuple(declared_units), tuple(excluded), tuple(skipped)),
+        expected=Expected(units, groups, tuple(declared_units), free, tuple(excluded), tuple(skipped)),
         verify=VerifyConfig(_int(vf["determinism_rerun_units"], "verify.determinism_rerun_units", 1), _int(vf["refit_count"], "verify.refit_count", 1), float(tol)),
         page=PageConfig(_text(pg["title"], "page.title"), words), text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
 

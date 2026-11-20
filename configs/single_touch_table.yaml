@@ -38,18 +38,11 @@ normal:
   min_points: 10
   min_second_sd_mm: 1.0
 
-# Columns the repo cannot rebuild, carried by touch_id from the frozen single-touch list of the 2026-11-19 run. The list must hold exactly the
-# single touches found in the summaries (same index and same block / trial / single-touch ids); a difference raises. LEGACY: removed in plan phase 6.
-frozen_touch_list:
-  path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/touch_table_7156.csv
-  carried_columns: [source, own__max_iff_raw_hz]
-
-# Summary rows of a tap / stroke type that are NOT single touches of the table and are left out of it (plan phase 4: only what the validity rule cannot decide). Listed one
-# by one: the builder raises when a listed row is in the frozen list of the 2026-11-19 run or is not a summary row. Summary rows that the frozen list does not hold and that are
-# not listed here (the four taps ST13-03_tap_16, ST13-03_tap_21, ST14-04_tap_12, ST16-05_tap_1156 have no contact row at all) stay in the table and the builder raises unless the
-# validity rule finds them invalid (reason no_contact_rows).
+# Summary rows of a tap / stroke type that are NOT single touches of the table and are left out of it (only what the validity rule cannot decide). Listed one by one:
+# the builder raises when a listed row is not a summary row. Every other tap / stroke summary row is a single touch of the table; the four taps ST13-03_tap_16,
+# ST13-03_tap_21, ST14-04_tap_12, ST16-05_tap_1156 (and ST18-01_tap_57) have no contact row at all and are invalid with reason no_contact_rows.
 excluded_single_touches:
-  - {touch_id: ST18-01_stroke_1254, reason: "not a stroke of the frozen list (the original scan classified it as stroke_unknown); the reprocessed scan gives it contact"}
+  - {touch_id: ST18-01_stroke_1254, reason: "classified stroke_unknown on the original scan, so the 2026-11-19 run did not hold it; the reprocessed scan gives it contact. Kept out so that ST18-01 has the single touches of the 2026-11-19 run (phase 4 decision)"}
 
 # Counts the builder asserts (any difference raises, so a human decides).
 expected:
@@ -69,8 +62,8 @@ exports:
     file: touch_table_old_scan_neurons.csv
     neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03, ST16-05, ST18-04]
     valid_only: true
-    columns: [touch_id, neuron_id, contact_type, touch, block_order_id, trial_id, single_touch_id, source, tap_fall_speed, stroke_contact_speed,
-              touch_depth, touch_area, own__max_iff_raw_hz, touch_depth_along_normal, n_contact_frames, n_flagged_frames]
+    columns: [touch_id, neuron_id, contact_type, touch, block_order_id, trial_id, single_touch_id, tap_fall_speed, stroke_contact_speed,
+              touch_depth, touch_area, touch_depth_along_normal, n_contact_frames, n_flagged_frames]
   - name: st1801_table                   # ST18-01 on the reprocessed scan; same layout as touch_table_valid_ST18-01.csv
     file: touch_table_valid_ST18-01.csv
     neurons: [ST18-01]

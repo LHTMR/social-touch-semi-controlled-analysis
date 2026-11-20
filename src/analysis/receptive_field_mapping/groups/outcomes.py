@@ -8,7 +8,8 @@ For one group map:
             a zone no single touch pressed stays blank, never filled).
   raw max   largest raw IFF per single touch, mean over the 5.
   areas     core / mid / foot area of the outlines (mm2).
-Status: ok | no_value_inside_reference (the group map has no value inside the allowed start mask) | outline_failed (the hill analysis raised).
+Status: ok | no_value_inside_reference (the group map has no value inside the allowed start mask) | outline_failed (the hill analysis raised) |
+no_reference_outline (the unit has no small-contact outline, so no start mask exists: no outline is grown at all; only the raw maximum is computed).
 The last two keep their row; outline outcomes (zone firing, areas) are blank (NaN, n_finite 0) and the row is counted by the stage.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from analysis.receptive_field_mapping.metrics.rf_area_curve_boundary import Area
 
 ZONES = ("core", "ring_mid", "ring_foot")
 STATUS_OK = "ok"
+STATUS_NO_REFERENCE_OUTLINE = "no_reference_outline"
 
 
 @dataclass(frozen=True)
@@ -54,11 +56,16 @@ def zone_means(z: np.ndarray, masks: dict) -> dict:
 
 def compute_outcome(z: np.ndarray, cell_mm: tuple, params: AreaCurveParams, allowed: np.ndarray | None, u_mm: np.ndarray, v_mm: np.ndarray,
                     single_touch_maps: Sequence[np.ndarray], max_raw_iff: np.ndarray, where: str) -> GroupOutcome:
-    """z: group map as stored (float32, NaN outside). allowed: boolean grid of the small-contact foot, or None for an unrestricted start (declared units only).
+    """z: group map as stored (float32, NaN outside). allowed: boolean grid of the small-contact foot, or None when the unit has no small-contact outline (declared units
+    only): then no outline is grown, status is no_reference_outline and every outline outcome is blank.
     single_touch_maps: basic map (150 x 150, float) of each single touch of the group. max_raw_iff: raw maximum of each single touch (finite)."""
     raw = np.asarray(max_raw_iff, float)
     if not np.isfinite(raw).all():
         raise ValueError(f"{where}: largest raw IFF is blank for a single touch of the group")
+    if allowed is None:
+        nan3 = {L: np.nan for L in OL.LEVELS}
+        return GroupOutcome(status=STATUS_NO_REFERENCE_OUTLINE, reason="the unit has no small-contact outline", outline_changed=False, seed_moved=False, move_mm=np.nan,
+                            area_mm2=nan3, zone_mean={k: np.nan for k in ZONES}, zone_n_finite={k: 0 for k in ZONES}, max_raw_iff=float(raw.mean()))
     off = OL.grow(np.asarray(z, float), cell_mm, params)
     if off.status != "ok":
         raise ValueError(f"{where}: unrestricted regrow status {off.status} {off.reason} (expected ok)")

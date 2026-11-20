@@ -5,13 +5,13 @@
 # No key here sets the output folder: run scripts/run_touch_response_group_curves.py with it.
 
 input:
-  groups_outcomes_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/groups_outcomes.csv
+  groups_outcomes_path: <figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/groups_outcomes.csv
   groups_outcomes_sha256: 01401f3741c565ff9acb55e09f03e13407ae86000451910770c34579605d62f2
-  groups_run_meta_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/run_meta.json
-  groups_checks_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/checks.json
+  groups_run_meta_path: <figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/run_meta.json
+  groups_checks_path: <figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal/checks.json
   # The valid touches. Each group's medians are recomputed from it at every load, and the
   # simulation draws its per-touch values on it.
-  touch_table_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/touch_table_depth_along_normal_7145.csv
+  touch_table_path: <figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/touch_table_depth_along_normal_7145.csv
   touch_table_sha256: b64cbfe90bdac70d8352c7f32de36faa2ad80db313a196f59f54782443ad37ae
   group_key_column: group_key
   neuron_column: session_id

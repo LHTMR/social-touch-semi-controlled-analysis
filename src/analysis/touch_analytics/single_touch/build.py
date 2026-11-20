@@ -1,5 +1,5 @@
 """Orchestration of the single-touch table: per session (one process each) the single touches, tap fall speeds, stroke contact speeds, depth and area; then
-the merge, the carried legacy columns, the validity rule, the count checks and the exported tables.
+the merge, the validity rule, the count checks and the exported tables.
 
 BLAS threads are set to 1 for the worker processes and every worker runs at Idle priority (Windows only, other platforms raise), as the sandbox runs did.
 """
@@ -69,7 +69,7 @@ def build_table(cfg: SingleTouchTableConfig, neurons: tuple[str, ...], workers: 
         raise ValueError(f"unknown neurons {sorted(unknown)}")
     root = data_root if data_root is not None else resolve_data_root(cfg)
     files = [session_files(cfg, root, n) for n in neurons]
-    touches, frozen, unfrozen = T.select_single_touches(cfg, pd.concat([touches_of_session(cfg, f) for f in files], ignore_index=True))   # cheap, before any heavy work
+    touches = T.select_single_touches(cfg, pd.concat([touches_of_session(cfg, f) for f in files], ignore_index=True))   # cheap, before any heavy work
     jobs = [(cfg, f, touches[touches.neuron_id == f.neuron].reset_index(drop=True)) for f in files]
     for v in BLAS_VARIABLES:
         os.environ[v] = "1"   # inherited by the spawned workers before numpy loads its BLAS
@@ -83,16 +83,11 @@ def build_table(cfg: SingleTouchTableConfig, neurons: tuple[str, ...], workers: 
         raise ValueError("single touches without a series row")
     t = t.merge(taps[["touch_id", "tap_fall_speed"]], on="touch_id", how="left", validate="one_to_one")
     t = t.merge(strokes[["touch_id", "stroke_contact_speed"]], on="touch_id", how="left", validate="one_to_one")
-    t = t.merge(frozen[["touch_id", *cfg.frozen_touch_list.carried_columns]], on="touch_id", how="left", validate="one_to_one")
     if cfg.validity_rule != "depth_area_velocity_above_zero":
         raise ValueError(f"validity_rule {cfg.validity_rule!r} is not implemented")
     t = t.sort_values(["neuron_id", "contact_type", "touch"], kind="stable").reset_index(drop=True)
     t["valid"] = VAL.valid_single_touch(t)
     invalid = VAL.invalid_single_touches(t)
-    # single touches the frozen list of the 2026-11-19 run does not hold (the four taps without any contact row) are in the table only because the rule removes them
-    leaked = t[t.touch_id.isin(unfrozen) & t.valid].touch_id.tolist()
-    if leaked:
-        raise ValueError(f"single touches that are not in the frozen list but pass the validity rule: {leaked}")
     return BuildResult(t, invalid, taps, strokes, {})
 
 

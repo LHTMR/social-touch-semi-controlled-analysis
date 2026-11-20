@@ -14,17 +14,10 @@ from analysis.receptive_field_mapping.global_rf.config import GlobalRfConfig, lo
 
 
 @dataclass(frozen=True)
-class RawMaxIffSource:
-    table_column: str
-    reprocessed_vertex_file: str
-    reprocessed_column: str
-
-
-@dataclass(frozen=True)
 class GroupOutcomesConfig:
     global_rf: GlobalRfConfig
-    unrestricted_start_units: Mapping[str, str]       # unit -> reason (LEGACY, phase 1 only)
-    raw_max: RawMaxIffSource
+    no_small_outline_units: Mapping[str, str]       # unit -> reason: the unit has no small-contact outline, so its groups have no reference outline
+    groups_per_job: int                             # groups of one unit per worker job (speed only: every group is computed alone, the numbers do not depend on it)
 
 
 def _keys(node: Any, expected: set[str], where: str) -> None:
@@ -42,25 +35,25 @@ def _text(v: Any, where: str) -> str:
 
 
 def parse_config(raw: Mapping[str, Any], base_dir: Path) -> GroupOutcomesConfig:
-    _keys(raw, {"shared_configs", "unrestricted_start_units", "raw_max_iff"}, "group_outcomes")
+    _keys(raw, {"shared_configs", "no_small_outline_units", "groups_per_job"}, "group_outcomes")
     _keys(raw["shared_configs"], {"global_rf"}, "shared_configs")
-    units = raw["unrestricted_start_units"]
+    units = raw["no_small_outline_units"]
     if not isinstance(units, list):
-        raise ValueError("unrestricted_start_units must be a list (possibly empty)")
+        raise ValueError("no_small_outline_units must be a list (possibly empty)")
     declared: dict[str, str] = {}
     for i, e in enumerate(units):
-        _keys(e, {"unit", "reason"}, f"unrestricted_start_units[{i}]")
-        u = _text(e["unit"], f"unrestricted_start_units[{i}].unit")
+        _keys(e, {"unit", "reason"}, f"no_small_outline_units[{i}]")
+        u = _text(e["unit"], f"no_small_outline_units[{i}].unit")
         if u in declared:
-            raise ValueError(f"unit {u!r} listed twice in unrestricted_start_units")
-        declared[u] = _text(e["reason"], f"unrestricted_start_units[{i}].reason")
-    r = raw["raw_max_iff"]
-    _keys(r, {"table_column", "reprocessed_vertex_file", "reprocessed_column"}, "raw_max_iff")
+            raise ValueError(f"unit {u!r} listed twice in no_small_outline_units")
+        declared[u] = _text(e["reason"], f"no_small_outline_units[{i}].reason")
+    per_job = raw["groups_per_job"]
+    if isinstance(per_job, bool) or not isinstance(per_job, int) or per_job < 1:
+        raise ValueError(f"groups_per_job must be an integer >= 1, got {per_job!r}")
     return GroupOutcomesConfig(
         global_rf=load_global_config(base_dir / _text(raw["shared_configs"]["global_rf"], "shared_configs.global_rf")),
-        unrestricted_start_units=declared,
-        raw_max=RawMaxIffSource(_text(r["table_column"], "raw_max_iff.table_column"), _text(r["reprocessed_vertex_file"], "raw_max_iff.reprocessed_vertex_file"),
-                                _text(r["reprocessed_column"], "raw_max_iff.reprocessed_column")),
+        no_small_outline_units=declared,
+        groups_per_job=per_job,
     )
 
 

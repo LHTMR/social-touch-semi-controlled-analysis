@@ -114,7 +114,7 @@ def build_payload(cfg: FeatureOutcomesConfig, steps, groups: pd.DataFrame, out: 
                 r = float(spearmanr(d[f.column][ok], y[ok]).statistic) if (n >= 5 and y[ok].nunique() > 1) else None
                 ent["rho"][o.column][f.name] = {"r": None if r is None else round(r, 3), "n": n}
         payload["units"].append(ent)
-    excluded = {(e.unit, e.outcome) for e in cfg.expected.excluded_fits}
+    excluded = cfg.expected.excluded_pairs([o.column for o in outs])
     need = {f"{u}||{o.column}" for u in units for o in outs if (u, o.column) not in excluded}
     if set(fits) != need:
         raise ValueError(f"page_fits.json covers {len(fits)} fits, the page needs {len(need)} (differences: {sorted(set(fits) ^ need)[:4]})")

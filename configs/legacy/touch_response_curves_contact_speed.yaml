@@ -12,10 +12,10 @@ input:
   # output folder: run scripts/run_touch_response_curves.py with that folder. The workflow
   # node still points at 4_cross/10_touch_response_curves, and raises on that folder's older
   # results unless forced.
-  touch_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv"
+  touch_table_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv"
   touch_table_sha256: "d4669003dccf70e2c53e8aa6f3aea2518daf15e3b8491ddf09ea3ee34915e7ae"
   # The 4 touches with no contact (plan's choice P2), listed by id and left out.
-  no_contact_touches_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/no_contact_touches.csv"
+  no_contact_touches_path: "<figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input/no_contact_touches.csv"
   touch_id_column: touch_id
   neuron_column: neuron_id
   contact_type_column: contact_type

@@ -14,7 +14,7 @@ seed_rule: sha256_first8_big_endian   # seed = int of the first 8 bytes of sha25
 # (The two frozen tables of the 2026-11-19 run stay available as configs/legacy/groups_search_2026-11-19.yaml for the phase-1 equivalence tests.)
 inputs:
   table_source: repo_built
-  reprocessed_neuron: ST18-01      # its single-touch maps and raw maxima come from the reprocessed scan (removed with the old / new branch in plan phase 6)
+  reprocessed_neuron: ST18-01      # the neuron whose DAG outputs were rebuilt on the reprocessed (cloth-free) scan; the table readers still split it from the other ten, which changes no number with the repo-built table
   expected_valid_by_unit:
     "ST13-01 stroke": 264
     "ST13-01 tap": 300

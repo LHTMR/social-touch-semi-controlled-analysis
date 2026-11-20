@@ -1,7 +1,7 @@
 """Per-single-touch depth and area (means over contact rows) and the selection of the single touches of the table.
 
 Ported from dn1_touch_depth.py (series mean per single touch, series against feature file), dn2_valid_groups.py (validity), dn3_perimeters.py and
-x1c_touch_table.py (table layout); validity is in validity.py. The depth and area means run over the CONTACT rows of the single touch only (contact_area > 0, plan phase 3; config
+x1c_touch_table.py (table layout); validity is in validity.py. The single touches are the summary rows of the repo itself (no frozen list). The depth and area means run over the CONTACT rows of the single touch only (contact_area > 0, plan phase 3; config
 depth_area_mean_rows: contact_rows), the same rule as the feature extraction (analysis.touch_analytics.contact_rows); a single touch without any contact row
 has no depth and no area (NaN).
 """
@@ -55,33 +55,15 @@ def depth_area(files: SessionFiles, rule: str) -> pd.DataFrame:
     return per.astype({"n_contact_rows": np.int64, "n_contact_frames": np.int64, "n_flagged_frames": np.int64})
 
 
-def select_single_touches(cfg: SingleTouchTableConfig, touches: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
-    """(single touches of the table, frozen-list rows of the built neurons, touch ids of the single touches that are not in the frozen list).
-
-    'touches' = tap / stroke summary rows. The frozen list of the 2026-11-19 run (LEGACY, removed in plan phase 6) only supplies the carried columns; membership is
-    decided here: every summary row of a built neuron is a single touch of the table, except those listed in config excluded_single_touches, which must be summary
-    rows that are NOT in the frozen list. Summary rows that are not in the frozen list and not excluded are returned as the third value: the caller must find them
-    invalid (the validity rule, not a list, removes them from the analysis). Every frozen row must be a kept summary row with the same index and block / trial /
-    single-touch ids. Any other difference raises."""
-    f = read_csv(cfg.frozen_touch_list.path)
-    need = set(IDENTITY) | set(cfg.frozen_touch_list.carried_columns)
-    if not need <= set(f.columns):
-        raise ValueError(f"{cfg.frozen_touch_list.path} lacks columns {sorted(need - set(f.columns))}")
+def select_single_touches(cfg: SingleTouchTableConfig, touches: pd.DataFrame) -> pd.DataFrame:
+    """The single touches of the table: every summary row of a built neuron ('touches' = tap / stroke summary rows) except those listed in config
+    excluded_single_touches, which must be summary rows of a built neuron (a listed row that is not a summary row raises). Membership is derived from the
+    repo's own summaries; whether a single touch is usable is decided by the validity rule (validity.py), never by a list."""
     built = set(touches.neuron_id.unique())
-    f = f[f.neuron_id.isin(built)]
-    if f.touch_id.duplicated().any():
-        raise ValueError("frozen list holds a duplicate touch_id")
-    only_summary = set(touches.touch_id) - set(f.touch_id)
     listed = {x.touch_id for x in cfg.excluded_single_touches if x.touch_id.split("_")[0] in built}
-    if not listed <= only_summary:
-        raise ValueError(f"listed as excluded but present in the frozen list or not in the summaries: {sorted(listed - only_summary)}")
-    kept = touches[~touches.touch_id.isin(listed)].reset_index(drop=True)
-    unfrozen = sorted(only_summary - listed)
-    not_in_summaries = sorted(set(f.touch_id) - set(kept.touch_id))
-    if not_in_summaries:
-        raise ValueError(f"single touches in the frozen list but not in the summaries: {not_in_summaries[:10]}")
-    both = kept.merge(f[[*IDENTITY, *cfg.frozen_touch_list.carried_columns]], on="touch_id", how="inner", suffixes=("", "_frozen"), validate="one_to_one")
-    for c in IDENTITY[1:]:
-        if (both[c].astype(str) != both[c + "_frozen"].astype(str)).any():
-            raise ValueError(f"frozen list and summaries disagree on {c}")
-    return kept, f, unfrozen
+    not_summary = listed - set(touches.touch_id)
+    if not_summary:
+        raise ValueError(f"listed as excluded but not in the summaries: {sorted(not_summary)}")
+    if touches.touch_id.duplicated().any():
+        raise ValueError("the summaries hold a duplicate touch_id")
+    return touches[~touches.touch_id.isin(listed)].reset_index(drop=True)

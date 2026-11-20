@@ -24,6 +24,7 @@ from analysis.pipeline import stage_state as SS
 from analysis.receptive_field_mapping.groups import frozen_inputs as FI
 from analysis.receptive_field_mapping.groups.config import TABLE_SOURCE_REPO
 from analysis.receptive_field_mapping.groups import outcome_stage as OS
+from analysis.receptive_field_mapping.groups import outcomes as OC
 from analysis.receptive_field_mapping.groups import search as K
 
 TABLE_COLUMNS = ("tap_fall_speed", "stroke_contact_speed", "touch_depth_along_normal", "touch_area")
@@ -94,12 +95,16 @@ def check_outcomes(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, f
     for c in outcome_cols:
         chk(c in out.columns, f"outcome column {c} missing")
     chk(bool(np.isfinite(out["own__max_iff_raw_hz"]).all()), "maximum raw IFF is blank in some group")
-    # units without a small-contact outline: declared (feature_outcomes.yaml), configured (group_outcomes.yaml) and actual agree, in both directions
+    # units without a small-contact outline: declared (feature_outcomes.yaml), configured (group_outcomes.yaml), actual (global RF) and used (groups with status no_reference_outline) agree, in both directions
     summary = pd.read_csv(folders.global_rf / "unit_summary.csv")
     actual_no_small = sorted(summary[(summary.half == "small") & (summary.status != "ok")].unit)
-    declared = sorted(d.unit for d in cfg.expected.unrestricted_start_units if d.unit in cfg.scope.units)
-    configured = sorted(u for u in steps.outcomes.unrestricted_start_units if u in cfg.scope.units)
-    used = sorted(out[out.start_rule == OS.START_UNRESTRICTED].unit.unique())
+    declared = sorted(d.unit for d in cfg.expected.no_small_outline_units if d.unit in cfg.scope.units)
+    configured = sorted(u for u in steps.outcomes.no_small_outline_units if u in cfg.scope.units)
+    used = sorted(out[out.start_rule == OS.START_NONE].unit.unique())
+    status_units = sorted(out[out.footseed_status == OC.STATUS_NO_REFERENCE_OUTLINE].unit.unique())
+    chk(used == status_units, f"start rule none {used} and outline status no_reference_outline {status_units} differ")
+    blank_cols = [c for c in outcome_cols if c not in cfg.expected.outline_free_outcomes]
+    chk(bool(out.loc[out.unit.isin(declared), blank_cols].isna().all().all()), "an outline outcome of a unit without a small-contact outline is not blank")
     chk(actual_no_small == declared == configured == used, f"units without a small-contact outline: actual {actual_no_small}, declared {declared}, configured {configured}, start rule used {used}")
     return {"map_status": {str(k): int(v) for k, v in out.map_status.value_counts().items()}, "outline_status": {str(k): int(v) for k, v in out.footseed_status.value_counts().items()},
             "start_rule": {str(k): int(v) for k, v in out.start_rule.value_counts().items()}, "blank_outcomes": {c: int(out[c].isna().sum()) for c in outcome_cols},
@@ -115,7 +120,7 @@ def check_fits(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, folde
     on_disk = {p.name for p in (folders.fits / "cache").glob("*.json")}
     expect_names = {FITS.fit_path(folders.fits, u, o).name for u, o in want_fits}
     chk(on_disk == expect_names, f"fit files on disk differ from the fits expected (extra {sorted(on_disk - expect_names)[:3]}, missing {sorted(expect_names - on_disk)[:3]})")
-    declared_excl = {(e.unit, e.outcome) for e in cfg.expected.excluded_fits if e.unit in cfg.scope.units}
+    declared_excl = {p for p in cfg.expected.excluded_pairs(eq_outcomes) if p[0] in cfg.scope.units}
     chk(all_possible - want_fits == declared_excl, "excluded fits: declared and actual differ")
     skipped_actual, tiers = {}, {}
     shuffle_names = set()

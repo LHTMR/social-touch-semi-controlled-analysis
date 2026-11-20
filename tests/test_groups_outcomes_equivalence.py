@@ -7,7 +7,7 @@ tests FAIL (they never skip). Optional: WORKERS (at most 6, default 6).
 
   test_outcomes_from_stored_group_maps_reproduce_all_groups: ALL 1365 groups, group maps read from the stored sandbox pickles (their equality with the repo
       maps is proven in test_groups_maps_equivalence.py), unit outlines from the ported global RF stage.
-  test_outcomes_from_repo_group_maps_reproduce_smoke_units: ST16-03 tap (declared unrestricted start), ST18-01 tap (reprocessed scan) and ST13-03 stroke with
+  test_outcomes_from_repo_group_maps_reproduce_smoke_units: ST16-03 tap (no small-contact outline: legacy unrestricted start, tests/legacy_unrestricted_start.py), ST18-01 tap (reprocessed scan) and ST13-03 stroke with
       the group maps built by the repo as well.
 Compared: statuses and counts exactly, floats to relative 1e-9 (largest deviation printed), outline info (changed, moved, areas) as well.
 """
@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 
 import legacy_coverage
+import legacy_unrestricted_start
 from analysis.receptive_field_mapping.global_rf import stage as GST
 from analysis.receptive_field_mapping.global_rf.config import load_config as load_global
 from analysis.receptive_field_mapping.groups import map_stage as MS
@@ -70,6 +71,11 @@ def map_worker_init(memoise: bool) -> None:
     idle_priority()
     legacy_coverage.install()   # these equivalence tests assert the 2026-11-19 numbers, which were made under the pinned legacy coverage rule
     MS.init_worker(memoise)
+
+
+def outcome_worker_init() -> None:
+    idle_priority()
+    legacy_unrestricted_start.install()   # 2026-11-19: ST16-03 tap (no small-contact outline) was grown from an unrestricted start; production blanks it (phase 6b)
 
 
 def workers() -> int:
@@ -150,10 +156,10 @@ def test_outcomes_from_stored_group_maps_reproduce_all_groups(cfg):
     unit_rfs = rfs_for(cfg, sorted(g.unit.unique()))
     assert len(g) == len(go) == 1365
     recs = {(r.unit, int(r.group_id)): record_from_stored(ref, r.unit, int(r.group_id), r.group_key) for r in go.itertuples()}
-    out, inf = OS.build_group_outcomes(cfg, g, recs, unit_rfs, workers(), initializer=idle_priority)
+    out, inf = OS.build_group_outcomes(cfg, g, recs, unit_rfs, workers(), initializer=outcome_worker_init)
     # the sandbox keys name its own cache files: only the declared rule column and the key differ in meaning
-    assert set(out.start_rule) == {OS.START_SMALL_FOOT, OS.START_UNRESTRICTED}
-    assert out[out.start_rule == OS.START_UNRESTRICTED].unit.unique().tolist() == ["ST16-03 tap"]
+    assert set(out.start_rule) == {OS.START_SMALL_FOOT, OS.START_NONE}
+    assert out[out.start_rule == OS.START_NONE].unit.unique().tolist() == ["ST16-03 tap"]
     res = compare(out, inf, go, fg, mz)
     print(f"all groups: {res}")
     assert res["groups"] == 1365
@@ -169,7 +175,7 @@ def test_outcomes_from_repo_group_maps_reproduce_smoke_units(cfg):
     mzs = mz[mz.unit.isin(SMOKE_UNITS)].reset_index(drop=True)
     maps = MS.build_group_maps(cfg.global_rf.maps, gs, workers(), initializer=map_worker_init)
     recs = {(r.unit, r.group_id): r for r in maps}
-    out, inf = OS.build_group_outcomes(cfg, gs, recs, unit_rfs, workers(), initializer=idle_priority)
+    out, inf = OS.build_group_outcomes(cfg, gs, recs, unit_rfs, workers(), initializer=outcome_worker_init)
     res = compare(out, inf, gos, fgs, mzs)
     assert out.group_key.is_unique and not (out.group_key == gos.group_key).any()    # repo keys, not the sandbox cache names
     print(f"smoke units {SMOKE_UNITS}: {res}")

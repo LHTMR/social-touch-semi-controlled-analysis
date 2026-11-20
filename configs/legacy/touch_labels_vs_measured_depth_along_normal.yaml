@@ -4,17 +4,17 @@
 
 input:
   # The valid touches: depth, area and velocity all above 0. Tap velocity = fall speed; stroke velocity = speed of the contact on the skin.
-  valid_table_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/touch_table_depth_along_normal_7145.csv
+  valid_table_path: <figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/touch_table_depth_along_normal_7145.csv
   valid_table_sha256: b64cbfe90bdac70d8352c7f32de36faa2ad80db313a196f59f54782443ad37ae
   # All touches, needed to count the invalid touches each label lost.
-  all_table_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/all_touches_depth_along_normal_7156.csv
+  all_table_path: <figure-review folder>/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_depth_along_normal/all_touches_depth_along_normal_7156.csv
   all_table_sha256: aa032607a0a5d270f29e2f75d3fa206809ccf36f993f12c05c3eae94bc1736a9
-  invalid_list_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal_groups/invalid_touches.csv
+  invalid_list_path: <figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal_groups/invalid_touches.csv
   # Where the instructed labels live: the four *_metadata columns of the merged session CSV.
-  merged_root: 3_merged
+  merged_root: <data root>/3_merged
   merged_csv_name: '{session}_semicontrolled_aggregated_session.csv'
   # The placement of the similarity boxes: the valid-touch heatmaps' t_min and half-width.
-  box_axes_path: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal_groups/axes.csv
+  box_axes_path: <figure-review folder>/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_depth_along_normal_groups/axes.csv
 
 expected:
   n_all_touches: 7156
@@ -24,7 +24,7 @@ expected:
   contact_types: [tap, stroke]
 
 output:
-  folder: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/touch_labels_vs_measured_depth_along_normal
+  folder: <figure-review folder>/touch_labels_vs_measured_depth_along_normal
   config_name: configs/touch_labels_vs_measured_depth_along_normal.yaml
   summary_csv_name: label_summary.csv
   # The dot-style figures, same file names as the histograms.

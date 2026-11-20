@@ -53,7 +53,6 @@ def _hash_tree_files(folder: Path, names: list[str]) -> dict[str, str]:
 def table_key(cfg: FeatureOutcomesConfig, steps: StepConfigs, data_root: Path) -> str:
     files = [session_files(steps.table, data_root, n) for n in cfg.scope.neurons]
     return key_of("touch_build_touch_table", config=sub_text(cfg, "single_touch_table"), neurons=list(cfg.scope.neurons),
-                  frozen_list_sha256=SS.file_sha256(steps.table.frozen_touch_list.path),
                   files=[[stat_key(f.series), stat_key(f.summary)] for f in files])
 
 
@@ -255,7 +254,7 @@ def run_outcomes(cfg_path: str | Path, database_path: Path, workers: int, force:
     write_csv_new(missing, folders.outcomes / "missing_zone_values.csv")
     SS.finish(folders.outcomes, key, {
         "groups": int(len(out)), "outline_status_counts": OS.outcome_status_counts(infos), "start_rule_counts": {str(k): int(v) for k, v in out.start_rule.value_counts().items()},
-        "units_with_unrestricted_start": sorted(out[out.start_rule == OS.START_UNRESTRICTED].unit.unique()),
+        "units_without_reference_outline": sorted(out[out.start_rule == OS.START_NONE].unit.unique()),
         "blank_outcomes": {c: int(out[c].isna().sum()) for c in [*OS.OUTCOME_COLUMNS, "area_core_mm2", "area_mid_mm2", "area_foot_mm2"] if not c.startswith("n_finite")},
         "groups_with_missing_zone_value": int(len(missing)), "seconds": round(time.time() - t0, 1), "workers": workers,
         "files_sha256": _hash_tree_files(folders.outcomes, ["group_outcomes.csv", "footseed_groups.csv", "missing_zone_values.csv"])})

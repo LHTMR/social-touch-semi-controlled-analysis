@@ -64,10 +64,12 @@ expected:
     "ST18-01 tap": 106
     "ST18-04 stroke": 26
     "ST18-04 tap": 12
-  # Units without a small-contact outline. Phase 1 reproduces the 2026-11-19 run, whose outlines of these units were grown from an unrestricted start
-  # (group_outcomes.yaml unrestricted_start_units), so the list is the same set; the plan's edge case 7.1 changes it in phase 6.
-  unrestricted_start_units:
+  # Units without a small-contact outline (plan edge case 7.1, decided 2026-11-20). Their groups have no reference outline: the outline outcomes get status
+  # no_reference_outline, are blank and are not fitted (6 fits fewer per unit); the outcomes in outline_free_outcomes are still computed and fitted. verify.json
+  # checks this list against the units that really have no small-contact outline, in both directions.
+  no_small_outline_units:
     - {unit: "ST16-03 tap", reason: "25 small single touches, below min_single_touches 30: no small-contact outline"}
+  outline_free_outcomes: [own__max_iff_raw_hz]
   # Equation fits that are NOT made (unit, outcome column, reason). Empty: all 22 units x 7 outcomes are fitted.
   excluded_fits: []
   # Grid points of the equation search whose GLM could not be fitted and were skipped, per fit and shuffle file that has any (unit, outcome, shuffle -1 = the real fit,

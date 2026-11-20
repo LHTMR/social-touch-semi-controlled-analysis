@@ -94,7 +94,7 @@ def _run_pool(workers: int, init_args: tuple, fn, tasks: list, what: str) -> lis
 
 def fit_tasks(cfg: FeatureOutcomesConfig, outcomes: pd.DataFrame, eq_outcomes: list[str]) -> list[tuple[str, str, int]]:
     """(unit, outcome, groups with a value) of every fit of this run: all units in scope x all outcomes, minus the declared exclusions."""
-    excluded = {(e.unit, e.outcome) for e in cfg.expected.excluded_fits}
+    excluded = cfg.expected.excluded_pairs(eq_outcomes)
     unknown = [e for e in excluded if e[0] not in cfg.expected.units or e[1] not in eq_outcomes]
     if unknown:
         raise ValueError(f"expected.excluded_fits names unknown units or outcomes: {unknown}")
@@ -115,7 +115,7 @@ def run_fits(cfg_path: str | Path, database_path: Path, workers: int, force: boo
     steps = load_steps(cfg, folders)
     workers = CL.prepare_parent(cfg.compute, workers)
     out_info = SS.read_info(folders.outcomes)
-    key = key_of("cross_fit_equations", config=sub_text(cfg, "equation_search"), outcomes=out_info["input_key"], excluded=[vars(e) for e in cfg.expected.excluded_fits])
+    key = key_of("cross_fit_equations", config=sub_text(cfg, "equation_search"), outcomes=out_info["input_key"], excluded=sorted(map(list, cfg.expected.excluded_pairs([o.column for o in steps.equation.outcomes]))))
     dec = SS.begin(folders.fits, key, force, resumable=True)
     if dec is SS.Decision.SKIP:
         print(f"[cross_fit_equations] up to date: {folders.fits}", flush=True)
@@ -135,7 +135,7 @@ def run_fits(cfg_path: str | Path, database_path: Path, workers: int, force: boo
     for u, o, n in tasks:
         tiers.setdefault(FT.tier_of(n), 0)
         tiers[FT.tier_of(n)] += 1
-    SS.finish(folders.fits, key, {"fits": len(tasks), "tier_counts": tiers, "excluded_fits": [vars(e) for e in cfg.expected.excluded_fits],
+    SS.finish(folders.fits, key, {"fits": len(tasks), "tier_counts": tiers, "excluded_fits": sorted(map(list, cfg.expected.excluded_pairs([o.column for o in steps.equation.outcomes]))),
                                   "grid_points_skipped_total": int(sum(skipped.values())), "grid_points_skipped_by_fit": skipped,
                                   "seconds": round(time.time() - t0, 1), "workers": workers, "resumed": dec.value == "resume"})
     return folders.fits

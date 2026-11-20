@@ -1,6 +1,6 @@
-firing_dir: 4_analysed\4_cross\10_touch_response_curves_depth_along_normal
-map_dir: 4_analysed\4_cross\10_touch_response_curves_map_outcomes_depth_along_normal
-root: ../../../../../GitHub/touch_projects/figure_review_2026-10-05\touch_response_curves_gallery_2026-11-02\all_13_outcomes_depth_along_normal
+firing_dir: <data root>/4_analysed\4_cross\10_touch_response_curves_depth_along_normal
+map_dir: <data root>/4_analysed\4_cross\10_touch_response_curves_map_outcomes_depth_along_normal
+root: <figure-review folder>\touch_response_curves_gallery_2026-11-02\all_13_outcomes_depth_along_normal
 n_table_map_outcomes: 6
 tables_hold_excluded_outcomes: false
 n_not_computable: 0

@@ -89,12 +89,14 @@ def test_no_value_inside_the_allowed_foot_keeps_the_status_and_blanks_the_outlin
     assert o.max_raw_iff == 7.0       # the outline-free outcome stays
 
 
-def test_blank_raw_maximum_raises_and_unrestricted_start_is_the_global_one(prm):
+def test_blank_raw_maximum_raises_and_a_unit_without_reference_outline_keeps_only_the_raw_maximum(prm):
     z = cone()
     with pytest.raises(ValueError, match="raw IFF"):
         OC.compute_outcome(z, (1.0, 1.0), prm, None, AXIS, AXIS, [touch_map(1.0, z)] * 5, np.array([1, 2, np.nan, 4, 5.0]), "t")
     o = OC.compute_outcome(z, (1.0, 1.0), prm, None, AXIS, AXIS, [touch_map(1.0, z)] * 5, np.full(5, 7.0), "t")
-    assert o.status == "ok" and not o.seed_moved
+    assert o.status == OC.STATUS_NO_REFERENCE_OUTLINE == "no_reference_outline"
+    assert all(np.isnan(v) for v in o.area_mm2.values()) and all(np.isnan(v) for v in o.zone_mean.values()) and set(o.zone_n_finite.values()) == {0}
+    assert o.max_raw_iff == 7.0       # the outline-free outcome stays
 
 
 def test_map_shape_mismatch_raises(prm):
@@ -105,7 +107,7 @@ def test_map_shape_mismatch_raises(prm):
 
 def test_start_rule_is_checked_in_both_directions():
     cfg = load_config(CONFIG)
-    assert OS.check_start_rule(cfg, "ST16-03 tap", SL.STATUS_NO_OUTLINE) == OS.START_UNRESTRICTED
+    assert OS.check_start_rule(cfg, "ST16-03 tap", SL.STATUS_NO_OUTLINE) == OS.START_NONE
     assert OS.check_start_rule(cfg, "ST13-01 tap", SL.STATUS_OK) == OS.START_SMALL_FOOT
     with pytest.raises(ValueError, match="not declared"):
         OS.check_start_rule(cfg, "ST13-01 tap", SL.STATUS_NO_OUTLINE)
@@ -113,13 +115,13 @@ def test_start_rule_is_checked_in_both_directions():
         OS.check_start_rule(cfg, "ST16-03 tap", SL.STATUS_OK)
 
 
-def test_config_has_a_reason_for_every_legacy_unit_and_rejects_bad_files():
+def test_config_has_a_reason_for_every_unit_without_outline_and_rejects_bad_files():
     cfg = load_config(CONFIG)
-    assert list(cfg.unrestricted_start_units) == ["ST16-03 tap"] and "25 small single touches" in cfg.unrestricted_start_units["ST16-03 tap"]
+    assert list(cfg.no_small_outline_units) == ["ST16-03 tap"] and "25 small single touches" in cfg.no_small_outline_units["ST16-03 tap"]
     from ruamel.yaml import YAML
     raw = YAML(typ="rt").load(CONFIG.read_text(encoding="utf-8"))
     bad = dict(raw)
-    bad["unrestricted_start_units"] = [{"unit": "ST16-03 tap", "reason": ""}]
+    bad["no_small_outline_units"] = [{"unit": "ST16-03 tap", "reason": ""}]
     with pytest.raises(ValueError, match="non-empty"):
         parse_config(bad, CONFIG.parent)
     bad = dict(raw)
@@ -127,9 +129,24 @@ def test_config_has_a_reason_for_every_legacy_unit_and_rejects_bad_files():
     with pytest.raises(ValueError, match="unknown keys"):
         parse_config(bad, CONFIG.parent)
     bad = dict(raw)
-    bad["unrestricted_start_units"] = [{"unit": "A tap", "reason": "x"}, {"unit": "A tap", "reason": "y"}]
+    bad["no_small_outline_units"] = [{"unit": "A tap", "reason": "x"}, {"unit": "A tap", "reason": "y"}]
     with pytest.raises(ValueError, match="twice"):
         parse_config(bad, CONFIG.parent)
+
+
+def test_groups_per_job_is_required_and_positive():
+    from ruamel.yaml import YAML
+    raw = YAML(typ="rt").load(CONFIG.read_text(encoding="utf-8"))
+    assert parse_config(raw, CONFIG.parent).groups_per_job >= 1
+    for bad_value in (0, -3, 2.5, True, "20"):
+        bad = dict(raw)
+        bad["groups_per_job"] = bad_value
+        with pytest.raises(ValueError, match="groups_per_job"):
+            parse_config(bad, CONFIG.parent)
+    missing = dict(raw)
+    del missing["groups_per_job"]
+    with pytest.raises(ValueError, match="missing keys"):
+        parse_config(missing, CONFIG.parent)
 
 
 def test_missing_zone_table_lists_groups_with_a_blank_zone():

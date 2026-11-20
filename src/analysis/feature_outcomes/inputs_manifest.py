@@ -1,7 +1,7 @@
 """inputs_manifest.json: everything that determines the result of this run, recorded before the heavy stages start.
 
 Versions of Python and the numerical libraries, the git commit and whether the working tree was clean, SHA-256 of every input file the chain reads
-(frozen single-touch tables, the single-touch stores, population cache and geometry of every neuron in scope, the frozen single-touch list), the text of every config file
+(the single-touch table, the single-touch stores, population cache and geometry of every neuron in scope), the text of every config file
 (config snapshot), the coverage rule (none: share_rules = 0, a vertex pressed by one single touch keeps its value), the worker cap and the finished upstream stages. Nothing is guessed: a missing file raises.
 """
 from __future__ import annotations
@@ -40,12 +40,9 @@ def git_state() -> dict:
 
 
 def unit_input_files(steps: StepConfigs, unit: str) -> dict[str, Path]:
-    """Every file one unit reads: the repo's single-touch stores, population cache and geometry of its neuron, and (reprocessed neuron) the raw-max file."""
+    """Every file one unit reads: the repo's single-touch stores (mean and max), population cache and geometry of its neuron."""
     neuron, _ = split_unit(unit)
-    files = {f"{k}::{neuron}": p for k, p in steps.maps.inputs.files_of(neuron).items()}
-    if neuron == steps.search.inputs.reprocessed_neuron:
-        files[f"raw_max_iff::{neuron}"] = Path(steps.outcomes.raw_max.reprocessed_vertex_file.format(neuron=neuron))
-    return files
+    return {f"{k}::{neuron}": p for k, p in steps.maps.inputs.files_of(neuron).items()}
 
 
 def single_touch_table_files(steps: StepConfigs) -> dict[str, str]:
@@ -58,7 +55,7 @@ def single_touch_table_files(steps: StepConfigs) -> dict[str, str]:
 
 def all_input_files(cfg: FeatureOutcomesConfig, steps: StepConfigs) -> dict[str, Path]:
     inp = steps.search.inputs
-    files: dict[str, Path] = {"frozen_single_touch_list": steps.table.frozen_touch_list.path}
+    files: dict[str, Path] = {}
     if inp.table_source == TABLE_SOURCE_REPO:
         files["repo_single_touch_table"] = inp.repo_table
     else:

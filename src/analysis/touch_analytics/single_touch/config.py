@@ -41,12 +41,6 @@ class NormalConfig:
 
 
 @dataclass(frozen=True)
-class FrozenTouchList:
-    path: Path
-    carried_columns: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class ExcludedTouch:
     touch_id: str
     reason: str
@@ -83,7 +77,6 @@ class SingleTouchTableConfig:
     tap_fall_speed: TapFallSpeedConfig
     stroke_contact_speed: StrokeContactSpeedConfig
     normal: NormalConfig
-    frozen_touch_list: FrozenTouchList
     excluded_single_touches: tuple[ExcludedTouch, ...]
     expected: Expected
     exports: tuple[Export, ...]
@@ -132,7 +125,7 @@ def _counts(node: Any, where: str) -> dict:
 
 def parse_config(raw: Mapping[str, Any]) -> SingleTouchTableConfig:
     _keys(raw, {"data_root", "series_dir", "summary_dir", "kinect_dir", "neurons", "tap_gesture_types", "stroke_gesture_types",
-                "depth_area_mean_rows", "validity_rule", "tap_fall_speed", "stroke_contact_speed", "normal", "frozen_touch_list",
+                "depth_area_mean_rows", "validity_rule", "tap_fall_speed", "stroke_contact_speed", "normal",
                 "excluded_single_touches", "expected", "exports"}, "single_touch_table")
     if raw["depth_area_mean_rows"] not in DEPTH_AREA_RULES:
         raise ValueError(f"depth_area_mean_rows must be one of {DEPTH_AREA_RULES}, got {raw['depth_area_mean_rows']!r}")
@@ -157,9 +150,6 @@ def parse_config(raw: Mapping[str, Any]) -> SingleTouchTableConfig:
     n = raw["normal"]
     _keys(n, {"radius_mm", "min_points", "min_second_sd_mm"}, "normal")
     normal = NormalConfig(_num(n["radius_mm"], "normal.radius_mm"), _int(n["min_points"], "normal.min_points", 3), _num(n["min_second_sd_mm"], "normal.min_second_sd_mm"))
-    f = raw["frozen_touch_list"]
-    _keys(f, {"path", "carried_columns"}, "frozen_touch_list")
-    frozen = FrozenTouchList(Path(_str(f["path"], "frozen_touch_list.path")), _strs(f["carried_columns"], "frozen_touch_list.carried_columns"))
     ex_raw = raw["excluded_single_touches"]
     if not isinstance(ex_raw, list):
         raise ValueError("excluded_single_touches must be a list")
@@ -201,7 +191,7 @@ def parse_config(raw: Mapping[str, Any]) -> SingleTouchTableConfig:
         raise ValueError("exports hold a duplicate name or file")
     return SingleTouchTableConfig(_str(raw["data_root"], "data_root"), _str(raw["series_dir"], "series_dir"), _str(raw["summary_dir"], "summary_dir"),
                                   _str(raw["kinect_dir"], "kinect_dir"), neurons, tap_types, stroke_types, raw["depth_area_mean_rows"], raw["validity_rule"],
-                                  tap, stroke, normal, frozen, tuple(excluded), expected, tuple(exports))
+                                  tap, stroke, normal, tuple(excluded), expected, tuple(exports))
 
 
 def load_config(path: str | Path) -> SingleTouchTableConfig:

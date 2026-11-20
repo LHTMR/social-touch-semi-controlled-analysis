@@ -27,8 +27,12 @@ def test_production_config_covers_all_units_and_has_no_suffix():
     assert c.scope.output_suffix == "" and c.scope.chance_shuffles == 19
     assert c.compute.max_workers <= 12
     assert sum(c.expected.groups_per_unit.values()) == 1365
-    assert [d.unit for d in c.expected.unrestricted_start_units] == ["ST16-03 tap"]
+    assert [d.unit for d in c.expected.no_small_outline_units] == ["ST16-03 tap"] and c.expected.outline_free_outcomes == ("own__max_iff_raw_hz",)
     assert c.expected.excluded_fits == () and c.expected.skipped_grid_points == ()
+    cols = [x["column"] for x in YAML(typ="rt").load((CONFIGS / "equation_search.yaml").read_text(encoding="utf-8"))["outcomes"]]
+    excluded = c.expected.excluded_pairs(cols)
+    assert len(excluded) == 6 and {u for u, _ in excluded} == {"ST16-03 tap"} and "own__max_iff_raw_hz" not in {o for _, o in excluded}
+    assert 22 * len(cols) - len(excluded) == 148
     assert set(c.sub_config_paths) == set(FC.SUB_CONFIGS)
 
 
@@ -77,7 +81,7 @@ def test_unknown_scope_unit_raises():
 
 def test_declared_unit_outside_expected_units_raises():
     r = raw()
-    r["expected"]["unrestricted_start_units"][0]["unit"] = "ST99-99 tap"
+    r["expected"]["no_small_outline_units"][0]["unit"] = "ST99-99 tap"
     with pytest.raises(ValueError, match="not in expected.units"):
         parse(r)
 

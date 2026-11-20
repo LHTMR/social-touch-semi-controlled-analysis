@@ -22,7 +22,7 @@ from analysis.receptive_field_mapping.groups.map_stage import GroupRecord
 from analysis.receptive_field_mapping.groups.outcome_config import GroupOutcomesConfig
 
 START_SMALL_FOOT = "small_foot"
-START_UNRESTRICTED = "unrestricted_start_by_config"
+START_NONE = "no_reference_outline"
 MEAN_COLUMN = {"core": "fix__mean_core_iff_hz__basic__own", "ring_mid": "fix__mean_ring_mid_iff_hz__basic__own", "ring_foot": "fix__mean_ring_foot_iff_hz__basic__own"}
 RAW_COLUMN = "own__max_iff_raw_hz"
 GROUP_COLUMNS = ["unit", "neuron", "contact", "group_id", "group_key", "touch_ids", "row_indices", "touches", "mean_velocity_mm_s", "mean_depth_mm", "geomean_area_mm2"]
@@ -30,14 +30,14 @@ OUTCOME_COLUMNS = [RAW_COLUMN, "n_finite__" + RAW_COLUMN] + [c for k in OC.ZONES
 
 
 def check_start_rule(cfg: GroupOutcomesConfig, unit: str, small_status: str) -> str:
-    """Start rule of a unit, checked in both directions against the declared legacy list."""
-    declared = unit in cfg.unrestricted_start_units
+    """Start rule of a unit, checked in both directions against the declared list of units without a small-contact outline."""
+    declared = unit in cfg.no_small_outline_units
     has_outline = small_status == SL.STATUS_OK
     if declared and has_outline:
-        raise ValueError(f"{unit} is declared in unrestricted_start_units but has a small-contact outline")
+        raise ValueError(f"{unit} is declared in no_small_outline_units but has a small-contact outline")
     if not declared and not has_outline:
-        raise ValueError(f"{unit} has no small-contact outline (status {small_status}) and is not declared in unrestricted_start_units")
-    return START_UNRESTRICTED if declared else START_SMALL_FOOT
+        raise ValueError(f"{unit} has no small-contact outline (status {small_status}) and is not declared in no_small_outline_units")
+    return START_NONE if declared else START_SMALL_FOOT
 
 
 class SingleTouchMaps:
@@ -50,27 +50,13 @@ class SingleTouchMaps:
         return SI.single_touch_basic_map(self.session, self.touch_data, int(t))
 
 
-def _raw_max(cfg: GroupOutcomesConfig, neuron: str, q: pd.DataFrame, vertex_cache: dict) -> np.ndarray:
-    if neuron == cfg.global_rf.search.inputs.reprocessed_neuron:
-        if neuron not in vertex_cache:
-            Z = np.load(cfg.raw_max.reprocessed_vertex_file.format(neuron=neuron), allow_pickle=True)
-            pert = pd.DataFrame(Z["pert"], columns=[str(c) for c in Z["pert_cols"]]).set_index("touch")
-            pert.index = pert.index.astype(int)
-            if not pert.index.is_unique:
-                raise ValueError(f"{neuron}: per-touch table index is not unique")
-            vertex_cache[neuron] = pert
-        pert = vertex_cache[neuron]
-        return np.array([pert.loc[int(t), cfg.raw_max.reprocessed_column] for t in q.touch], float)
-    return q[cfg.raw_max.table_column].to_numpy(float)
-
-
 @dataclass(frozen=True)
 class UnitInput:
     """What one unit job needs besides the config: its group rows, group maps and the foot of its small-contact outline."""
     unit: str
     groups: pd.DataFrame            # rows of groups.csv of this unit (columns of the sandbox table)
     maps: Sequence[GroupRecord]     # same order as groups
-    foot: np.ndarray | None         # small-contact foot mask, None for a declared unrestricted-start unit
+    foot: np.ndarray | None         # small-contact foot mask, None for a declared unit without a small-contact outline
     u_mm: np.ndarray
     v_mm: np.ndarray
     start_rule: str
@@ -82,13 +68,14 @@ def unit_job(args: tuple[GroupOutcomesConfig, UnitInput]) -> tuple[list[dict], l
     search = cfg.global_rf.search
     full = FI.load_reprocessed(search) if neuron == search.inputs.reprocessed_neuron else FI.load_old_valid(search)
     full = full.set_index("row", drop=False)
+    raw_max = SI.load_raw_max(cfg.global_rf.maps.inputs, neuron)   # per single touch, row order of the population cache = column 'touch'
     session = SI.load_session(cfg.global_rf.maps.inputs, neuron, contact)
     touch_data = SI.load_touch_data(cfg.global_rf.maps.inputs, neuron)
     u_mm, v_mm = SL.grid_axes_mm(session)
     if not (np.allclose(u_mm, ui.u_mm) and np.allclose(v_mm, ui.v_mm)):
         raise ValueError(f"{ui.unit}: outline grid axes differ from the group-map grid")
     cell = (float(session["cell_mm"][0]), float(session["cell_mm"][1]))
-    store, vcache = SingleTouchMaps(session, touch_data), {}
+    store = SingleTouchMaps(session, touch_data)
     rows, infos = [], []
     for r, rec in zip(ui.groups.itertuples(), ui.maps):
         where = f"{ui.unit} group {r.group_id}"
@@ -99,7 +86,7 @@ def unit_job(args: tuple[GroupOutcomesConfig, UnitInput]) -> tuple[list[dict], l
         if not (q.touch_id.to_numpy() == np.array(str(r.touch_ids).split())).all():
             raise ValueError(f"{where}: single-touch ids differ from the table rows")
         maps = [store.get(int(t.touch)) for t in q.itertuples()]
-        out = OC.compute_outcome(rec.z, cell, cfg.global_rf.maps.area_curve, ui.foot, u_mm, v_mm, maps, _raw_max(cfg, neuron, q, vcache), where)
+        out = OC.compute_outcome(rec.z, cell, cfg.global_rf.maps.area_curve, ui.foot, u_mm, v_mm, maps, raw_max[q.touch.to_numpy(np.int64)], where)
         row = {c: getattr(r, c) for c in GROUP_COLUMNS if c != "group_key"}
         row["group_key"] = rec.key
         row.update(map_status=rec.map_status, footseed_status=out.status, start_rule=ui.start_rule,
@@ -122,24 +109,26 @@ def build_group_outcomes(cfg: GroupOutcomesConfig, groups: pd.DataFrame, records
         raise ValueError("workers must be >= 1")
     if groups.duplicated(["unit", "group_id"]).any():
         raise ValueError("duplicate (unit, group_id) rows in the groups table")
-    jobs, order = [], []
+    jobs = []
     for unit, g in groups.groupby("unit", sort=False):
         if unit not in unit_rfs:
             raise ValueError(f"no global receptive field for {unit}")
         ur = unit_rfs[unit]
         rule = check_start_rule(cfg, unit, ur.small.status)
-        foot = None if rule == START_UNRESTRICTED else ur.small.masks["foot"]
+        foot = None if rule == START_NONE else ur.small.masks["foot"]
         missing = [int(i) for i in g.group_id if (unit, int(i)) not in records]
         if missing:
             raise ValueError(f"{unit}: no group map for groups {missing[:5]}")
-        jobs.append((cfg, UnitInput(unit, g.reset_index(drop=True), [records[(unit, int(i))] for i in g.group_id], foot, ur.u_mm, ur.v_mm, rule)))
-        order.append(g.index.to_numpy())
+        g = g.reset_index(drop=True)
+        step = cfg.groups_per_job
+        for a in range(0, len(g), step):       # a job is a run of groups of one unit; every group is computed alone, so chunking does not change any number
+            part = g.iloc[a:a + step].reset_index(drop=True)
+            jobs.append((cfg, UnitInput(unit, part, [records[(unit, int(i))] for i in part.group_id], foot, ur.u_mm, ur.v_mm, rule)))
     jobs_sorted = sorted(range(len(jobs)), key=lambda i: -len(jobs[i][1].groups))
     with ProcessPoolExecutor(workers, initializer=initializer) as ex:
         res = list(ex.map(unit_job, [jobs[i] for i in jobs_sorted], chunksize=1))
-    by_unit = {jobs[i][1].unit: r for i, r in zip(jobs_sorted, res)}
-    rows = [x for u in groups.unit.unique() for x in by_unit[u][0]]
-    infos = [x for u in groups.unit.unique() for x in by_unit[u][1]]
+    rows = [x for r in res for x in r[0]]     # the rows are put back in the order of the groups table by the merge below
+    infos = [x for r in res for x in r[1]]
     out = pd.DataFrame(rows)
     inf = pd.DataFrame(infos)
     key = groups[["unit", "group_id"]].reset_index(drop=True)
