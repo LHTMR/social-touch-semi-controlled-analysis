@@ -1,0 +1,37 @@
+# Group maps of 5 single touches (neuron x contact type) and their area-curve outlines, ported from the 2026-11-19 sandbox run.
+# Read only by src/analysis/receptive_field_mapping/groups/map_config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+
+# LEGACY, plan phase 1 only (removed in phase 2): a vertex pressed by fewer than ceil(share_pct / 100 * 5) = 2 of the 5 single touches is blanked.
+# The sandbox imposed this by replacing a repo function inside the worker processes; here it is a plain value.
+coverage:
+  legacy_share_pct: 25
+  rounding: ceil
+
+# Frozen single-touch inputs of the 2026-11-19 run (the sandbox rfb results caches: _touch/<neuron>.pkl, _sessions/<neuron>_<contact>.pkl).
+# ST18-01 comes from the reprocessed (cloth-free) scan, the other 10 neurons from the original scan. Replaced by repo-built inputs in plan phase 6.
+single_touch_sources:
+  - results_dir: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/handoff_blueprint_code/scratchpad_dependencies_backup_2026-11-19/rfb/results
+    neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03, ST16-05, ST18-04]
+  - results_dir: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/run/maps/_rfb_results
+    neurons: [ST18-01]
+
+# Area-curve outline (repo metrics/rf_area_curve_boundary.py, parameters of the sandbox rfb/methods/area_curve.py DEFAULTS).
+area_curve:
+  sigma_mm: 2.0
+  level_method: pl3
+  n_r: 150
+  sat_frac: 0.5
+  cens_frac: 0.5
+  flat_ratio: 0.35
+  min_foot_mm: 2.0
+  sigma_r_mm: 1.0
+  min_seg_mm: 1.0
+  n_sat_probe: 60
+  prom_frac: 0.2
+  prom_noise_k: 3.0
+  min_peak_area_mm2: 20.0
+  fill_holes: true
+  multi_peak: false
+
+performance:
+  memoise_interpolation: true     # speed only; maps are bit-identical with and without (tests/test_groups_maps.py)
