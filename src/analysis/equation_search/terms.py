@@ -200,6 +200,18 @@ def candidate_terms(kind: str, i: int, X, K) -> list:
     return [Term(kind, ())]
 
 
+_SKIPPED_GRID_POINTS = {"count": 0}
+
+
+def reset_skipped_grid_points() -> None:
+    _SKIPPED_GRID_POINTS["count"] = 0
+
+
+def skipped_grid_points() -> int:
+    """Grid points of grid_fit_term skipped (GLM not fittable) since the last reset_skipped_grid_points() in this process."""
+    return int(_SKIPPED_GRID_POINTS["count"])
+
+
 def grid_fit_term(base: Spec, i: int, kind: str, X, K, y, family, refine: bool) -> Fitted:
     best = None
     last = "none"
@@ -208,7 +220,8 @@ def grid_fit_term(base: Spec, i: int, kind: str, X, K, y, family, refine: bool) 
         try:
             f = fit_fixed(spec, X, K, y, family)
         except (RuntimeError, np.linalg.LinAlgError) as e:
-            # one grid point whose GLM cannot be fitted is skipped; if no point works the raise below fires
+            # one grid point whose GLM cannot be fitted is skipped and counted; if no point works the raise below fires
+            _SKIPPED_GRID_POINTS["count"] += 1
             last = repr(e)
             continue
         if best is None or f.deviance < best.deviance:

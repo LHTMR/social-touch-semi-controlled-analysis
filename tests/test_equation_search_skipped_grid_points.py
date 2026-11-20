@@ -1,4 +1,4 @@
-"""Counting of skipped grid points of the equation search (analysis.feature_outcomes.skip_counter)."""
+"""Counting of skipped grid points of the equation search (analysis.equation_search.terms.skipped_grid_points)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,20 +9,18 @@ import pytest
 from analysis.equation_search import settings
 from analysis.equation_search import terms as T
 from analysis.equation_search.config import load_config
-from analysis.feature_outcomes import skip_counter as SK
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "equation_search.yaml"
 
 
 @pytest.fixture()
-def counter():
+def real_fit_fixed():
     settings.activate(load_config(CONFIG))
     original = T.fit_fixed
-    SK.uninstall()
-    SK._state["count"] = 0
+    T.reset_skipped_grid_points()
     yield original
-    SK.uninstall()
     T.fit_fixed = original
+    T.reset_skipped_grid_points()
 
 
 def data(n=40, seed=3):
@@ -32,15 +30,16 @@ def data(n=40, seed=3):
     return X, y
 
 
-def test_count_needs_an_installed_counter(counter):
-    with pytest.raises(RuntimeError, match="not installed"):
-        SK.count()
+def test_counter_starts_at_zero_and_a_clean_search_counts_nothing(real_fit_fixed):
+    X, y = data()
+    T.grid_fit_term(T.flat_spec(), 0, "power", X, T.constants_of(X), y, "gamma", refine=False)
+    assert T.skipped_grid_points() == 0
 
 
-def test_failures_inside_grid_fit_term_are_counted_and_the_search_goes_on(counter):
+def test_failures_inside_grid_fit_term_are_counted_and_the_search_goes_on(real_fit_fixed):
     X, y = data()
     K = T.constants_of(X)
-    real = counter
+    real = real_fit_fixed
     calls = {"n": 0}
 
     def fails_on_the_first_two(spec, X_, K_, y_, family, want_cov=False):
@@ -50,26 +49,37 @@ def test_failures_inside_grid_fit_term_are_counted_and_the_search_goes_on(counte
         return real(spec, X_, K_, y_, family, want_cov)
 
     T.fit_fixed = fails_on_the_first_two
-    SK.install()
-    SK.reset()
     fit = T.grid_fit_term(T.flat_spec(), 0, "power", X, K, y, "gamma", refine=False)
-    assert SK.count() == 2
+    assert T.skipped_grid_points() == 2
     assert fit.deviance > 0
 
 
-def test_the_same_failure_outside_grid_fit_term_is_not_counted_and_still_raises(counter):
+def test_reset_sets_the_count_to_zero(real_fit_fixed):
+    X, y = data()
+    K = T.constants_of(X)
+
+    def fails_once(spec, X_, K_, y_, family, want_cov=False):
+        T.fit_fixed = real_fit_fixed
+        raise np.linalg.LinAlgError("synthetic")
+
+    T.fit_fixed = fails_once
+    T.grid_fit_term(T.flat_spec(), 0, "power", X, K, y, "gamma", refine=False)
+    assert T.skipped_grid_points() == 1
+    T.reset_skipped_grid_points()
+    assert T.skipped_grid_points() == 0
+
+
+def test_a_failure_outside_grid_fit_term_is_not_counted_and_still_raises(real_fit_fixed):
     def always_fails(*a, **k):
         raise RuntimeError("synthetic")
 
     T.fit_fixed = always_fails
-    SK.install()
-    SK.reset()
     with pytest.raises(RuntimeError, match="synthetic"):
         T.fit_fixed(None, None, None, None, "gamma")
-    assert SK.count() == 0
+    assert T.skipped_grid_points() == 0
 
 
-def test_no_admissible_grid_point_still_raises(counter):
+def test_no_admissible_grid_point_still_raises(real_fit_fixed):
     X, y = data()
     K = T.constants_of(X)
 
@@ -77,17 +87,6 @@ def test_no_admissible_grid_point_still_raises(counter):
         raise np.linalg.LinAlgError("synthetic")
 
     T.fit_fixed = always_fails
-    SK.install()
-    SK.reset()
     with pytest.raises(RuntimeError, match="no admissible grid point"):
         T.grid_fit_term(T.flat_spec(), 0, "power", X, K, y, "gamma", refine=False)
-    assert SK.count() > 0
-
-
-def test_install_is_idempotent_and_reversible(counter):
-    SK.install()
-    wrapped = T.fit_fixed
-    SK.install()
-    assert T.fit_fixed is wrapped
-    SK.uninstall()
-    assert T.fit_fixed is counter
+    assert T.skipped_grid_points() > 0

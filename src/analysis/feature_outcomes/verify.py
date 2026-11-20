@@ -15,9 +15,9 @@ import pandas as pd
 
 from analysis.equation_search import fit_task as FT
 from analysis.equation_search import settings as ES_SETTINGS
+from analysis.equation_search import terms as ES_TERMS
 from analysis.feature_outcomes import fits as FITS
 from analysis.feature_outcomes import inputs_manifest as IM
-from analysis.feature_outcomes import skip_counter
 from analysis.feature_outcomes.common import StageFolders, StepConfigs, folders_for, key_of, load_steps, read_groups, sha_of_files, split_unit, write_json_atomic
 from analysis.feature_outcomes.config import FeatureOutcomesConfig, load_config
 from analysis.pipeline import stage_state as SS
@@ -154,15 +154,14 @@ def check_refits(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, fol
     eq_outcomes = [o.column for o in steps.equation.outcomes]
     cand = sorted((n, u, o) for u, o, n in FITS.fit_tasks(cfg, out, eq_outcomes) if FT.tier_of(n) == "B")
     done = []
-    skip_counter.install()
     for n, u, o in cand[: cfg.verify.refit_count]:
         t0 = time.time()
-        skip_counter.reset()
+        ES_TERMS.reset_skipped_grid_points()
         r = FT.run_task(df, u, o, lambda s: None, lambda r1: None)
         c = json.loads(FITS.fit_path(folders.fits, u, o).read_text(encoding="utf-8"))
         chk(r["final"]["equation"] == c["final"]["equation"], f"{u} {o}: refit equation differs")
         chk(abs(float(r["final"]["cv_r2_nested"]) - float(c["final"]["cv_r2_nested"])) <= cfg.verify.refit_tolerance, f"{u} {o}: refit nested score differs")
-        chk(skip_counter.count() == c["grid_points_skipped"], f"{u} {o}: refit skipped {skip_counter.count()} grid points, stored {c['grid_points_skipped']}")
+        chk(ES_TERMS.skipped_grid_points() == c["grid_points_skipped"], f"{u} {o}: refit skipped {ES_TERMS.skipped_grid_points()} grid points, stored {c['grid_points_skipped']}")
         done.append({"unit": u, "outcome": o, "n": n, "seconds": round(time.time() - t0)})
     chk(len(done) == min(cfg.verify.refit_count, len(cand)), "refits not done")
     return done

@@ -1,7 +1,7 @@
 """Stages cross_fit_equations and cross_test_chance: one file per fit and per shuffle, a process pool of at most the configured workers.
 
 Every file carries `grid_points_skipped`, the number of grid points of the equation search whose GLM could not be fitted and were skipped
-(analysis.feature_outcomes.skip_counter). A task that raises stops the stage (the other tasks are cancelled); no placeholder file is written.
+(analysis.equation_search.terms.skipped_grid_points). A task that raises stops the stage (the other tasks are cancelled); no placeholder file is written.
 The stages are resumable: a task whose file exists is not repeated (the input key of stage_state guards against stale files).
 """
 from __future__ import annotations
@@ -17,8 +17,8 @@ import pandas as pd
 from analysis.equation_search import chance_test as CT
 from analysis.equation_search import fit_task as FT
 from analysis.equation_search import settings as ES_SETTINGS
+from analysis.equation_search import terms as ES_TERMS
 from analysis.equation_search.config import load_config as load_equation_config
-from analysis.feature_outcomes import skip_counter
 from analysis.feature_outcomes.common import folders_for, key_of, load_steps, sub_text, unit_name, write_json_atomic
 from analysis.feature_outcomes.config import FeatureOutcomesConfig, load_config
 from analysis.pipeline import compute_limits as CL
@@ -41,7 +41,6 @@ def _init(eq_config_path: str, groups_csv: str, outcomes_csv: str, idle: bool, o
     ES_SETTINGS.activate(load_equation_config(eq_config_path))
     _W["df"] = FT.load_all(groups_csv, outcomes_csv)
     _W["out"] = Path(out_folder)
-    skip_counter.install()
 
 
 def _log_to_file(line: str) -> None:
@@ -55,10 +54,10 @@ def fit_one(task: tuple[str, str]) -> tuple[str, str, int, float]:
     if target.exists():
         return unit, outcome, json.loads(target.read_text(encoding="utf-8"))["grid_points_skipped"], 0.0
     t0 = time.time()
-    skip_counter.reset()
+    ES_TERMS.reset_skipped_grid_points()
     phase1 = _W["out"] / "cache_phase1" / f"{unit_name(unit)}__{outcome}.p1.json"
     result = FT.run_task(_W["df"], unit, outcome, _log_to_file, lambda r1: write_json_atomic(phase1, r1))
-    result["grid_points_skipped"] = skip_counter.count()
+    result["grid_points_skipped"] = ES_TERMS.skipped_grid_points()
     write_json_atomic(target, result)
     return unit, outcome, result["grid_points_skipped"], time.time() - t0
 
@@ -69,9 +68,9 @@ def shuffle_one(task: tuple[str, str, int]) -> tuple[str, str, int, int, float]:
     if target.exists():
         return unit, outcome, k, json.loads(target.read_text(encoding="utf-8"))["grid_points_skipped"], 0.0
     t0 = time.time()
-    skip_counter.reset()
+    ES_TERMS.reset_skipped_grid_points()
     result = CT.run_shuffle(_W["df"], unit, outcome, k)
-    result["grid_points_skipped"] = skip_counter.count()
+    result["grid_points_skipped"] = ES_TERMS.skipped_grid_points()
     write_json_atomic(target, result)
     return unit, outcome, k, result["grid_points_skipped"], time.time() - t0
 
