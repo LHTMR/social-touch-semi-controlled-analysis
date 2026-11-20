@@ -1,46 +1,8 @@
 """Unit and integration tests for rf_population_grid_pipeline."""
-import sys
-import types
-from pathlib import Path
 import numpy as np
 import pytest
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs):
-    if dotted not in sys.modules:
-        mod = types.ModuleType(dotted)
-        parts = dotted.split(".")
-        pkg_dir = _SRC / Path(*parts)
-        if pkg_dir.exists():
-            mod.__path__ = [str(pkg_dir)]
-        mod.__package__ = dotted
-        for k, v in attrs.items():
-            setattr(mod, k, v)
-        sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-
-_stub("analysis.receptive_field_mapping.rf_data_loader",
-      load_forearm_vertices=lambda path: None)
-
-_stub("analysis.receptive_field_mapping.touch_population_data",
-      load_population_data=None,
-      load_population_rf_data=None)
-
-_stub("utils")
-_stub("utils.should_process_task", should_process_task=lambda **kw: True)
-
-from analysis.receptive_field_mapping.pipelines.rf_population_grid_pipeline import (  # noqa: E402
+from analysis.receptive_field_mapping.pipelines.rf_population_grid_pipeline import (
     PopulationRFGridConfig,
     build_feature_grid,
     compute_cell_rf,

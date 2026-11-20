@@ -7,22 +7,34 @@ a median-footprint ``stroke_proximal`` -- and shows, step by step, how the raw
 
 * ``03a_touch_frames.png``       -- the touch's contact frames (contacts sweep
                                     across the arm; colour = that frame's IFF).
-* ``03b_grouping_averaging.png`` -- the reduction itself: Σ IFF, contact count,
-                                    and mean = Σ / count (reproduces
-                                    ``_compute_touch_rf``, mean branch only).
+* ``03b_grouping_averaging.png`` -- the reduction itself: Σ w·IFF, n_pen (frames
+                                    in which the vertex was pressed in), and
+                                    value = Σ w·IFF / n_pen.
 * ``03c_attributes.png``         -- this touch's stimulus / kinematic / mechanical
                                     / neural attributes.
 
-Frame reduction reproduces ``rf_single_touch_pipeline._compute_touch_rf`` exactly
-(iterate every 1 kHz frame, ``val_sum += IFF``, ``count += 1``, ``mean = sum/count``).
+Panel 03b does **not** re-implement the reduction: it *calls*
+``rf_single_touch_pipeline._compute_touch_rf`` and plots what that returns, so the
+figure and ``single_touch_rf_maps_mean.npz`` cannot disagree. It previously kept
+its own inline copy of the mean branch, which stopped matching the saved map the
+moment depth weighting landed. ``Σ w·IFF`` is recovered as
+``mean × n_penetrating_frames`` rather than accumulated a second time, for the
+same reason.
+
+``--depth-weight-alpha`` is **required**: it is the exponent of the per-contact-point
+depth weighting and has no default anywhere in the call chain. Pass the same value
+as ``tasks.spatial_map_single_touch.options.depth_weight_alpha`` in
+``configs/analyse_workflow_processing_dag.yaml`` to draw the maps that stage saved;
+``0.0`` draws the unweighted maps.
 
 Run from an activated ``social-touch-analysis`` env:
 
-    python scripts/generate_rf_single_touch_detail.py
+    python scripts/generate_rf_single_touch_detail.py --depth-weight-alpha 1.0
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import matplotlib
@@ -34,12 +46,22 @@ import pandas as pd
 from matplotlib.colors import Normalize
 
 from _vendor.path_tools import get_project_data_root
+from analysis.pipeline.output_dirs import (
+    SPATIAL_SET_CAMERA,
+    TOUCH_COMPUTE_SERIES,
+    analysed_dir,
+)
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.receptive_field_mapping.data.rf_extraction_io import load_rf_camera_rotation
 from analysis.receptive_field_mapping.data.touch_playback_data import load_playback_data
+from analysis.receptive_field_mapping.pipelines.rf_single_touch_pipeline import (
+    _compute_touch_rf,
+)
 
 SESSION = "2022-06-17_ST16-02"
 BLOCK, TRIAL, TOUCH = 3, 7, 81  # touch #166 in the population ordering
+# Depth-field sidecar location, mirroring the DAG config key of the same name.
+BLOCKS_STAGE_DIR = 'blocks_contact_interpolated'
 CMAP = "inferno"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -121,33 +143,39 @@ def generate_frames(ev, forearm_xyz, R) -> None:
     print(f"[gen ] 03a_touch_frames.png  ({ncol} frames)")
 
 
-def generate_grouping_averaging(ev, forearm_xyz, R) -> None:
-    """Reproduce _compute_touch_rf (mean branch) and show Σ / count / mean."""
-    n_vertices = len(forearm_xyz)
-    val_sum = np.zeros(n_vertices)
-    count = np.zeros(n_vertices)
-    for fi in range(len(ev.frame_vertex_indices)):
-        verts = ev.frame_vertex_indices[fi]
-        if len(verts) == 0:
-            continue
-        np.add.at(val_sum, verts, ev.frame_iff[fi])
-        np.add.at(count, verts, 1.0)
+def generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha: float) -> None:
+    """Plot the pipeline's own reduction: Σ w·IFF, n_pen, and their ratio.
 
-    contacted = np.where(count > 0)[0]
-    mean = val_sum[contacted] / count[contacted]
-    valid = ~np.isnan(mean)
-    contacted = contacted[valid]
-    mean = mean[valid]
-    sum_c = val_sum[contacted]
-    cnt_c = count[contacted]
+    Calls ``_compute_touch_rf`` — the single function the DAG stage uses — rather
+    than reproducing it, so this figure is the saved ``.npz`` drawn, not a second
+    implementation that can drift away from it.
+    """
+    maps = _compute_touch_rf(ev, len(forearm_xyz), "iff", depth_weight_alpha)
+    if not maps.mean_pairs:
+        raise ValueError(
+            "generate_rf_single_touch_detail: _compute_touch_rf returned no "
+            f"contacted vertices for touch ({BLOCK},{TRIAL},{TOUCH})."
+        )
+
+    # All five lists of a TouchRFMaps cover the same vertices in the same order,
+    # so they zip positionally.
+    contacted = np.array([i for i, _ in maps.mean_pairs], dtype=np.int64)
+    mean = np.array([v for _, v in maps.mean_pairs], dtype=np.float64)
+    n_pen = np.array(
+        [v for _, v in maps.n_penetrating_frames_pairs], dtype=np.float64
+    )
+    # Σ w·IFF is the numerator the estimator already divided by n_pen. Recovering
+    # it by multiplication keeps the figure a view of the pipeline's arithmetic; a
+    # second accumulation loop here is what made this script stale before.
+    sum_c = mean * n_pen
 
     bg2d = _project(forearm_xyz, R)
     p2d = _project(forearm_xyz[contacted], R)
 
     panels = [
-        ("Σ IFF  (val_sum)", sum_c, "summed IFF (Hz)"),
-        ("contact count", cnt_c, "frames touching vertex"),
-        ("mean = Σ / count", mean, "mean IFF (Hz)"),
+        ("Σ w·IFF  (weighted sum)", sum_c, "summed w·IFF (Hz)"),
+        ("n_pen  (frames pressed in)", n_pen, "penetrating frames"),
+        ("value = Σ w·IFF / n_pen", mean, "depth-weighted IFF (Hz)"),
     ]
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.6))
     for ax, (title, vals, clabel) in zip(axes, panels):
@@ -158,9 +186,9 @@ def generate_grouping_averaging(ev, forearm_xyz, R) -> None:
         cb.set_label(clabel, fontsize=9)
 
     fig.suptitle(
-        f"Reducing the touch: every contacted vertex accumulates IFF across the "
-        f"{int(cnt_c.max())} frames it is touched, then Σ ÷ count → {len(contacted)} "
-        f"per-vertex mean values",
+        f"Reducing the touch (depth_weight_alpha = {depth_weight_alpha:g}): every "
+        f"vertex accumulates w·IFF over the frames that press it in, then "
+        f"Σ w·IFF ÷ n_pen → {len(contacted)} per-vertex values",
         fontsize=13,
     )
     fig.tight_layout()
@@ -168,7 +196,7 @@ def generate_grouping_averaging(ev, forearm_xyz, R) -> None:
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"[gen ] 03b_grouping_averaging.png  ({len(contacted)} vertices, "
-          f"max count {int(cnt_c.max())})")
+          f"max n_pen {int(n_pen.max())}, alpha={depth_weight_alpha:g})")
 
 
 def _fmt(v, unit=""):
@@ -247,15 +275,44 @@ def generate_attributes(csv_path: Path) -> None:
     print("[gen ] 03c_attributes.png")
 
 
-def main() -> None:
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Deep-dive figures for the single-touch reduction stage.",
+    )
+    parser.add_argument(
+        "--depth-weight-alpha",
+        type=float,
+        required=True,
+        help=(
+            "Exponent of the per-contact-point depth weighting, as in "
+            "tasks.spatial_map_single_touch.options.depth_weight_alpha. Required: "
+            "no level of the call chain supplies a default, and a figure drawn at a "
+            "different alpha from the saved maps would misrepresent them. 0.0 draws "
+            "the unweighted maps."
+        ),
+    )
+    return parser.parse_args()
+
+
+def main(depth_weight_alpha: float) -> None:
     data_root = Path(get_project_data_root())
-    analysed = _require(data_root / "4_analysed")
-    csv_path = _require(analysed / "touch_compute_series" / f"{SESSION}_series_augmented.csv")
+    csv_path = _require(
+        analysed_dir(data_root, TOUCH_COMPUTE_SERIES) / f"{SESSION}_series_augmented.csv"
+    )
     ply = resolve_forearm_ply(data_root / "3_merged" / SESSION / "forearm_rf_centered", SESSION)
     if ply is None:
         raise FileNotFoundError("generate_rf_single_touch_detail: RF-centred PLY not found")
 
-    pb = load_playback_data(csv_path, ply)
+    # Vertex identity for every contact point is read off the contact-depth-field
+    # parquet sidecars, joined on frame_index. This figure script names the stage
+    # explicitly (it has no DAG config to read); the pipeline gets the same value
+    # from tasks.spatial_map_single_touch.options.contact_depth_field.
+    pb = load_playback_data(
+        csv_path,
+        ply,
+        depth_blocks_dir=_require(data_root / '3_merged' / SESSION / BLOCKS_STAGE_DIR),
+        session_id=SESSION,
+    )
     forearm_xyz = pb.session_data.forearm_vertices
     events = pb.touches_by_block_trial[(str(BLOCK), TRIAL)]
     matches = [e for e in events if e.single_touch_id == TOUCH]
@@ -266,17 +323,17 @@ def main() -> None:
     ev = matches[0]
 
     try:
-        R = load_rf_camera_rotation(analysed / "spatial_set_camera", SESSION)
+        R = load_rf_camera_rotation(analysed_dir(data_root, SPATIAL_SET_CAMERA), SESSION)
     except ValueError as exc:
         print(f"[warn] no camera settings; using raw axes ({exc})")
         R = None
 
     FIG.mkdir(parents=True, exist_ok=True)
     generate_frames(ev, forearm_xyz, R)
-    generate_grouping_averaging(ev, forearm_xyz, R)
+    generate_grouping_averaging(ev, forearm_xyz, R, depth_weight_alpha)
     generate_attributes(csv_path)
     print(f"\nDone. Figures written to {FIG}")
 
 
 if __name__ == "__main__":
-    main()
+    main(_parse_args().depth_weight_alpha)

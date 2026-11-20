@@ -84,13 +84,13 @@ from analysis.receptive_field_mapping.surface.rf_projection import (  # noqa: E4
 # ---------------------------------------------------------------------------
 
 PLY_PATH: str = (
-    r"F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data"
+    r".."
     r"/semi-controlled/3_merged/2022-06-17_ST16-05/2022-06-17_ST16-05_forearm.ply"
 )
 
 # Second session — uncomment to run on 2022-06-16_ST15-01:
 # PLY_PATH = (
-#     r"F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data"
+#     r".."
 #     r"/semi-controlled/3_merged/2022-06-16_ST15-01/2022-06-16_ST15-01_forearm.ply"
 # )
 
@@ -248,7 +248,7 @@ if __name__ == "__main__":
     # 2. Build and clean mesh
     # ------------------------------------------------------------------
     raw_mesh = build_mesh(ply_path, MESH_METHOD)
-    V, F = clean_mesh(raw_mesh)
+    V, F = clean_mesh(raw_mesh, max_degenerate_faces_removed=0, session_id="sandbox")
 
     # Map original PLY colours onto cleaned mesh vertices via KDTree
     if orig_colors is not None:

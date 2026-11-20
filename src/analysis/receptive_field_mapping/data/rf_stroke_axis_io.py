@@ -4,8 +4,10 @@ Single source of truth shared by the ``spatial_configure_stroke_axis`` GUI
 (writer) and the ``spatial_build_response_fields`` consumer (reader) for the
 manually drawn UV stroke axis. Each session persists one JSON under::
 
-    <database>/4_analysed/spatial_configure_stroke_axis/
-        <session>/<session>_stroke_axis.json
+    <stroke_axis_dir>/<session>/<session>_stroke_axis.json
+
+where ``stroke_axis_dir`` is the resolved ``SPATIAL_CONFIGURE_STROKE_AXIS``
+folder passed in by the caller (this module does not know the output layout).
 
 with the exact schema::
 
@@ -27,7 +29,6 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from analysis.pipeline.output_dirs import SPATIAL_CONFIGURE_STROKE_AXIS
 from analysis.receptive_field_mapping.data.rf_boundary_types import StrokeAxisConfig
 
 # The persisted keys, in canonical order. Kept as the authoritative key list so
@@ -45,11 +46,6 @@ _REQUIRED_JSON_KEYS: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 # Path convention
 # ---------------------------------------------------------------------------
-
-def stroke_axis_root(database_path: Path) -> Path:
-    """Return ``<database>/4_analysed/spatial_configure_stroke_axis``."""
-    return Path(database_path) / "4_analysed" / SPATIAL_CONFIGURE_STROKE_AXIS
-
 
 def stroke_axis_path(root: Path, session_id: str) -> Path:
     """Return ``<root>/<session_id>/<session_id>_stroke_axis.json``."""

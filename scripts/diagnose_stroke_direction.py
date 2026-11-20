@@ -17,7 +17,7 @@ Usage
     python code/scripts/diagnose_stroke_direction.py <database_root>
 
 The script derives both paths from the database root:
-    - 4_analysed/preparation/  (prepared CSVs + gesture_type_summary.csv)
+    - analysed_dir(db, TOUCH_PREPARE_SESSIONS)  (prepared CSVs + gesture_type_summary.csv)
     - 3_merged/                (raw aggregated session CSVs for Phase 5)
 """
 import argparse
@@ -29,7 +29,7 @@ from tkinter import filedialog
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import TOUCH_PREPARE_SESSIONS
+from analysis.pipeline.output_dirs import TOUCH_PREPARE_SESSIONS, analysed_dir
 
 GROUP_KEYS = ['block_order_id', 'trial_id', 'single_touch_id']
 GESTURE_TYPES = ('tap', 'stroke_proximal', 'stroke_distal')
@@ -327,18 +327,20 @@ def phase5_interpolation_boundary(raw_dir: Path, preparation_dir: Path) -> None:
 # GUI directory picker
 # ---------------------------------------------------------------------------
 
-_PREPARATION_SUFFIX = Path("4_analysed") / TOUCH_PREPARE_SESSIONS
+# Relative path of the preparation folder under a database root.
+_PREPARATION_SUFFIX = analysed_dir(Path(), TOUCH_PREPARE_SESSIONS)
 _MERGED_SUFFIX = Path("3_merged")
 
 
 def _resolve_database_root(path: Path) -> Path:
-    if path.parts[-2:] == _PREPARATION_SUFFIX.parts:
-        return path.parent.parent
+    n = len(_PREPARATION_SUFFIX.parts)
+    if path.parts[-n:] == _PREPARATION_SUFFIX.parts:
+        return path.parents[n - 1]
     return path
 
 
 def _preparation_dir(database_root: Path) -> Path:
-    return database_root / _PREPARATION_SUFFIX
+    return analysed_dir(database_root, TOUCH_PREPARE_SESSIONS)
 
 
 def _merged_dir(database_root: Path) -> Path:
@@ -407,7 +409,7 @@ def main():
         type=Path,
         default=None,
         help="Database root directory (omit to use GUI picker). "
-             "Derives 4_analysed/preparation/ and 3_merged/ automatically.",
+             "Derives the touch_prepare_sessions folder and 3_merged/ automatically.",
     )
     args = parser.parse_args()
 

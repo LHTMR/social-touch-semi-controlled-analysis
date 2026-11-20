@@ -37,6 +37,10 @@ from scipy.ndimage import map_coordinates
 from scipy.signal import find_peaks
 
 from _vendor.path_tools import get_project_data_root
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+    boundary_session_extract_dir,
+)
 from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import find_peak_location
 from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (
     _compute_hessian_lmax,
@@ -215,12 +219,21 @@ def fig_envelope(grid_z, peak, unsnapped_rc, final_rc):
     print("[gen ] 05c_envelope.png")
 
 
-def main() -> None:
-    data_root = Path(get_project_data_root())
-    npz_path = _require(
-        data_root / "4_analysed" / "spatial_extract_boundaries" / "iff_mean"
-        / SESSION / f"{SESSION}_population_response_fields.npz"
+def radial_response_fields_npz(data_root: Path) -> Path:
+    """The worked example's grid NPZ: the ``radial`` method folder's copy.
+
+    Every boundary method writes its own
+    ``<session>/<method>/<session>_population_response_fields.npz`` (the grids are
+    method-independent); this deep-dive documents the radial method, so it reads
+    the radial copy.
+    """
+    return boundary_response_fields_npz_path(
+        boundary_session_extract_dir(Path(data_root), "mean", SESSION), "radial", SESSION,
     )
+
+
+def main() -> None:
+    npz_path = _require(radial_response_fields_npz(Path(get_project_data_root())))
     d = np.load(npz_path, allow_pickle=True)
     grid_z = d["grid_z_all"]
 

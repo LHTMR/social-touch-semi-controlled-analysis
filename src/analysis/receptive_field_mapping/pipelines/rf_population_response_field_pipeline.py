@@ -22,8 +22,16 @@ from typing import List, Tuple
 
 import numpy as np
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
+from analysis.pipeline.output_dirs import (
+    SPATIAL_CONFIGURE_STROKE_AXIS,
+    TOUCH_PREPARE_SESSIONS,
+    analysed_dir,
+)
 from analysis.pipeline.shared_constants import session_id_from_path
+from analysis.receptive_field_mapping.boundary.registry import get_method
 from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_method_output_dir,
     boundary_sentinel_path,
     boundary_session_output_dir,
     load_boundary_inputs,
@@ -41,16 +49,23 @@ from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryResults,
     PreparedBoundaryData,
 )
+from analysis.receptive_field_mapping.data.rf_boundary_vertex_context import (
+    build_vertex_contexts,
+)
 from analysis.receptive_field_mapping.data.rf_contour_params_io import (
     contour_params_path,
     load_gesture_contour_params,
 )
+from analysis.receptive_field_mapping.data.rf_stroke_axis_io import stroke_axis_path
 from analysis.receptive_field_mapping.metrics.rf_boundary_extraction import (
     extract_session_boundaries,
 )
 from analysis.receptive_field_mapping.pipelines.rf_boundary_verification import (
     boundary_stage_is_up_to_date,
     validate_boundary_params,
+)
+from analysis.receptive_field_mapping.pipelines.rf_response_fields_pipeline import (
+    apply_manual_stroke_axis,
 )
 from analysis.receptive_field_mapping.rendering.rf_boundary_render import (
     render_global_composites,
@@ -68,33 +83,39 @@ def run_population_response_field_extraction(
     session_configs: list,
     neuron_mode: str,
     output_dir: Path,
+    *,
+    boundary_method: str,
+    method_params: dict,
+    contact_depth_field: dict,
     min_overlap_pct: float = 25.0,
     force_processing: bool = False,
     median_filter_size: int | None = None,
-    inflection_sigma: float | None = None,
     heatmap_space: str = "linear",
     cmap: str = "inferno",
     iff_metric: str = "mean",
     flip_u: bool = False,
     contour_color: str = "red",
     circular_crop_margin: float = 0.0,
-    boundary_method: str = "gradient",
-    radial_gauss_sigma: float = 8.0,
-    radial_hess_sigma: float = 5.0,
-    radial_envelope_smooth_sigma: float = 1.5,
-    radial_prominence: float | None = None,
-    radial_plateau_size: int = 1,
     contour_params_dir: Path | None = None,
+    use_manual_stroke_axis: bool | None = None,
 ) -> None:
     """Render per-session 2D population RF heatmap PNGs projected via SLIM UV.
 
-    For each session config, produces one PNG per gesture subset (all, stroke,
-    tap, stroke_proximal, stroke_distal) plus two composite PNGs (scatter and
-    interpolated) under ``4_analysed/spatial_extract_boundaries/{session_id}/``.
+    Runs exactly ONE boundary method (``boundary_method``) across every session.
+    For each session it produces one PNG per gesture subset (all, stroke, tap,
+    stroke_proximal, stroke_distal) plus two composite PNGs (scatter and
+    interpolated) under
+    ``4_analysed/2_spatial/50_extract_boundaries/iff_<metric>/<session_id>/<method>/``.
     ``stroke`` is a virtual subset combining stroke_proximal + stroke_distal.
 
     Composites use a global colour scale and UV axis range across all sessions
     so they are directly comparable.
+
+    The per-method run directory (``<session>/<method>/``) holds this run's
+    figures, monolithic response-fields NPZ and staleness sentinel; the boundary
+    contour NPZ itself is written to the same folder by the IO layer (keyed off the
+    session root), so the discovery reader ``load_boundary_contours(<session>)``
+    finds each method regardless of which method this call computed.
 
     Parameters
     ----------
@@ -105,15 +126,21 @@ def run_population_response_field_extraction(
         ``run_single_touch_rf_mapping``.
     output_dir:
         Root output directory for this task
-        (e.g. ``database_path / '4_analysed' / SPATIAL_EXTRACT_BOUNDARIES``).
+        (e.g. ``analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES) / iff_<metric>``).
+    boundary_method:
+        Registry name of the single method to run (``registry.get_method`` resolves
+        it, fail-fast on an unknown name).
+    method_params:
+        Generic ``{schema_key: value}`` mapping for the active method's declared
+        ``params_schema`` (the fan-out flow reads it from the method node's DAG
+        options). Only the keys the active method declares are forwarded; a plain
+        ``method_params.get('inflection_sigma')`` also seeds the monolithic NPZ
+        scalar (``None`` for methods that do not declare it).
     min_overlap_pct:
         Minimum percentage of touches that must contact a vertex for it to be
         included in the heatmap (default 25 %).
     force_processing:
         If True, reprocess sessions even when the sentinel file exists.
-    inflection_sigma:
-        Gaussian smoothing sigma for Laplacian inflection boundary detection.
-        Pass ``None`` to disable boundary computation entirely.
     iff_metric:
         Which IFF aggregation NPZ to consume — ``"mean"`` (default) or
         ``"max"``.  Must be one of ``IFF_METRICS``.
@@ -129,8 +156,46 @@ def run_population_response_field_extraction(
         any required JSON is absent) and applies them in place of the global
         scalars; when ``None`` the global BoundaryParams scalars are used
         unchanged (byte-identical to the pre-tuning pipeline).
+    use_manual_stroke_axis:
+        Required (a bool) when the method declares ``requires_vertex_context``,
+        and must then match the ``spatial_build_response_fields`` node: the
+        per-touch gesture labels are relabelled from the session's manual stroke
+        axis exactly as the response fields were, so the per-touch data
+        reproduces them (checked; mismatch raises). The stroke-axis JSON is then
+        a staleness input. Must be ``None`` for a grid-only method.
     """
     validate_boundary_params(iff_metric, boundary_method)
+    needs_vertex_context = get_method(boundary_method).requires_vertex_context
+    if needs_vertex_context and not isinstance(use_manual_stroke_axis, bool):
+        raise ValueError(
+            f"boundary method {boundary_method!r} needs per-touch vertex data: "
+            "use_manual_stroke_axis must be set (true/false, matching "
+            f"spatial_build_response_fields), got {use_manual_stroke_axis!r}"
+        )
+    if not needs_vertex_context and use_manual_stroke_axis is not None:
+        raise ValueError(
+            f"use_manual_stroke_axis applies only to vertex-context methods; "
+            f"{boundary_method!r} is grid-only"
+        )
+
+    # Algorithm-specific knobs no longer live on BoundaryParams — they flow into
+    # the selected method via its declared ``params_schema`` as the generic
+    # ``method_params`` mapping. ``extract_session_boundaries`` forwards only the
+    # keys the active method declares (so a radial-only knob is dropped for a
+    # non-radial method). This function is now method-blind: the *caller* (the
+    # per-method fan-out flow) chooses ``boundary_method`` and supplies the matching
+    # ``method_params`` read generically from that method node's DAG options.
+    if method_params is None:
+        raise ValueError(
+            "run_population_response_field_extraction: method_params must be a "
+            "mapping of the active method's schema params (got None)."
+        )
+
+    # ``inflection_sigma`` survives on BoundaryParams only as the monolithic
+    # response-fields NPZ scalar — read it generically from method_params (present
+    # only when the inflection method is active; ``None`` otherwise). No branch on
+    # method identity: this is a plain dict lookup.
+    inflection_sigma = method_params.get("inflection_sigma")
 
     params = BoundaryParams(
         neuron_mode=neuron_mode,
@@ -144,11 +209,6 @@ def run_population_response_field_extraction(
         contour_color=contour_color,
         circular_crop_margin=circular_crop_margin,
         boundary_method=boundary_method,
-        radial_gauss_sigma=radial_gauss_sigma,
-        radial_hess_sigma=radial_hess_sigma,
-        radial_envelope_smooth_sigma=radial_envelope_smooth_sigma,
-        radial_prominence=radial_prominence,
-        radial_plateau_size=radial_plateau_size,
     )
 
     # ---- Phase A: per-session verify -> load -> prepare -> process -> persist ----
@@ -159,7 +219,13 @@ def run_population_response_field_extraction(
         database_path = Path(database_path)
 
         session_id = session_id_from_path(csv_path)
-        session_output_dir = boundary_session_output_dir(output_dir, session_id)
+        # Session root owns the per-method contour folders (<session>/<method>/),
+        # discovered downstream via load_boundary_contours(<session>). Everything
+        # this run writes (figures, monolithic NPZ, sentinel) lives under the
+        # per-method run dir so concurrent methods never overwrite each other and
+        # each method's staleness gate is independent.
+        session_root_dir = boundary_session_output_dir(output_dir, session_id)
+        session_output_dir = boundary_method_output_dir(session_root_dir, boundary_method)
         sentinel = boundary_sentinel_path(session_output_dir, session_id)
 
         input_paths = resolve_boundary_input_paths(
@@ -198,6 +264,21 @@ def run_population_response_field_extraction(
                 for gtype in gesture_keys
             ]
 
+        # Vertex-context methods relabel strokes from the manual stroke axis
+        # (when enabled) exactly as spatial_build_response_fields did; the axis
+        # JSON is then a staleness input of this stage too.
+        stroke_axis_json = None
+        if needs_vertex_context and use_manual_stroke_axis:
+            stroke_axis_json = stroke_axis_path(
+                analysed_dir(database_path, SPATIAL_CONFIGURE_STROKE_AXIS), session_id,
+            )
+            if not stroke_axis_json.exists():
+                raise FileNotFoundError(
+                    f"[Population Response Fields] {session_id}: use_manual_stroke_axis "
+                    f"is on but the stroke-axis JSON is absent: {stroke_axis_json}"
+                )
+            override_json_paths = override_json_paths + [stroke_axis_json]
+
         # The shared response-fields NPZ is a staleness input: regenerating it
         # (newer mtime) marks the boundary stage stale and forces a re-run.
         if boundary_stage_is_up_to_date(
@@ -211,6 +292,10 @@ def run_population_response_field_extraction(
 
         inputs = load_boundary_inputs(
             session_id, session_output_dir, sentinel, input_paths,
+            depth_blocks_dir=depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field,
+                "run_population_response_field_extraction",
+            ),
         )
         # Consume the param-free per-gesture fields from the shared NPZ (byte-
         # identical to recomputing them from `inputs`). SLIM vertex colours + the
@@ -230,8 +315,25 @@ def run_population_response_field_extraction(
         inspection_dir = session_output_dir / "inspection"
         inspection_dir.mkdir(parents=True, exist_ok=True)
 
-        results = extract_session_boundaries(prepared, params, inspection_dir)
-        vertex_data_npz = save_boundary_outputs_npz(prepared, results, params)
+        vertex_contexts = None
+        if needs_vertex_context:
+            if stroke_axis_json is not None:
+                # input_paths == [series_csv, forearm_ply, single_touch_npz, slim_cache].
+                apply_manual_stroke_axis(
+                    inputs,
+                    analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
+                    / f'{session_id}_prepared.csv',
+                    input_paths[3],
+                    stroke_axis_json,
+                )
+            vertex_contexts = build_vertex_contexts(inputs, prepared)
+
+        results = extract_session_boundaries(
+            prepared, params, method_params=method_params, vertex_contexts=vertex_contexts,
+        )
+        vertex_data_npz = save_boundary_outputs_npz(
+            prepared, results, params, session_output_dir=session_root_dir,
+        )
         produced = render_session_figures(prepared, results, params)
         print(
             f"[Population Response Fields] {session_id}: done — {len(produced)} PNG(s) written."
@@ -251,6 +353,5 @@ def run_population_response_field_extraction(
     for prepared, results, produced, vertex_data_npz in bundles:
         write_boundary_sentinel(
             prepared.sentinel, prepared.session_id, produced=produced,
-            inflection_boundaries=results.gesture_boundaries,
             vertex_data_npz=vertex_data_npz,
         )

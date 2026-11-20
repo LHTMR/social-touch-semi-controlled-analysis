@@ -1,77 +1,34 @@
 """Unit and integration tests for rf_grid_cell_metrics and
 rf_population_grid_metrics_pipeline._build_metrics_dataframe.
-
-Stubs are injected at module level (before any analysis import) to prevent
-heavy package __init__.py files from running in a plain test environment.
 """
 
 from __future__ import annotations
 
 import math
-import sys
-import types
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup and stubs
+# Imports under test
 # ---------------------------------------------------------------------------
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    """Inject a minimal stub module into sys.modules.
-
-    Sets __path__ to the real source directory when it exists so genuine
-    submodules can still be imported directly.
-    """
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    # Wire child into parent's namespace
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-# Stub heavyweight package roots whose __init__.py pulls in heavy SDKs.
-_stub("utils")
-_stub("utils.should_process_task",
-      should_process_task=lambda **kw: True,
-      clean_task_outputs=lambda **kw: None)
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-_stub("analysis.receptive_field_mapping.rf_data_loader",
-      load_forearm_vertices=lambda path: None)
-
-# ---------------------------------------------------------------------------
-# Imports under test (after stubs are in place)
-# ---------------------------------------------------------------------------
-
-from analysis.receptive_field_mapping.metrics.rf_grid_cell_metrics import (  # noqa: E402
+from analysis.receptive_field_mapping.metrics.rf_grid_cell_metrics import (
     compute_boundary_shape_metrics,
     compute_distribution_metrics,
     compute_grid_cell_metrics,
     compute_iff_intensity_metrics,
     compute_topographic_metrics,
 )
-from analysis.receptive_field_mapping.pipelines.rf_population_grid_metrics_pipeline import (  # noqa: E402
+from analysis.receptive_field_mapping.pipelines.rf_population_grid_metrics_pipeline import (
     _build_metrics_dataframe,
 )
+
+
+@pytest.fixture
+def identity_rotation() -> np.ndarray:
+    """RF-camera rotation that leaves coordinates unchanged (tangent plane = XY)."""
+    return np.eye(3)
 
 
 # ===========================================================================
@@ -302,12 +259,14 @@ class TestComputeBoundaryShapeMetrics:
 class TestComputeGridCellMetrics:
     """Unit tests for the full compute_grid_cell_metrics orchestrator."""
 
-    def test_all_nan_rf_map_returns_all_nan_dict(self) -> None:
+    def test_all_nan_rf_map_returns_all_nan_dict(self, identity_rotation: np.ndarray) -> None:
         V = 10
         rf_map = np.full(V, np.nan)
         forearm_vertices = np.random.default_rng(42).random((V, 3)) * 100.0
 
-        result = compute_grid_cell_metrics(rf_map, forearm_vertices, "tangent_plane")
+        result = compute_grid_cell_metrics(
+            rf_map, forearm_vertices, "tangent_plane", rotation_matrix=identity_rotation
+        )
 
         # Float fields → NaN
         float_fields = [k for k, v in result.items()
@@ -323,19 +282,21 @@ class TestComputeGridCellMetrics:
         # Bool field → False
         assert result["gaussian_converged"] is False
 
-    def test_all_nan_rf_map_keys_consistent_with_empty_row(self) -> None:
+    def test_all_nan_rf_map_keys_consistent_with_empty_row(self, identity_rotation: np.ndarray) -> None:
         from analysis.receptive_field_mapping.metrics.rf_grid_cell_metrics import _empty_row_dict
 
         V = 10
         rf_map = np.full(V, np.nan)
         forearm_vertices = np.random.default_rng(0).random((V, 3)) * 50.0
 
-        result = compute_grid_cell_metrics(rf_map, forearm_vertices, "tangent_plane")
+        result = compute_grid_cell_metrics(
+            rf_map, forearm_vertices, "tangent_plane", rotation_matrix=identity_rotation
+        )
         empty = _empty_row_dict()
 
         assert set(result.keys()) == set(empty.keys())
 
-    def test_gaussian_blob_sensible_values(self) -> None:
+    def test_gaussian_blob_sensible_values(self, identity_rotation: np.ndarray) -> None:
         """Non-NaN rf_map with a Gaussian blob yields positive metrics."""
         # Build a 5x5x2 grid of vertices spanning a 10 x 10 x 2 mm region
         xs = np.linspace(0, 10, 5)
@@ -353,12 +314,22 @@ class TestComputeGridCellMetrics:
         )
         rf_map = np.exp(-dists ** 2 / (2.0 * 3.0 ** 2)) * 10.0
 
-        result = compute_grid_cell_metrics(rf_map, forearm_vertices, "tangent_plane")
+        result = compute_grid_cell_metrics(
+            rf_map, forearm_vertices, "tangent_plane", rotation_matrix=identity_rotation
+        )
 
         assert result["n_active_vertices"] == V
         assert result["max_iff"] == pytest.approx(10.0, rel=1e-3)
         assert result["mean_iff"] > 0.0
         assert result["convex_hull_area_mm2"] > 0.0
+
+    def test_missing_rotation_matrix_raises(self) -> None:
+        """rotation_matrix is a required keyword-only argument."""
+        forearm_vertices = np.random.default_rng(1).random((10, 3)) * 10.0
+        rf_map = np.ones(10)
+
+        with pytest.raises(TypeError, match="rotation_matrix"):
+            compute_grid_cell_metrics(rf_map, forearm_vertices, "tangent_plane")
 
 
 # ===========================================================================
@@ -385,7 +356,8 @@ class TestBuildMetricsDataframe:
         )
         return np.exp(-dists ** 2 / (2.0 * 3.0 ** 2)) * 10.0
 
-    def _build(self):
+    @pytest.fixture
+    def built(self, identity_rotation: np.ndarray):
         forearm_vertices = self._make_forearm_vertices(20)
         V = len(forearm_vertices)
         G = 4
@@ -414,71 +386,46 @@ class TestBuildMetricsDataframe:
             session_id="test_session",
             forearm_vertices=forearm_vertices,
             projection_method="tangent_plane",
+            rotation_matrix=identity_rotation,
         )
         return df, touch_counts
 
-    def test_output_has_four_rows(self) -> None:
-        df, _ = self._build()
-        assert len(df) == 4
+    def test_zero_touch_cells_are_dropped(self, built) -> None:
+        """Cells with touch_count == 0 are omitted so they render as no-data."""
+        df, _ = built
+        assert list(df["grid_cell_index"]) == [0, 2]
 
-    def test_metadata_columns_present(self) -> None:
-        df, _ = self._build()
+    def test_metadata_columns_present(self, built) -> None:
+        df, _ = built
         for col in ("grid_cell_index", "session_id", "gesture_type", "neuron_mode", "touch_count"):
             assert col in df.columns, f"Missing metadata column {col!r}"
 
-    def test_metadata_values_correct(self) -> None:
-        df, touch_counts = self._build()
+    def test_metadata_values_correct(self, built) -> None:
+        df, touch_counts = built
 
-        assert list(df["grid_cell_index"]) == [0, 1, 2, 3]
-        assert list(df["session_id"]) == ["test_session"] * 4
-        assert list(df["gesture_type"]) == ["tap"] * 4
-        assert list(df["neuron_mode"]) == ["iff"] * 4
-        assert list(df["touch_count"]) == list(touch_counts)
+        assert list(df["session_id"]) == ["test_session"] * 2
+        assert list(df["gesture_type"]) == ["tap"] * 2
+        assert list(df["neuron_mode"]) == ["iff"] * 2
+        assert list(df["touch_count"]) == [touch_counts[0], touch_counts[2]]
 
-    def test_feature_center_columns_present(self) -> None:
-        df, _ = self._build()
+    def test_feature_center_columns_present(self, built) -> None:
+        df, _ = built
         assert "vel_center" in df.columns
         assert "pressure_center" in df.columns
 
-    def test_feature_center_values_correct(self) -> None:
-        df, _ = self._build()
-        expected_vel = [2.0, 4.0, 6.0, 8.0]
-        expected_pres = [2.0, 4.0, 6.0, 8.0]
-        assert list(df["vel_center"]) == pytest.approx(expected_vel)
-        assert list(df["pressure_center"]) == pytest.approx(expected_pres)
+    def test_feature_center_values_correct(self, built) -> None:
+        df, _ = built
+        assert list(df["vel_center"]) == pytest.approx([2.0, 6.0])
+        assert list(df["pressure_center"]) == pytest.approx([2.0, 6.0])
 
-    def test_empty_cells_have_zero_n_active_vertices(self) -> None:
-        df, _ = self._build()
-        # Cells 1 and 3 have touch_count=0 → n_active_vertices should be 0
-        for row_idx in [1, 3]:
-            assert df.loc[row_idx, "n_active_vertices"] == 0, (
-                f"Expected n_active_vertices==0 for empty cell {row_idx}"
-            )
+    def test_non_empty_cells_have_positive_n_active_vertices(self, built) -> None:
+        df, _ = built
+        assert (df["n_active_vertices"] > 0).all()
 
-    def test_non_empty_cells_have_positive_n_active_vertices(self) -> None:
-        df, _ = self._build()
-        # Cells 0 and 2 have data → n_active_vertices > 0
-        for row_idx in [0, 2]:
-            assert df.loc[row_idx, "n_active_vertices"] > 0, (
-                f"Expected n_active_vertices>0 for non-empty cell {row_idx}"
-            )
-
-    def test_max_iff_column_exists(self) -> None:
-        df, _ = self._build()
+    def test_max_iff_column_exists(self, built) -> None:
+        df, _ = built
         assert "max_iff" in df.columns
 
-    def test_non_empty_cells_have_finite_max_iff(self) -> None:
-        df, _ = self._build()
-        for row_idx in [0, 2]:
-            val = df.loc[row_idx, "max_iff"]
-            assert not math.isnan(float(val)), (
-                f"Expected finite max_iff for non-empty cell {row_idx}"
-            )
-
-    def test_empty_cells_have_nan_max_iff(self) -> None:
-        df, _ = self._build()
-        for row_idx in [1, 3]:
-            val = df.loc[row_idx, "max_iff"]
-            assert math.isnan(float(val)), (
-                f"Expected NaN max_iff for empty cell {row_idx}"
-            )
+    def test_non_empty_cells_have_finite_max_iff(self, built) -> None:
+        df, _ = built
+        assert df["max_iff"].astype(float).notna().all()

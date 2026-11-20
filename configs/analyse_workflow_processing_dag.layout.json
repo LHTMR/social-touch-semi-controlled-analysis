@@ -1,130 +1,167 @@
 {
-  "touch_summarize_blocks": [
-    444.1320469866695,
-    -1.9082193589101024
-  ],
-  "touch_prepare_sessions": [
-    564.0968828260906,
-    173.7401867289753
-  ],
-  "spatial_map_single_touch": [
-    1462.397362122439,
-    349.97128050236927
-  ],
-  "touch_compute_series": [
-    1057.9227453177552,
-    98.09076006071624
-  ],
-  "spatial_set_camera": [
-    1523.0565920703507,
-    -322.4103681009643
-  ],
-  "spatial_map_baseline": [
-    2206.7716569885984,
-    435.478763687294
-  ],
-  "spatial_configure_slim_uv": [
-    1834.5564184626028,
-    937.0408620970044
-  ],
-  "spatial_precompute_slim_uv": [
-    2206.890096637645,
-    923.3637279550749
-  ],
-  "spatial_configure_stroke_axis": [
-    2489.5588778977844,
-    766.6847504009927
-  ],
-  "spatial_build_response_fields": [
-    2741.461130352176,
-    931.6545361817942
-  ],
-  "spatial_extract_boundaries": [
-    3235.091581287308,
-    934.2498938041674
-  ],
-  "spatial_tune_rf_contours": [
-    3006.2742602611866,
-    758.7031305792067
-  ],
-  "spatial_compare_boundaries": [
-    3641.076608813556,
-    696.0756564441582
-  ],
-  "spatial_compare_proximal_distal": [
-    3561.966827328123,
-    1197.1013763750002
-  ],
-  "spatial_compare_tap_stroke": [
-    3567.7454282123063,
-    1040.5618525697012
-  ],
-  "spatial_extract_rf_profiles": [
-    3647.949343515622,
-    881.9228457500001
-  ],
-  "stimulus_extract_features": [
-    1466.4651289972085,
-    98.96554240088636
-  ],
-  "stimulus_render_radar": [
-    2110.80742647688,
-    231.16738129179237
-  ],
-  "stimulus_compare_sessions": [
-    2106.9304903114144,
-    332.7712320404891
-  ],
-  "stimulus_response_tuning": [
-    2168.195369022047,
-    548.2619569803205
-  ],
-  "stimulus_response_instruction_tuning": [
-    2059.3940531179696,
-    664.5717418819229
-  ],
-  "spatial_tuning_rf_metrics": [
-    3396.831209249999,
-    539.1101072968751
-  ],
-  "cross_map_feature_grid": [
-    1908.4365314129127,
-    -173.8326722133159
-  ],
-  "cross_extract_grid_metrics": [
-    2261.3818598567755,
-    -383.1298441636627
-  ],
-  "cross_render_grid_metrics": [
-    2605.3423484042787,
-    -383.62084872312005
-  ],
-  "cross_render_sessions": [
-    1897.0171635842476,
-    -469.6903878988431
-  ],
-  "stimulus_cluster_touches": [
-    2081.61357134852,
-    24.443255213016194
-  ],
-  "stimulus_compare_clusters": [
-    2459.985673702577,
-    66.22841845742056
-  ],
-  "stimulus_analyse_efficacy": [
-    2071.1029119890727,
-    134.3969473089491
-  ],
-  "cross_extract_cluster_rf": [
-    2517.213844388901,
-    -193.1353078620217
-  ],
-  "cross_compute_cluster_metrics": [
-    2975.197218895196,
-    -189.40804742255992
-  ],
-  "cross_render_cluster_rf": [
-    3043.074459983213,
-    -311.9933830775803
-  ]
+  "nodes": {
+    "touch_summarize_blocks": [
+      1260.0,
+      2120.0
+    ],
+    "touch_prepare_sessions": [
+      1260.0,
+      2000.0
+    ],
+    "spatial_map_single_touch": [
+      1640.0,
+      2160.0
+    ],
+    "touch_compute_series": [
+      1640.0,
+      2340.0
+    ],
+    "spatial_set_camera": [
+      2020.0,
+      2740.0
+    ],
+    "spatial_map_baseline": [
+      2280.0,
+      3060.0
+    ],
+    "spatial_configure_slim_uv": [
+      2000.0,
+      2000.0
+    ],
+    "spatial_precompute_slim_uv": [
+      2300.0,
+      2000.0
+    ],
+    "spatial_configure_stroke_axis": [
+      2640.0,
+      2000.0
+    ],
+    "spatial_build_response_fields": [
+      2980.0,
+      2000.0
+    ],
+    "spatial_extract_boundary__radial": [
+      3640.0,
+      2120.0
+    ],
+    "spatial_extract_boundary__gradient": [
+      3640.0,
+      2000.0
+    ],
+    "spatial_extract_boundary__inflection": [
+      3640.0,
+      1880.0
+    ],
+    "spatial_extract_boundary__nested_levels": [
+      3640.0,
+      1760.0
+    ],
+    "spatial_extract_boundary__area_curve": [
+      3640.0,
+      1640.0
+    ],
+    "spatial_extract_boundaries": [
+      4080.0,
+      1980.0
+    ],
+    "spatial_tune_rf_contours": [
+      3320.0,
+      2120.0
+    ],
+    "spatial_compare_boundaries": [
+      4460.0,
+      1920.0
+    ],
+    "spatial_compare_proximal_distal": [
+      4460.0,
+      2020.0
+    ],
+    "spatial_compare_tap_stroke": [
+      4460.0,
+      2120.0
+    ],
+    "spatial_extract_rf_profiles": [
+      4460.0,
+      2220.0
+    ],
+    "stimulus_extract_features": [
+      2020.0,
+      2320.0
+    ],
+    "stimulus_render_radar": [
+      2400.0,
+      2420.0
+    ],
+    "stimulus_compare_sessions": [
+      2400.0,
+      2820.0
+    ],
+    "stimulus_response_tuning": [
+      2400.0,
+      2620.0
+    ],
+    "stimulus_response_instruction_tuning": [
+      2400.0,
+      2720.0
+    ],
+    "spatial_tuning_rf_metrics": [
+      4460.0,
+      2320.0
+    ],
+    "cross_map_feature_grid": [
+      2400.0,
+      2320.0
+    ],
+    "cross_extract_grid_metrics": [
+      2720.0,
+      2320.0
+    ],
+    "cross_render_grid_metrics": [
+      3020.0,
+      2320.0
+    ],
+    "cross_render_sessions": [
+      2400.0,
+      2220.0
+    ],
+    "stimulus_cluster_touches": [
+      2400.0,
+      2520.0
+    ],
+    "stimulus_compare_clusters": [
+      2720.0,
+      2520.0
+    ],
+    "stimulus_analyse_efficacy": [
+      2400.0,
+      2920.0
+    ],
+    "cross_extract_cluster_rf": [
+      2720.0,
+      2620.0
+    ],
+    "cross_compute_cluster_metrics": [
+      3060.0,
+      2740.0
+    ],
+    "cross_render_cluster_rf": [
+      3060.0,
+      2620.0
+    ],
+    "cross_touch_response_curves": [
+      3060.0,
+      2920.0
+    ],
+    "cross_rf_drivers": [
+      3400.0,
+      2620.0
+    ]
+  },
+  "view": {
+    "scale": 0.41035756638148524,
+    "center": [
+      2344.296971255759,
+      2419.840844549864
+    ]
+  }
 }

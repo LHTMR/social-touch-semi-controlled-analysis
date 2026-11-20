@@ -11,7 +11,7 @@ so identical upstream inputs yield byte-identical fields.
     build   -> data.rf_boundary_preparation (build_param_free_fields)
     persist -> ``<session>_response_fields.npz``
 
-Output: ``4_analysed/spatial_build_response_fields/<session>/<session>_response_fields.npz``.
+Output: ``analysed_dir(db, SPATIAL_BUILD_RESPONSE_FIELDS)/<session>/<session>_response_fields.npz``.
 """
 
 import logging
@@ -20,7 +20,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import TOUCH_PREPARE_SESSIONS
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
+from analysis.pipeline.output_dirs import (
+    SPATIAL_CONFIGURE_STROKE_AXIS,
+    TOUCH_PREPARE_SESSIONS,
+    analysed_dir,
+)
 from analysis.pipeline.shared_constants import session_id_from_path
 from analysis.receptive_field_mapping.data.rf_boundary_io import (
     load_boundary_inputs,
@@ -33,7 +38,6 @@ from analysis.receptive_field_mapping.data.rf_boundary_types import BoundaryInpu
 from analysis.receptive_field_mapping.data.rf_stroke_axis_io import (
     load_stroke_axis,
     stroke_axis_path,
-    stroke_axis_root,
 )
 from analysis.receptive_field_mapping.metrics.rf_stroke_axis import (
     compute_stroke_uv_motion,
@@ -145,8 +149,13 @@ def run_response_field_generation(
     output_dir: Path,
     iff_metric: str = "mean",
     use_manual_stroke_axis: bool = False,
+    *,
+    contact_depth_field: dict,
 ) -> None:
     """Generate ``<session>_response_fields.npz`` for each session.
+
+    *contact_depth_field* names the blocks stage holding the interpolated
+    contact depth fields the population contact vertices are read off.
 
     Mirrors ``run_population_response_field_extraction``'s per-session loop and
     ``should_process_task`` mtime skip (via ``boundary_stage_is_up_to_date``),
@@ -161,7 +170,7 @@ def run_response_field_generation(
         Reprocess even when the NPZ is newer than every upstream input.
     output_dir:
         Root output directory for this task
-        (``database_path / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS``).
+        (``analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)``).
     iff_metric:
         Which IFF aggregation NPZ to consume — ``"mean"`` or ``"max"``.
     use_manual_stroke_axis:
@@ -186,7 +195,7 @@ def run_response_field_generation(
         )
 
         stroke_axis_json = stroke_axis_path(
-            stroke_axis_root(database_path), session_id,
+            analysed_dir(database_path, SPATIAL_CONFIGURE_STROKE_AXIS), session_id,
         )
         extra_input_paths: list = []
         if use_manual_stroke_axis:
@@ -209,11 +218,14 @@ def run_response_field_generation(
 
         inputs = load_boundary_inputs(
             session_id, session_output_dir, npz_path, input_paths,
+            depth_blocks_dir=depth_blocks_dir_for(
+                csv_path.parent, contact_depth_field, "run_response_field_generation"
+            ),
         )
 
         if use_manual_stroke_axis:
             prepared_csv = (
-                database_path / '4_analysed' / TOUCH_PREPARE_SESSIONS
+                analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
                 / f'{session_id}_prepared.csv'
             )
             # input_paths == [series_csv, forearm_ply, single_touch_npz, slim_cache].

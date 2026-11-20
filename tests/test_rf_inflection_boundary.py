@@ -9,49 +9,16 @@ from __future__ import annotations
 
 import json
 import math
-import sys
-import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup and stubs
-# ---------------------------------------------------------------------------
-
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-_stub("utils")
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-
-# ---------------------------------------------------------------------------
 # Imports under test
 # ---------------------------------------------------------------------------
 
-from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (  # noqa: E402
+from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
     InflectionBoundary,
     compute_contour_pca,
     compute_polygon_area,

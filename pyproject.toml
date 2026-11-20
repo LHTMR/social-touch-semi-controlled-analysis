@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Analysis pipeline for semi-controlled social touch experiments — touch feature extraction, clustering, and receptive field mapping."
 requires-python = ">=3.10"
 authors = [
-    {name = "Basil Duvernoy", email = "basil.duvernoy@gmail.com"},
+    {name = "the repository author", email = ""},
 ]
 dependencies = [
     "numpy",
@@ -30,6 +30,7 @@ dependencies = [
     "ruamel.yaml>=0.18",
     "PyYAML>=6.0",
     "openpyxl",
+    "pyarrow>=15",
     "tqdm",
     "Pillow",
 ]
@@ -43,3 +44,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "rf_drivers_real_data: reads the experimental data; skipped unless RF_DRIVERS_CONFIG names a config file",
+]

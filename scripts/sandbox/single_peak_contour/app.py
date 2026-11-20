@@ -56,6 +56,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from analysis.pipeline.output_dirs import SPATIAL_EXTRACT_BOUNDARIES, analysed_dir
+
 from ..contour_explorer.data_loader import build_session_grid, load_session_arrays
 from ..contour_explorer.pipeline import PreprocStep, run_pipeline
 from .contour_views import ContourCrossSectionView, ContourSurfaceView
@@ -408,10 +410,11 @@ class SinglePeakContourExplorer(QMainWindow):
 
 def run() -> None:
     # ----------------------- HARDCODED INPUT (edit me) -----------------------
-    DATA_ROOT = Path(
-        "F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data/"
-        "semi-controlled/4_analysed/spatial_extract_boundaries/iff_mean/"
+    DATABASE_PATH = Path(
+        "../"
+        "semi-controlled"
     )
+    DATA_ROOT = analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean"
     SESSIONS = [
         ("ST13-01", "2022-06-14_ST13-01/2022-06-14_ST13-01_population_response_fields.npz"),
         ("ST13-02", "2022-06-14_ST13-02/2022-06-14_ST13-02_population_response_fields.npz"),

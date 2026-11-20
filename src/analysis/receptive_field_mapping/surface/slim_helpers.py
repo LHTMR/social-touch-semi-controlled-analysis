@@ -24,6 +24,7 @@ compute_face_distortion — Per-face conformal and area distortion via Jacobian 
 """
 
 import logging
+from typing import NamedTuple
 
 import numpy as np
 import igl
@@ -31,8 +32,8 @@ import open3d as o3d
 import trimesh
 import trimesh.repair
 from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
-from scipy.spatial import Delaunay as _Delaunay
 from scipy.spatial import KDTree as _KDTree
 from matplotlib.path import Path as _MplPath
 
@@ -61,37 +62,102 @@ def _compute_face_aspect_ratios(V: np.ndarray, F: np.ndarray) -> np.ndarray:
 # Mesh cleaning
 # ---------------------------------------------------------------------------
 
+def _boundary_edges(F: np.ndarray) -> np.ndarray:
+    """Undirected boundary edges (edges of exactly one face), shape (K, 2), sorted rows."""
+    E = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]).astype(np.int64), axis=1)
+    edges, counts = np.unique(E, axis=0, return_counts=True)
+    return edges[counts == 1]
+
+
+def _odd_boundary_vertices(F: np.ndarray) -> np.ndarray:
+    """Vertices incident to an odd number of boundary edges.
+
+    Empty on an edge-manifold mesh (each vertex fan contributes two boundary
+    edges or none); nonzero only where an edge has three or more faces.
+    """
+    B = _boundary_edges(F)
+    if len(B) == 0:
+        return np.empty(0, dtype=np.int64)
+    deg = np.bincount(B.ravel())
+    return np.flatnonzero(deg % 2 == 1)
+
+
 def _find_boundary_loops(F: np.ndarray) -> list[list[int]]:
-    """Trace all boundary loops from directed boundary edges.
+    """Trace all boundary loops from the undirected boundary edges.
+
+    Every boundary edge (edge of exactly one face) is used exactly once. The
+    edges are walked without regard to face winding, so a winding seam
+    reaching the boundary (BPA meshes are often non-orientable) does not
+    break a loop. A boundary vertex shared by several loops (a boundary
+    pinch: four or more boundary edges) is split there, so each returned loop
+    is simple — no vertex repeats within a loop — and closed (its last vertex
+    connects back to its first by a boundary edge).
 
     Returns a list of loops, each a list of vertex indices in traversal order.
     The loops are sorted longest-first.
+
+    Raises ValueError when a vertex has an odd number of boundary edges
+    (only possible with non-manifold edges): the boundary then has no
+    decomposition into closed loops.
     """
-    BF, _, _ = igl.boundary_facets(F.astype(np.int64))
-    if len(BF) == 0:
+    B = _boundary_edges(F)
+    if len(B) == 0:
         return []
+    odd = _odd_boundary_vertices(F)
+    if len(odd):
+        raise ValueError(
+            f"Boundary tracing: {len(odd)} vertex(es) (e.g. {odd[:5].tolist()}) "
+            "have an odd number of boundary edges — the mesh has non-manifold "
+            "edges and its boundary is not a set of closed loops."
+        )
 
     adj: dict[int, list[int]] = {}
-    for e in BF:
-        u, v = int(e[0]), int(e[1])
+    for u, v in B.tolist():
         adj.setdefault(u, []).append(v)
+        adj.setdefault(v, []).append(u)
+    used: set[tuple[int, int]] = set()
 
-    visited: set[int] = set()
+    def _next_unused(cur: int) -> int | None:
+        nbrs = adj[cur]
+        while nbrs:
+            nxt = nbrs.pop()
+            edge = (cur, nxt) if cur < nxt else (nxt, cur)
+            if edge not in used:
+                used.add(edge)
+                return nxt
+        return None
+
     loops: list[list[int]] = []
-    for start in list(adj.keys()):
-        if start in visited:
-            continue
-        loop: list[int] = []
-        cur = start
-        while cur not in visited:
-            visited.add(cur)
-            loop.append(cur)
-            nexts = [n for n in adj.get(cur, []) if n not in visited]
-            if not nexts:
+    for start in sorted(adj):
+        while True:
+            # Walk unused edges until the walk returns to a vertex already on
+            # it; the closed part is one simple loop, cut out of the walk.
+            # Every vertex has even degree, so a walk can only stop at start.
+            first = _next_unused(start)
+            if first is None:
                 break
-            cur = nexts[0]
-        if len(loop) >= 3:
-            loops.append(loop)
+            path: list[int] = [start]
+            pos: dict[int, int] = {start: 0}
+            nxt: int | None = first
+            while True:
+                if nxt in pos:
+                    k = pos[nxt]
+                    cycle = path[k:]
+                    for v in cycle[1:]:
+                        del pos[v]
+                    del path[k + 1:]
+                    loops.append(cycle)
+                    if k == 0:
+                        break
+                else:
+                    pos[nxt] = len(path)
+                    path.append(nxt)
+                nxt = _next_unused(path[-1])
+                if nxt is None:
+                    raise RuntimeError(
+                        f"Boundary tracing dead-ended at vertex {path[-1]} on a "
+                        "boundary with even vertex degrees — logic error."
+                    )
 
     loops.sort(key=len, reverse=True)
     return loops
@@ -103,8 +169,8 @@ median boundary edge length."""
 
 
 _MAX_HOLE_FILL_AREA_MM2: float = 200.0
-"""Maximum 2D polygon area (mm^2), measured on the best-fit plane of the loop,
-of a boundary loop that will be filled. Loops larger than this are treated as
+"""Maximum 2D polygon area (mm^2) of a boundary loop that will be filled,
+measured on the loop's maximum-area projection plane (norm of its vector area). Loops larger than this are treated as
 genuine missing surface (empty space) and left unfilled.
 
 Reference scale: a typical forearm mesh covers roughly 20 000 mm^2. 200 mm^2 (~1 %)
@@ -116,24 +182,304 @@ and inspecting which loops are highlighted as 'rejected' on the Interior hole fi
 step."""
 
 
+_MIN_FACE_AREA_REL: float = 1e-6
+"""A face is degenerate when its area is below this fraction of the median
+face area of the mesh (hole filler: of the squared median boundary edge
+length). Zero-area faces make the harmonic / SLIM solves return NaN."""
+
+
+def _triangle_area2(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """Twice the signed area of 2D triangles (a, b, c); > 0 when CCW."""
+    return (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (
+        b[..., 1] - a[..., 1]
+    ) * (c[..., 0] - a[..., 0])
+
+
+def _ear_clip(pts2d: np.ndarray, min_area2: float) -> list[list[int]]:
+    """Triangulate a simple CCW polygon by ear clipping, without new vertices.
+
+    An ear is accepted only when its doubled area exceeds *min_area2* and no
+    other remaining polygon vertex lies inside or on it, so collinear runs of
+    boundary vertices never produce zero-area triangles. Among the valid ears
+    the best-shaped one (``4 * sqrt(3) * area / sum(edge^2)``) is clipped first.
+
+    Raises ValueError when no valid ear exists (self-intersecting projection).
+    """
+    remaining = list(range(len(pts2d)))
+    faces: list[list[int]] = []
+    while len(remaining) > 3:
+        n = len(remaining)
+        rem = np.asarray(remaining)
+        best_q, best_k = -1.0, -1
+        for k in range(n):
+            a, b, c = pts2d[rem[k - 1]], pts2d[rem[k]], pts2d[rem[(k + 1) % n]]
+            area2 = float(_triangle_area2(a, b, c))
+            if area2 <= min_area2:
+                continue
+            others = pts2d[np.delete(rem, [(k - 1) % n, k, (k + 1) % n])]
+            # Closed-triangle containment: on or left of all three edges.
+            inside = (
+                (_triangle_area2(a, b, others) >= 0.0)
+                & (_triangle_area2(b, c, others) >= 0.0)
+                & (_triangle_area2(c, a, others) >= 0.0)
+            )
+            if np.any(inside):
+                continue
+            sq = float(np.sum((b - a) ** 2) + np.sum((c - b) ** 2) + np.sum((a - c) ** 2))
+            q = 2.0 * np.sqrt(3.0) * area2 / sq
+            if q > best_q:
+                best_q, best_k = q, k
+        if best_k < 0:
+            raise ValueError(
+                f"Hole filling: no non-degenerate ear among {n} remaining boundary "
+                "vertices — the hole loop projected to its maximum-area plane is "
+                "self-intersecting or degenerate."
+            )
+        faces.append([
+            int(rem[best_k - 1]), int(rem[best_k]), int(rem[(best_k + 1) % n]),
+        ])
+        del remaining[best_k]
+    a, b, c = (pts2d[i] for i in remaining)
+    if float(_triangle_area2(a, b, c)) <= min_area2:
+        raise ValueError(
+            "Hole filling: last ear of the hole loop is degenerate — the loop "
+            "projected to its maximum-area plane is self-intersecting or degenerate."
+        )
+    faces.append([int(i) for i in remaining])
+    return faces
+
+
+def _loop_vector_area(pts3d: np.ndarray) -> np.ndarray:
+    """Vector area ``0.5 * sum(c_i x c_{i+1})`` of a closed 3D loop (Newell normal).
+
+    Its norm is the largest area the loop encloses on any projection plane.
+    """
+    centered = pts3d - pts3d.mean(axis=0)
+    return 0.5 * np.cross(centered, np.roll(centered, -1, axis=0)).sum(axis=0)
+
+
+def _loop_projection_frame(
+    vector_area: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormal in-plane axes ``(u1, u2)`` of a loop's maximum-area plane.
+
+    The plane normal is the loop's vector area (Newell normal, see
+    ``_loop_vector_area``), not the least-squares (SVD) plane normal.
+    Projected onto a plane with unit normal ``n`` the loop encloses the signed
+    area ``vector_area . n``, so the Newell plane is the projection that
+    maximises the enclosed area — and the loop is counter-clockwise in the
+    returned ``(u1, u2)`` frame by construction. For a near-planar loop both
+    normals coincide; for a strongly non-planar (saddle-shaped) loop the SVD
+    smallest-variance direction is ill-conditioned and its projection can fold
+    the loop onto itself while the Newell projection stays simple.
+
+    Raises ValueError on a zero vector area (no projection plane exists).
+    """
+    norm = float(np.linalg.norm(vector_area))
+    if norm == 0.0:
+        raise ValueError("Loop projection frame: the loop's vector area is zero.")
+    normal = vector_area / norm
+    # First in-plane axis: the coordinate axis least aligned with the normal.
+    seed = np.zeros(3)
+    seed[int(np.argmin(np.abs(normal)))] = 1.0
+    u1 = np.cross(normal, seed)
+    u1 /= np.linalg.norm(u1)
+    u2 = np.cross(normal, u1)
+    return u1, u2
+
+
+def _polygon_self_intersections(
+    pts2d: np.ndarray, min_area2: float,
+) -> list[tuple[int, int]]:
+    """Pairs ``(i, j)`` of non-adjacent edges of a closed 2D polygon that cross or touch.
+
+    Edge ``i`` joins vertex ``i`` to ``i + 1``. Two edges cross when each
+    straddles the other's supporting line; they touch when an endpoint of one
+    lies on the other (doubled triangle area at or below *min_area2* and its
+    projection inside the segment). An empty list means the polygon is simple.
+    """
+    n = len(pts2d)
+    a = pts2d
+    b = np.roll(pts2d, -1, axis=0)
+
+    def _on_segment(p, s0, s1, area2):
+        seg = s1 - s0
+        t = np.sum((p - s0) * seg, axis=-1) / np.sum(seg * seg, axis=-1)
+        return (np.abs(area2) <= min_area2) & (t >= 0.0) & (t <= 1.0)
+
+    hits: list[tuple[int, int]] = []
+    for i in range(n):
+        # Non-adjacent edges j > i (edge i-1 and i+1 share a vertex with i).
+        js = np.array([j for j in range(i + 2, n) if (j + 1) % n != i], dtype=np.int64)
+        if len(js) == 0:
+            continue
+        ai, bi = a[i], b[i]
+        c, d = a[js], b[js]
+        o1 = _triangle_area2(ai, bi, c)
+        o2 = _triangle_area2(ai, bi, d)
+        o3 = _triangle_area2(c, d, ai)
+        o4 = _triangle_area2(c, d, bi)
+        cross = (o1 * o2 < 0.0) & (o3 * o4 < 0.0)
+        touch = (
+            _on_segment(c, ai, bi, o1) | _on_segment(d, ai, bi, o2)
+            | _on_segment(ai, c, d, o3) | _on_segment(bi, c, d, o4)
+        )
+        hits.extend((i, int(j)) for j in js[cross | touch])
+    return hits
+
+
+def _insert_point(
+    pts2d: np.ndarray, faces: list[list[int]], p_idx: int, min_area2: float,
+) -> bool:
+    """Split the triangle strictly containing ``pts2d[p_idx]`` into three.
+
+    Returns False (point not inserted) when no triangle contains the point with
+    all three sub-triangles above *min_area2* — i.e. it lies on an edge.
+    """
+    F = np.asarray(faces)
+    p = pts2d[p_idx]
+    a, b, c = pts2d[F[:, 0]], pts2d[F[:, 1]], pts2d[F[:, 2]]
+    s0 = _triangle_area2(a, b, p)
+    s1 = _triangle_area2(b, c, p)
+    s2 = _triangle_area2(c, a, p)
+    hit = np.flatnonzero((s0 > min_area2) & (s1 > min_area2) & (s2 > min_area2))
+    if len(hit) == 0:
+        return False
+    i, j, k = faces[int(hit[0])]
+    faces[int(hit[0])] = [i, j, p_idx]
+    faces.append([j, k, p_idx])
+    faces.append([k, i, p_idx])
+    return True
+
+
+def _lawson_flip(
+    pts2d: np.ndarray,
+    faces: list[list[int]],
+    constrained: set[tuple[int, int]],
+    min_area2: float,
+) -> list[list[int]]:
+    """Flip non-constrained edges until the CCW triangulation is Delaunay.
+
+    An edge is flipped only when the opposite vertex lies strictly inside the
+    circumcircle and both new triangles exceed *min_area2* (convex quad), so a
+    flip never creates a degenerate triangle. Lawson's algorithm terminates;
+    the pass cap only guards against a logic error.
+    """
+    max_passes = 4 * len(faces) ** 2 + 10
+    for _ in range(max_passes):
+        edge_owner: dict[tuple[int, int], int] = {}
+        for fi, (i, j, k) in enumerate(faces):
+            edge_owner[(i, j)] = fi
+            edge_owner[(j, k)] = fi
+            edge_owner[(k, i)] = fi
+        flipped = False
+        for (u, v), fi in edge_owner.items():
+            if (min(u, v), max(u, v)) in constrained or (v, u) not in edge_owner:
+                continue
+            fj = edge_owner[(v, u)]
+            w = next(t for t in faces[fi] if t != u and t != v)  # (u, v, w) CCW
+            x = next(t for t in faces[fj] if t != u and t != v)  # (v, u, x) CCW
+            pu, pv, pw, px = pts2d[u], pts2d[v], pts2d[w], pts2d[x]
+            # In-circle test: det > 0 iff x is inside the circumcircle of (u, v, w).
+            du, dv, dw = pu - px, pv - px, pw - px
+            det = float(np.linalg.det(np.array([
+                [du[0], du[1], du @ du],
+                [dv[0], dv[1], dv @ dv],
+                [dw[0], dw[1], dw @ dw],
+            ])))
+            if det <= min_area2 ** 2:
+                continue
+            if (
+                float(_triangle_area2(pw, pu, px)) <= min_area2
+                or float(_triangle_area2(px, pv, pw)) <= min_area2
+            ):
+                continue
+            faces[fi] = [w, u, x]
+            faces[fj] = [x, v, w]
+            flipped = True
+            break
+        if not flipped:
+            return faces
+    raise RuntimeError(
+        f"Hole filling: Lawson edge flipping did not converge in {max_passes} passes."
+    )
+
+
+class _HoleProjection(NamedTuple):
+    """A hole loop projected onto its maximum-area plane (``_project_hole_loop``)."""
+
+    centroid: np.ndarray          # (3,) loop vertex centroid
+    u1: np.ndarray                # (3,) first in-plane axis
+    u2: np.ndarray                # (3,) second in-plane axis
+    pts2d: np.ndarray             # (N, 2) projected loop, counter-clockwise
+    min_area2: float              # doubled-area floor of a non-degenerate triangle
+    crossings: list[tuple[int, int]]  # self-intersecting edge pairs (empty: simple)
+    desc: str                     # loop size / centroid / area, for error messages
+
+
+def _project_hole_loop(V: np.ndarray, loop: list[int]) -> _HoleProjection:
+    """Project a hole loop onto its maximum-area plane and test it for simplicity.
+
+    Raises ValueError when the loop is collinear or encloses zero area on
+    every plane — no non-degenerate triangulation exists then.
+    """
+    pts3d = V[loop]          # (N, 3)
+    N = len(loop)
+    centroid = pts3d.mean(axis=0)
+    S = np.linalg.svd(pts3d - centroid, compute_uv=False)
+    if S[1] <= 1e-9 * S[0]:
+        raise ValueError(
+            f"Hole filling: boundary loop of {N} vertices is collinear "
+            f"(singular values {S[0]:.3g}, {S[1]:.3g}) — it cannot be filled "
+            "with non-degenerate triangles."
+        )
+
+    median_edge_3d = float(np.median(
+        np.linalg.norm(np.roll(pts3d, -1, axis=0) - pts3d, axis=1)
+    ))
+    vector_area = _loop_vector_area(pts3d)
+    area = float(np.linalg.norm(vector_area))
+    desc = (
+        f"boundary loop of {N} vertices (centroid "
+        f"{np.array2string(centroid, precision=2)} mm, projected area "
+        f"{area:.3g} mm^2, median edge {median_edge_3d:.3g} mm, "
+        f"non-planarity S3/S1 {S[2] / S[0]:.2f})"
+    )
+    if area <= _MIN_FACE_AREA_REL * median_edge_3d ** 2:
+        raise ValueError(
+            f"Hole filling: {desc} encloses zero area on every plane — it "
+            "cannot be filled with non-degenerate triangles."
+        )
+
+    u1, u2 = _loop_projection_frame(vector_area)
+    centered = pts3d - centroid
+    pts2d = np.column_stack([centered @ u1, centered @ u2])  # (N, 2), CCW
+    median_edge = float(np.median(
+        np.linalg.norm(np.roll(pts2d, -1, axis=0) - pts2d, axis=1)
+    ))
+    min_area2 = 2.0 * _MIN_FACE_AREA_REL * median_edge ** 2
+    crossings = _polygon_self_intersections(pts2d, min_area2)
+    return _HoleProjection(centroid, u1, u2, pts2d, min_area2, crossings, desc)
+
+
 def _fill_hole_delaunay(
     V: np.ndarray,
     loop: list[int],
     n_extra_verts: int = 0,
 ) -> tuple[list[np.ndarray], list[list[int]]]:
-    """Delaunay triangulation for a hole boundary with >4 vertices.
+    """Constrained-Delaunay fill of one hole loop with no degenerate triangles.
 
-    Projects boundary vertices onto their best-fit plane (SVD), runs
-    scipy Delaunay, filters simplices whose 2D centroid lies outside the
-    ordered boundary polygon.
-
-    When the hole diameter exceeds ``_HOLE_FILL_EDGE_FACTOR`` times the
-    median boundary edge length, a grid of interior Steiner points is
-    inserted at the median spacing so that filled triangles stay comparable
-    in size to the surrounding mesh.
-
-    Falls back to centroid-fan if the plane is degenerate (second singular
-    value < 1e-10 — nearly collinear boundary).
+    Projects the loop onto its maximum-area plane (normal = the loop's vector
+    area, ``_loop_projection_frame``), checks that the projected polygon is
+    simple, and triangulates it by ear clipping, accepting only ears with nonzero area (so runs of
+    collinear boundary vertices are handled). When the hole diameter exceeds
+    ``_HOLE_FILL_EDGE_FACTOR`` times the median boundary edge length, interior
+    Steiner points on a grid at the median spacing (kept at least half a
+    spacing from the boundary) are inserted so filled triangles stay
+    comparable in size to the surrounding mesh. Non-boundary edges are then
+    Lawson-flipped to the constrained Delaunay triangulation. Every triangle
+    has a projected area above ``_MIN_FACE_AREA_REL * median_edge^2``; its 3D
+    area is at least its projected area.
 
     Parameters
     ----------
@@ -150,47 +496,41 @@ def _fill_hole_delaunay(
     -------
     new_verts : list of (3,) float64 arrays — positions to append to V
     new_faces : list of [int, int, int] — faces using correct global vertex IDs
+
+    Raises
+    ------
+    ValueError
+        If the loop is collinear, encloses zero area, or its projection onto
+        the maximum-area plane self-intersects, so no non-degenerate planar
+        triangulation exists. The message names the loop size, centroid,
+        projected area and non-planarity.
     """
-    pts3d = V[loop]          # (N, 3)
     N = len(loop)
-    centroid_3d = pts3d.mean(axis=0)
-    centered = pts3d - centroid_3d
+    proj = _project_hole_loop(V, loop)
+    centroid_3d, u1, u2 = proj.centroid, proj.u1, proj.u2
+    pts2d, min_area2 = proj.pts2d, proj.min_area2
+    median_edge = float(np.median(
+        np.linalg.norm(np.roll(pts2d, -1, axis=0) - pts2d, axis=1)
+    ))
 
-    _, S, Vt = np.linalg.svd(centered, full_matrices=False)
-
-    # Degenerate plane (nearly collinear boundary) — fall back to centroid-fan.
-    if S[1] < 1e-10:
-        logger.warning(
-            "_fill_hole_delaunay: degenerate best-fit plane for hole "
-            "with %d boundary vertices — falling back to centroid-fan.",
-            N,
+    if proj.crossings:
+        raise ValueError(
+            f"Hole filling: {proj.desc} is self-intersecting on its maximum-area "
+            f"projection plane (crossing/touching edge pairs {proj.crossings[:5]}"
+            f"{' ...' if len(proj.crossings) > 5 else ''}) — no planar "
+            "triangulation without overlapping or degenerate triangles exists."
         )
-        new_vid = V.shape[0] + n_extra_verts
-        new_faces = [
-            [new_vid, loop[i], loop[(i + 1) % N]] for i in range(N)
-        ]
-        return [centroid_3d], new_faces
 
-    u1, u2 = Vt[0], Vt[1]
-    pts2d = np.column_stack([centered @ u1, centered @ u2])  # (N, 2)
+    try:
+        faces = _ear_clip(pts2d, min_area2)
+    except ValueError as exc:
+        raise ValueError(f"{exc} Loop: {proj.desc}.") from exc
 
-    # ---- Decide whether to insert interior Steiner points ----
-    boundary_edges_2d = np.diff(
-        pts2d[list(range(N)) + [0]], axis=0,
-    )
-    boundary_edge_lens = np.linalg.norm(boundary_edges_2d, axis=1)
-    median_edge = float(np.median(boundary_edge_lens))
-
+    # ---- Optional interior Steiner points ----
     from scipy.spatial.distance import pdist as _pdist
-    diameter = float(_pdist(pts2d).max()) if N > 2 else 0.0
-
-    new_verts: list[np.ndarray] = []
-    interior_2d: list[list[float]] = []
-
-    if median_edge > 1e-10 and diameter > _HOLE_FILL_EDGE_FACTOR * median_edge:
-        # Generate a rectangular grid of interior points at median spacing,
-        # keep only those inside the boundary polygon.
-        boundary_poly = _MplPath(pts2d)
+    diameter = float(_pdist(pts2d).max())
+    interior_2d = np.empty((0, 2), dtype=np.float64)
+    if diameter > _HOLE_FILL_EDGE_FACTOR * median_edge:
         step = median_edge
         margin = step * 0.5
         xmin, ymin = pts2d.min(axis=0) + margin
@@ -199,143 +539,293 @@ def _fill_hole_delaunay(
         ys = np.arange(float(ymin), float(ymax) + 1e-12, step)
         if len(xs) > 0 and len(ys) > 0:
             grid = np.array([[x, y] for x in xs for y in ys], dtype=np.float64)
-            inside = boundary_poly.contains_points(grid)
-            interior_2d = grid[inside].tolist()
+            grid = grid[_MplPath(pts2d).contains_points(grid)]
+            # Distance from each grid point to its nearest boundary segment;
+            # points closer than half a spacing would create slivers.
+            a = pts2d[None, :, :]
+            ab = np.roll(pts2d, -1, axis=0)[None, :, :] - a
+            ap = grid[:, None, :] - a
+            t = np.clip(np.sum(ap * ab, axis=2) / np.sum(ab * ab, axis=2), 0.0, 1.0)
+            dist = np.linalg.norm(ap - t[..., None] * ab, axis=2).min(axis=1)
+            interior_2d = grid[dist >= margin]
 
-        # Convert interior 2D points to 3D via the best-fit plane.
-        for pt2d in interior_2d:
-            pt3d = centroid_3d + pt2d[0] * u1 + pt2d[1] * u2
-            new_verts.append(pt3d)
+    pts2d_ext = np.vstack([pts2d, interior_2d])
+    inserted: list[int] = []
+    for k in range(len(interior_2d)):
+        # A grid point lying exactly on an edge is not inserted: Steiner
+        # points only refine triangle size, the fill is complete without them.
+        if _insert_point(pts2d_ext, faces, N + k, min_area2):
+            inserted.append(N + k)
 
+    constrained = {(min(i, (i + 1) % N), max(i, (i + 1) % N)) for i in range(N)}
+    faces = _lawson_flip(pts2d_ext, faces, constrained, min_area2)
+
+    if inserted:
         logger.debug(
             "Hole (%d boundary verts): diameter=%.2f, median_edge=%.2f "
             "→ inserted %d Steiner point(s).",
-            N, diameter, median_edge, len(interior_2d),
+            N, diameter, median_edge, len(inserted),
         )
 
-    if not interior_2d and N > 20:
-        # Fallback: single centroid for very large holes with small diameter
-        interior_2d = [[0.0, 0.0]]
-        new_verts = [centroid_3d]
-
-    if interior_2d:
-        pts2d_ext = np.vstack([pts2d, np.array(interior_2d, dtype=np.float64)])
-    else:
-        pts2d_ext = pts2d
-
-    # ---- Delaunay + polygon filter ----
-    tri = _Delaunay(pts2d_ext)
-    boundary_poly = _MplPath(pts2d)
-
-    first_interior_idx = N
     base_vid = V.shape[0] + n_extra_verts
-
-    new_faces: list[list[int]] = []
-    interior_used: set[int] = set()
-    for simplex in tri.simplices:
-        centroid_2d = pts2d_ext[simplex].mean(axis=0)
-        if not boundary_poly.contains_point(centroid_2d):
-            continue
-        face_vids = []
-        for idx in simplex:
-            if idx < N:
-                face_vids.append(loop[idx])
-            else:
-                interior_offset = idx - first_interior_idx
-                face_vids.append(base_vid + interior_offset)
-                interior_used.add(interior_offset)
-        new_faces.append(face_vids)
-
-    # Polygon filter removed every triangle — fall back to centroid-fan.
-    if not new_faces:
-        logger.warning(
-            "_fill_hole_delaunay: polygon filter removed all Delaunay triangles "
-            "for hole with %d boundary vertices — falling back to centroid-fan.",
-            N,
-        )
-        new_vid = V.shape[0] + n_extra_verts
-        new_faces = [
-            [new_vid, loop[i], loop[(i + 1) % N]] for i in range(N)
-        ]
-        return [centroid_3d], new_faces
-
-    # Remove interior vertices that were not used by any kept triangle.
-    if new_verts and len(interior_used) < len(new_verts):
-        kept = sorted(interior_used)
-        remap_interior = {old: new_i for new_i, old in enumerate(kept)}
-        new_verts = [new_verts[i] for i in kept]
-        remapped_faces: list[list[int]] = []
-        for face in new_faces:
-            remapped = []
-            for vid in face:
-                offset = vid - base_vid
-                if 0 <= offset < len(interior_2d):
-                    remapped.append(base_vid + remap_interior[offset])
-                else:
-                    remapped.append(vid)
-            remapped_faces.append(remapped)
-        new_faces = remapped_faces
-
+    local_to_global = {i: int(loop[i]) for i in range(N)}
+    for new_i, local in enumerate(inserted):
+        local_to_global[local] = base_vid + new_i
+    new_verts = [
+        centroid_3d + pts2d_ext[local, 0] * u1 + pts2d_ext[local, 1] * u2
+        for local in inserted
+    ]
+    new_faces = [[local_to_global[i] for i in f] for f in faces]
     return new_verts, new_faces
 
 
 def _hole_polygon_area_mm2(V: np.ndarray, loop: list[int]) -> float:
-    """Polygon area (mm^2) of a closed boundary loop, measured on its best-fit plane.
+    """Polygon area (mm^2) of a closed boundary loop on its maximum-area plane.
 
-    Projects loop vertices to 2D via the same SVD basis used by
-    ``_fill_hole_delaunay``, then applies the shoelace formula. Returns 0.0 if
-    the plane is degenerate (collinear loop).
+    The norm of the loop's vector area (``_loop_vector_area``) — exactly the
+    shoelace area of the loop projected onto the plane ``_fill_hole_delaunay``
+    triangulates on. 0.0 for a collinear loop.
     """
-    pts3d = V[loop]
-    centered = pts3d - pts3d.mean(axis=0)
-    _, S, Vt = np.linalg.svd(centered, full_matrices=False)
-    if S[1] < 1e-10:
-        return 0.0
-    pts2d = np.column_stack([centered @ Vt[0], centered @ Vt[1]])
-    x, y = pts2d[:, 0], pts2d[:, 1]
-    return 0.5 * float(np.abs(
-        np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))
-    ))
+    return float(np.linalg.norm(_loop_vector_area(V[loop])))
+
+
+def _hole_fold_faces(F: np.ndarray, loop: list[int]) -> np.ndarray:
+    """Indices of faces folded into a hole: all three vertices on *loop*, one edge on it.
+
+    Such a face overlaps its own hole: its apex is a vertex of the loop that
+    is not adjacent to the face's loop edge (a sliver bridging the hole) or it
+    has two loop edges (a flap sticking into it). It makes the loop
+    self-intersecting on every projection plane; removing it turns the hole
+    into simple loops (split at the apex, a boundary pinch vertex).
+    """
+    on_loop = np.isin(F, loop).all(axis=1)
+    n = len(loop)
+    loop_edges = {
+        (min(loop[i], loop[(i + 1) % n]), max(loop[i], loop[(i + 1) % n]))
+        for i in range(n)
+    }
+    fold = [
+        fi for fi in np.flatnonzero(on_loop)
+        if any(
+            (min(int(a), int(b)), max(int(a), int(b))) in loop_edges
+            for a, b in ((F[fi, 0], F[fi, 1]), (F[fi, 1], F[fi, 2]), (F[fi, 2], F[fi, 0]))
+        )
+    ]
+    return np.asarray(fold, dtype=np.int64)
+
+
+def _remove_faces_compact(
+    V: np.ndarray,
+    F: np.ndarray,
+    face_ids: set[int],
+    vertex_keys: set[tuple[int, ...]],
+) -> tuple[np.ndarray, np.ndarray, set[tuple[int, ...]]]:
+    """Remove faces, drop vertices left unreferenced, and reindex.
+
+    *vertex_keys* (tuples of vertex ids) are remapped to the new ids. Raises
+    ValueError when the removal disconnects the mesh or orphans a vertex a key
+    refers to.
+    """
+    F = np.delete(F, sorted(face_ids), axis=0)
+    used = np.unique(F)
+    remap = np.full(V.shape[0], -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    V = V[used]
+    F = remap[F].astype(np.int32)
+    keys: set[tuple[int, ...]] = set()
+    for key in vertex_keys:
+        new = tuple(sorted(int(remap[v]) for v in key))
+        if min(new) < 0:
+            raise ValueError(
+                "Removing folded faces orphaned a vertex of a rejected hole loop."
+            )
+        keys.add(new)
+    E = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    adj = coo_matrix(
+        (np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(len(V), len(V)),
+    )
+    n_comp, _ = connected_components(adj, directed=False)
+    if n_comp != 1:
+        raise ValueError(
+            f"Removing {len(face_ids)} folded face(s) split the mesh into "
+            f"{n_comp} connected components."
+        )
+    return V, F, keys
+
+
+def _degenerate_face_mask(
+    V: np.ndarray, F: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Return ``(mask, areas, min_area)`` of the degenerate-face test.
+
+    A face is degenerate when its area is at or below ``_MIN_FACE_AREA_REL``
+    times the median face area. This is the single definition used both by the
+    removal step and by the post-fill check in ``_fill_interior_holes``.
+    """
+    areas = 0.5 * np.linalg.norm(
+        np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1,
+    )
+    min_area = _MIN_FACE_AREA_REL * float(np.median(areas))
+    return areas <= min_area, areas, min_area
+
+
+def _assert_single_manifold_closed(
+    F: np.ndarray, n_loops_expected: int, session_id: str,
+) -> None:
+    """Raise unless ``F`` is one connected manifold whose boundary is closed loops.
+
+    Same requirements the later stages impose: no edge shared by more than two
+    faces, no vertex with an odd number of boundary edges, one connected
+    component, and the boundary loop count unchanged by the removal.
+    """
+    edges = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    if int(counts.max()) > 2:
+        raise ValueError(
+            f"{session_id}: after degenerate-face removal {int((counts > 2).sum())} "
+            "edge(s) are shared by more than two faces (non-manifold)."
+        )
+    odd = _odd_boundary_vertices(F)
+    if len(odd):
+        raise ValueError(
+            f"{session_id}: after degenerate-face removal {len(odd)} vertex(es) have an "
+            "odd number of boundary edges; the boundary is not a set of closed loops."
+        )
+    n_vert = int(F.max()) + 1
+    adj = coo_matrix(
+        (np.ones(len(F) * 3), (F.ravel(), np.roll(F, -1, axis=1).ravel())),
+        shape=(n_vert, n_vert),
+    )
+    n_comp, _ = connected_components(adj, directed=False)
+    if n_comp != 1:
+        raise ValueError(
+            f"{session_id}: degenerate-face removal split the mesh into {n_comp} "
+            "connected components."
+        )
+    n_loops = len(_find_boundary_loops(F))
+    if n_loops != n_loops_expected:
+        raise ValueError(
+            f"{session_id}: degenerate-face removal changed the number of boundary "
+            f"loops from {n_loops_expected} to {n_loops}."
+        )
+
+
+def _remove_degenerate_faces(
+    V: np.ndarray,
+    F: np.ndarray,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Remove faces failing the degenerate-face test, at most a configured number.
+
+    The test is ``_degenerate_face_mask`` (area <= ``_MIN_FACE_AREA_REL`` x
+    median face area), the one the post-fill check applies, so the check passes
+    for every face removed here. Faces are dropped together with the vertices
+    they leave unreferenced. The removed face indices, areas and centroids are
+    logged with the session id. More degenerate faces than
+    ``max_degenerate_faces_removed`` raises ``ValueError``. After a removal the
+    mesh must still be one connected manifold with closed boundary loops and
+    an unchanged boundary-loop count, else ``ValueError``. A mesh without
+    degenerate faces is returned as the same arrays.
+    """
+    if (isinstance(max_degenerate_faces_removed, bool)
+            or not isinstance(max_degenerate_faces_removed, int)
+            or max_degenerate_faces_removed < 0):
+        raise ValueError(
+            "max_degenerate_faces_removed must be an int >= 0, got "
+            f"{max_degenerate_faces_removed!r}."
+        )
+    mask, areas, min_area = _degenerate_face_mask(V, F)
+    n_deg = int(np.count_nonzero(mask))
+    if n_deg == 0:
+        return V, F
+    ids = np.flatnonzero(mask)
+    if n_deg > max_degenerate_faces_removed:
+        raise ValueError(
+            f"{session_id}: {n_deg} of {len(F)} face(s) are degenerate (area <= "
+            f"{min_area:.3g} mm^2 = {_MIN_FACE_AREA_REL:g} x median face area), more than "
+            f"max_degenerate_faces_removed={max_degenerate_faces_removed}; SLIM would "
+            "return NaN on this mesh."
+        )
+    n_loops_before = len(_find_boundary_loops(F))
+    centroids = V[F[ids]].mean(axis=1)
+    F_keep = F[~mask]
+    used = np.unique(F_keep)
+    remap = np.full(V.shape[0], -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    V_new = V[used]
+    F_new = remap[F_keep].astype(F.dtype)
+    _assert_single_manifold_closed(F_new, n_loops_before, session_id)
+    logger.warning(
+        "%s: removed %d degenerate face(s) of %d (limit %d; area <= %.3g mm^2): "
+        "face indices %s, areas %s mm^2, centroids %s; dropped %d unreferenced vertex(es).",
+        session_id, n_deg, len(F), max_degenerate_faces_removed, min_area,
+        ids.tolist(), areas[ids].tolist(), np.round(centroids, 3).tolist(),
+        V.shape[0] - V_new.shape[0],
+    )
+    return V_new, F_new
 
 
 def _fill_interior_holes(
     V: np.ndarray,
     F: np.ndarray,
     max_passes: int = 5,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
-    """Fill non-largest boundary loops with centroid fan triangulation.
+    """Fill non-largest boundary loops with non-degenerate triangulations.
 
     Interior holes left by ``remove_non_manifold_edges()`` break the
     single-boundary disk topology required by harmonic/Tutte parameterisation.
-    This function closes each inner hole by inserting a centroid vertex and
-    fanning triangles around the loop.  Winding is fixed afterwards.
+    This function closes each inner hole with ``_fill_hole_delaunay``
+    (ear clipping + optional Steiner points + constrained Delaunay flips on
+    the loop's maximum-area projection plane).  Winding is fixed afterwards.
 
     Loops whose projected polygon area exceeds ``_MAX_HOLE_FILL_AREA_MM2`` are
     treated as genuine missing surface (empty space) and skipped — their
     boundary vertex positions are returned in ``rejected_loops`` so callers
     can highlight them in diagnostics overlays.
 
+    A loop that self-intersects on its projection plane is a hole that wraps
+    around faces folded into it (``_hole_fold_faces``: a sliver bridging the
+    hole or a flap sticking into it). Those faces are removed and the
+    boundary re-traced before anything is filled in that pass; the hole then
+    splits at the folded face's apex into simple loops, which later passes
+    fill.
+
     Iterates up to ``max_passes`` because filling can occasionally create
     new small boundary anomalies that require an additional pass.
 
-    Returns ``(V, F, rejected_loops)`` — V may have new vertices appended;
-    ``rejected_loops`` is a list of (N, 3) float64 arrays of skipped-loop
-    vertex positions.
+    Returns ``(V, F, rejected_loops)`` — V may have new vertices appended and,
+    when folded faces were removed, unreferenced vertices dropped (indices
+    change); ``rejected_loops`` is a list of (N, 3) float64 arrays of
+    skipped-loop vertex positions.
+
+    Before the final check, up to ``max_degenerate_faces_removed`` degenerate
+    faces are removed and logged (``_remove_degenerate_faces``); more raise.
+
+    Raises ValueError if a hole loop cannot be filled without degenerate
+    triangles (including a self-intersecting loop with no folded face), if
+    fillable holes remain after ``max_passes``, or if any face of the result
+    has an area at or below ``_MIN_FACE_AREA_REL`` times the median face area.
     """
     total_holes = 0
     total_tris = 0
     rejected_loops: list[np.ndarray] = []
     rejected_keys: set[tuple[int, ...]] = set()
 
+    total_peeled = 0
     for _pass in range(max_passes):
         loops = _find_boundary_loops(F)
         if len(loops) <= 1:
             break
 
         inner_loops = loops[1:]
-        new_verts: list[np.ndarray] = []
-        new_faces: list[list[int]] = []
+        fillable: list[tuple[list[int], float]] = []
         n_rejected_this_pass = 0
+        peel: set[int] = set()
 
         for loop in inner_loops:
             area = _hole_polygon_area_mm2(V, loop)
@@ -353,22 +843,44 @@ def _fill_interior_holes(
                 n_rejected_this_pass += 1
                 continue
 
-            if len(loop) > 4:
-                lv, lf = _fill_hole_delaunay(V, loop, n_extra_verts=len(new_verts))
-                method = "Delaunay"
-            else:
-                new_vid = V.shape[0] + len(new_verts)
-                lv = [V[loop].mean(axis=0)]
-                lf = [
-                    [new_vid, loop[i], loop[(i + 1) % len(loop)]]
-                    for i in range(len(loop))
-                ]
-                method = "fan"
+            proj = _project_hole_loop(V, loop)
+            if proj.crossings:
+                fold = _hole_fold_faces(F, loop)
+                if len(fold) == 0:
+                    raise ValueError(
+                        f"Hole filling: {proj.desc} is self-intersecting on its "
+                        "maximum-area projection plane (crossing/touching edge "
+                        f"pairs {proj.crossings[:5]}) and no face folds into it "
+                        "(no face with all three vertices on the loop and an "
+                        "edge on it) — no planar triangulation exists."
+                    )
+                peel.update(int(f) for f in fold)
+                logger.warning(
+                    "Interior hole %s is self-intersecting on its projection "
+                    "plane: removing %d face(s) folded into it, then re-tracing.",
+                    proj.desc, len(fold),
+                )
+                continue
+            fillable.append((loop, area))
+
+        if peel:
+            # Re-trace before filling anything: removing the folded faces
+            # reshapes this pass's loops (typically splitting the hole at a
+            # boundary pinch vertex into simple loops).
+            V, F, rejected_keys = _remove_faces_compact(V, F, peel, rejected_keys)
+            total_peeled += len(peel)
+            continue
+
+        new_verts: list[np.ndarray] = []
+        new_faces: list[list[int]] = []
+        for loop, area in fillable:
+            lv, lf = _fill_hole_delaunay(V, loop, n_extra_verts=len(new_verts))
             new_verts.extend(lv)
             new_faces.extend(lf)
             logger.debug(
-                "Hole (%d verts, area %.1f mm^2) filled via %s: %d new triangle(s).",
-                len(loop), area, method, len(lf),
+                "Hole (%d verts, area %.1f mm^2) filled: %d new vertex(es), "
+                "%d new triangle(s).",
+                len(loop), area, len(lv), len(lf),
             )
 
         if not new_faces:
@@ -385,12 +897,40 @@ def _fill_interior_holes(
         trimesh.repair.fix_winding(tmp)
         V = np.asarray(tmp.vertices, dtype=np.float64)
         F = np.asarray(tmp.faces, dtype=np.int32)
+    else:
+        remaining = [
+            loop for loop in _find_boundary_loops(F)[1:]
+            if _hole_polygon_area_mm2(V, loop) <= _MAX_HOLE_FILL_AREA_MM2
+        ]
+        if remaining:
+            raise ValueError(
+                f"Interior hole filling left {len(remaining)} fillable hole(s) "
+                f"(sizes {[len(l) for l in remaining]}) open after {max_passes} "
+                "passes."
+            )
 
     if total_holes > 0 or rejected_loops:
         logger.info(
             "Filled %d interior hole(s) with %d total triangle(s); "
-            "rejected %d oversize loop(s).",
-            total_holes, total_tris, len(rejected_loops),
+            "rejected %d oversize loop(s); removed %d folded face(s).",
+            total_holes, total_tris, len(rejected_loops), total_peeled,
+        )
+
+    # Fail here rather than as NaN inside the harmonic / SLIM solve.
+    if F.shape[0] == 0:
+        raise ValueError("Interior hole filling received a mesh with no faces.")
+    V, F = _remove_degenerate_faces(
+        V, F,
+        max_degenerate_faces_removed=max_degenerate_faces_removed,
+        session_id=session_id,
+    )
+    mask, _areas, min_area = _degenerate_face_mask(V, F)
+    n_degenerate = int(np.count_nonzero(mask))
+    if n_degenerate:
+        raise ValueError(
+            f"{n_degenerate} of {len(F)} face(s) are degenerate after interior "
+            f"hole filling (area <= {min_area:.3g} mm^2 = {_MIN_FACE_AREA_REL:g} x "
+            "median face area); SLIM would return NaN on this mesh."
         )
 
     return V, F, rejected_loops
@@ -625,9 +1165,16 @@ def _record_clean_step(
     """
     if diagnostics is None:
         return
-    loops = _find_boundary_loops(F)
-    loop_sizes = [len(l) for l in loops]
-    if loop_sizes:
+    odd = _odd_boundary_vertices(F)
+    # Steps before non-manifold removal can have edges with 3+ faces; their
+    # boundary does not decompose into loops (``_find_boundary_loops`` raises).
+    loop_sizes = [] if len(odd) else [len(l) for l in _find_boundary_loops(F)]
+    if len(odd):
+        loop_info = (
+            f"boundary loops not traced: {len(odd)} vertex(es) with an odd "
+            "number of boundary edges (non-manifold edges)"
+        )
+    elif loop_sizes:
         loop_info = (
             f"{len(loop_sizes)} boundary loop(s) "
             f"(main={loop_sizes[0]}, others={loop_sizes[1:]})"
@@ -646,6 +1193,9 @@ def clean_mesh(
     mesh: trimesh.Trimesh,
     diagnostics: dict | None = None,
     clean_steps: dict | None = None,
+    *,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Keep the largest connected component, fix winding, drop orphan vertices.
 
@@ -665,6 +1215,12 @@ def clean_mesh(
         ``remove_non_manifold``, ``repair_pinch_vertices``,
         ``remove_slivers``, ``stitch_boundary_gaps``, ``fill_interior_holes``.
         Steps 1-3 (largest component, fix winding, remove orphans) always run.
+    max_degenerate_faces_removed:
+        Required. Most degenerate faces (area <= ``_MIN_FACE_AREA_REL`` x median
+        face area) the interior-hole-filling step may remove and log before its
+        degenerate-face check; more raise ``ValueError``. 0 removes none.
+    session_id:
+        Required. Names the session in the removal log and in errors.
 
     Returns
     -------
@@ -844,7 +1400,11 @@ def clean_mesh(
         loops_pre_fill = _find_boundary_loops(F)
         n_faces_before_fill = F.shape[0]
         n_loops_before_fill = len(loops_pre_fill)
-        V, F, rejected_loops = _fill_interior_holes(V, F)
+        V, F, rejected_loops = _fill_interior_holes(
+            V, F,
+            max_degenerate_faces_removed=max_degenerate_faces_removed,
+            session_id=session_id,
+        )
         overlay = None
         if rejected_loops:
             overlay = {"rejected_hole": np.vstack(rejected_loops)}
@@ -1132,7 +1692,9 @@ def flatten_slim(
             V = np.asarray(lc.vertices, dtype=np.float64)
             F = np.asarray(lc.faces, dtype=np.int32)
 
-            V, F, _ = _fill_interior_holes(V, F)
+            V, F, _ = _fill_interior_holes(
+                V, F, max_degenerate_faces_removed=0, session_id="flatten_slim retrim",
+            )
 
             boundary = boundary_loop(F)
             boundary_uv = _setup_boundary_uv(boundary)

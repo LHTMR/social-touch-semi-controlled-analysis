@@ -65,6 +65,10 @@ from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
 
 logger = logging.getLogger(__name__)
 
+# Smallest per-ray radius (grid cells): every ray is sampled from radius 1, and a
+# ray that leaves the grid/footprint immediately is assigned this radius.
+_MIN_RAY_RADIUS_CELLS = 1.0
+
 
 # ---------------------------------------------------------------------------
 # RadialFootBoundary dataclass
@@ -265,7 +269,7 @@ def _extract_radial_plateau_foot(
     for i, angle in enumerate(angles):
         cos_a = math.cos(angle)
         sin_a = math.sin(angle)
-        radii = np.arange(1, max_radius, dtype=np.float64)
+        radii = np.arange(_MIN_RAY_RADIUS_CELLS, max_radius, dtype=np.float64)
         rows = peak_r + radii * cos_a
         cols = peak_c + radii * sin_a
         inside = (rows >= 0) & (rows < n_rows - 1) & (cols >= 0) & (cols < n_cols - 1)
@@ -274,7 +278,7 @@ def _extract_radial_plateau_foot(
         # False) instead of raising — the extractor only fails fast later if NO
         # ray on the whole star yields a plateau.
         if not np.any(inside):
-            natural_radii[i] = snapped_radii[i] = 1.0
+            natural_radii[i] = snapped_radii[i] = _MIN_RAY_RADIUS_CELLS
             clipped[i] = True
             continue
         radii = radii[inside]
@@ -343,6 +347,21 @@ def _extract_radial_plateau_foot(
     # savgol window-length error.
     snapped_radii = _smooth_radii_circular(snapped_radii, savgol_window)
     natural_radii = _smooth_radii_circular(natural_radii, savgol_window)
+    # Geometric lower bound, not a fallback: when the seed sits ~1 cell from the
+    # footprint edge, a run of rays at the minimum radius next to rays at 10-45
+    # cells makes the cubic Savitzky-Golay fit overshoot below zero, folding the
+    # polygon behind the seed.  No raw radius is below the minimum, so neither is
+    # a smoothed one.
+    n_snapped_clamped = int(np.count_nonzero(snapped_radii < _MIN_RAY_RADIUS_CELLS))
+    n_natural_clamped = int(np.count_nonzero(natural_radii < _MIN_RAY_RADIUS_CELLS))
+    if n_snapped_clamped or n_natural_clamped:
+        logger.debug(
+            "radial-plateau: clamped smoothed radii to %.0f cell "
+            "(snapped=%d, unsnapped=%d of %d rays)",
+            _MIN_RAY_RADIUS_CELLS, n_snapped_clamped, n_natural_clamped, n_angles,
+        )
+    snapped_radii = np.maximum(snapped_radii, _MIN_RAY_RADIUS_CELLS)
+    natural_radii = np.maximum(natural_radii, _MIN_RAY_RADIUS_CELLS)
     cos_a = np.cos(angles)
     sin_a = np.sin(angles)
     contour_rc = np.column_stack([peak_r + snapped_radii * cos_a,

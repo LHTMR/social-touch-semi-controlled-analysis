@@ -1,0 +1,157 @@
+# RF driver analysis — touch-level encoding model (11_analysis_design_v2.md, sections 4 and 9).
+#
+# Every key is required; an unknown key raises (src/analysis/rf_drivers/encoding_config.py).
+# Data access (data root, input folders, output folder, unit ranges) stays in
+# configs/rf_driver_analysis.yaml; this file holds the model, the fit and the gate.
+
+# Frame table of the strokes (design 4.1).
+frames:
+  bin_width_ms: 5                    # spike-count bins
+  min_contact_rows: 20               # a stroke with fewer tracked contact rows is dropped (and counted)
+  min_bins: 4
+  speed_reference_mm_s: 100.0        # z = log2(speed / reference)
+  # The tracker drops about one video frame (32 to 33 ms) per stroke, at the reversal. A dropout no
+  # longer than this, with a tracked row on each side in the same gap-free run, is bridged by linear
+  # interpolation of position and area (counted per session, with the share of spikes they carry).
+  max_bridged_dropout_ms: 40
+  # A dropout that cannot be bridged (longer than the limit, or without a tracked row on one side in
+  # the same gap-free run). 'exclude': its bins leave the likelihood and are counted. 'raise': stop.
+  unbridgeable_dropout: exclude
+  # Assumption A-1: stroke contact positions lie close to one plane. RMS distance
+  # to the plane above this raises.
+  max_out_of_plane_rms_mm: 6.0
+
+# Model (design 4.2 and 4.4).
+model:
+  lag_grid_ms: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60]
+  width_bounds_mm: [0.5, 60.0]
+  smear_bounds_ms: [0.1, 200.0]
+  baseline_bounds_hz: [0.001, 500.0]
+  # Orientation of the field relative to the stroke axis: |theta| beyond 45 deg
+  # would swap 'along' and 'across'.
+  theta_bound_deg: 45.0
+  # The field centre may leave the box of the contact positions by this much.
+  centre_margin_mm: 20.0
+  # Largest |constant displacement along the motion| and |log gain| the optimiser may visit.
+  displacement_bound_mm: 30.0
+  log_gain_bound: 12.0
+  # Quadratic penalties (Gaussian prior SDs), fixed before any real fit.
+  penalty_sd:
+    block_offset_mm: 2.0
+    block_log_gain: 0.3
+    width_slope: 0.5
+    gain_covariate: 1.0
+
+# Multi-start optimisation and its convergence rule (design 4.4).
+fit:
+  n_starts: 5
+  start_centre_jitter_mm: 3.0
+  start_log_jitter: 0.3
+  max_iterations: 600
+  function_tolerance: 1.0e-9
+  # Looser tolerance of the first pass over the lag grid; the best lag and its
+  # two neighbours are then refitted at function_tolerance.
+  profile_function_tolerance: 1.0e-6
+  # Step of the finite differences of the gradient that give the diagonal scaling
+  # of the optimiser variables (computed once per fit, at its first start).
+  scaling_step: 1.0e-4
+  gradient_tolerance: 1.0e-5
+  # Starts whose penalised log-likelihood is within this of the best count as
+  # 'the same optimum' candidates; the best two must agree within both limits.
+  max_loglik_gap_between_starts: 0.5
+  max_width_relative_gap: 0.05
+  # A bounded parameter closer than this to its bound (in optimiser units) is 'at bound'.
+  bound_tolerance: 1.0e-4
+
+# Hessian-based identifiability (finite differences of the analytic gradient).
+identifiability:
+  hessian_step: 1.0e-4
+  max_se_log_width: 0.35             # SE of ln(width) above this: width not identified
+  max_se_width_slope: 0.25           # SE above half the prior SD: the penalty, not the data, sets the slope
+  max_se_lag_loglik_drop: 2.0        # lag identified when the profile drops by more than this at both neighbours
+
+# Block-level uncertainty (design 4.5).
+inference:
+  block_bootstrap_min_blocks: 7
+  leave_one_block_out_min_blocks: 3
+  n_bootstrap: 200
+  # Share of the block refits that must be usable for an interval to be given;
+  # a leave-one-block-out range needs every refit whatever this value.
+  min_usable_refit_share: 0.8
+  n_reference: 200
+  reference_central_mass: 0.95
+
+# Misfit diagnostics (design 4.7 A and E).
+diagnostics:
+  residual_cell_mm: 2.0
+  residual_min_expected: 5.0
+  residual_z_threshold: 2.0
+  inadequate_patch_mm2: 50.0
+
+# Lag analyses (src/analysis/rf_drivers/encoding_lag.py).
+lag:
+  grid_ms: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]
+  map_cell_mm: 2.0                   # cells of the model-free position map
+  map_prior_spikes: 1.0              # shrinks a map cell towards the mean rate; an unseen cell predicts it
+  map_iterations: 5                  # alternating updates of the gains and of the map
+  n_folds: 5                         # trials are held out in folds, inside each level x contactor cell
+  min_spikes: 100
+  min_strokes: 10                    # held-out strokes needed for the model-free criterion
+  # The lags whose criterion lies within this many log-likelihood units of the optimum cannot be told
+  # from it. When they span more than max_within_drop_width_ms the optimum is 'flat': the span is
+  # reported, not a point.
+  min_criterion_drop: 2.0
+  max_within_drop_width_ms: 20
+  n_bootstrap: 100                   # block bootstrap of the model-free lag
+  n_model_bootstrap: 40              # block bootstrap of the model-based lag (each draw is a full fit)
+
+# What a reader may do with an effective latency (column 'supported' of encoding_lag/lag_table.csv),
+# from the validation of the session on planted data (encoding_lag/validation_summary.csv).
+lag_support:
+  min_ok_share: 0.7                  # single hill: share of runs that give an estimate; below: not_supported
+  max_sd_supported_ms: 6.0           # single hill: SD of the recovered delay above this: weak
+  max_sd_weak_ms: 15.0               # SD above this: not_supported (single hill) / range not validated
+  # A block range is 'supported' only if, in EVERY scenario below (no shift of the field along the
+  # motion is planted in them), a range is obtained in at least min_range_share of the runs, it holds
+  # the planted delay in at least min_range_coverage of those, and the SD is at most max_sd_weak_ms.
+  no_shift_scenarios: [single_hill, two_hotspots, edge_cut]
+  min_range_share: 0.9
+  min_range_coverage: 0.9
+
+# Simulation gate on the real trajectories (design 9).
+gate:
+  truth:
+    width_along_mm: 8.0
+    width_across_mm: 5.0
+    theta_deg: 0.0
+    lag_ms: 20
+    baseline_hz: 0.5
+    trial_log_gain_sd: 0.3
+    block_log_gain_sd: 0.3
+    block_offset_sd_mm: 2.0
+  planted:
+    recovery_slope: 0.1              # G-rec
+    smear_ms: 15.0                   # G-time
+    block_gain_drop: 0.2             # G-block: gain falls by this share from first to last trial
+    block_shift_mm: 3.0              # G-block
+    direction_offset_mm: 4.0         # G-dir
+    direction_lag_ms: 35             # G-dir
+    hotspot_separation_mm: 12.0      # G-shape
+    hotspot_second_amplitude: 0.6    # G-shape
+    across_slope: 0.3                # G-across
+  criteria:
+    null_max_rejection_per_neuron: 0.10
+    null_max_rejection_pooled: 0.065
+    recovery_median_range: [0.075, 0.125]
+    smear_max_abs_median_slope: 0.03
+    direction_lag_tolerance_ms: 5.0
+    direction_offset_tolerance_mm: 1.5
+    shape_min_flag_rate: 0.8
+    detectable_spread_factor: 2.8
+  # Sessions the design's pilot found not identifiable; the gate still builds
+  # their frame table and reports their feasibility, but plants nothing in them.
+  excluded_sessions: ["2022-06-15_ST14-04", "2022-06-17_ST16-03"]
+  wall_time_cap_hours: 4.0
+  min_spikes_for_centre: 20
+
+seed: 20261012

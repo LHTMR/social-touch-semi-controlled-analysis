@@ -13,7 +13,6 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
     load_rf_camera_rotation,
 )
 from analysis.receptive_field_mapping.metrics.rf_grid_cell_metrics import compute_grid_cell_metrics
-from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA
 from _vendor.should_process_task import should_process_task
 
 logger = logging.getLogger(__name__)
@@ -96,7 +95,8 @@ def _compute_baseline_metrics(
     rf_map: np.ndarray,
     forearm_vertices: np.ndarray,
     projection_method: str,
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     slim_cache_path=None,
 ) -> dict:
     return compute_grid_cell_metrics(rf_map, forearm_vertices, projection_method, rotation_matrix=rotation_matrix, slim_cache_path=slim_cache_path)
@@ -114,7 +114,8 @@ def _build_metrics_dataframe(
     projection_method: str,
     baseline_metrics: dict | None = None,
     baseline_rf_map: np.ndarray | None = None,
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     slim_cache_path=None,
 ) -> pd.DataFrame:
     G = rf_maps.shape[0]
@@ -206,7 +207,14 @@ def run_population_rf_grid_metrics(
     force: bool = False,
     group_name: str | None = None,
     slim_uv_cache_dir: 'Path | None' = None,
+    *,
+    camera_settings_dir: Path,
 ) -> list:
+    """Compute grid-cell metrics per session into *output_dir*.
+
+    *camera_settings_dir* is the resolved ``spatial_set_camera`` folder holding
+    ``rf_camera_settings.json`` (keyword-only, required).
+    """
     produced = []
 
     for item in input_items:
@@ -226,12 +234,16 @@ def run_population_rf_grid_metrics(
             output_session_dir = output_dir / session_id
         sentinel = output_session_dir / "population_rf_grid_metrics_summary.json"
 
-        camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
         camera_settings_json = camera_settings_dir / RF_CAMERA_SETTINGS_FILENAME
-        extra_inputs = [camera_settings_json] if camera_settings_json.exists() else []
+        if not camera_settings_json.is_file():
+            raise FileNotFoundError(
+                f"run_population_rf_grid_metrics: session '{session_id}': camera "
+                f"settings file not found — grid-metrics needs it as a freshness "
+                f"input; run 'spatial_set_camera' first: {camera_settings_json}"
+            )
 
         if not should_process_task(
-            input_paths=list(npz_paths) + extra_inputs,
+            input_paths=list(npz_paths) + [camera_settings_json],
             output_paths=[sentinel],
             force=force,
         ):
@@ -245,7 +257,7 @@ def run_population_rf_grid_metrics(
                 f"from {forearm_ply_path}"
             )
 
-        session_R = load_rf_camera_rotation(output_dir.parent / SPATIAL_SET_CAMERA, session_id)
+        session_R = load_rf_camera_rotation(camera_settings_dir, session_id)
         slim_cache_path = (
             slim_uv_cache_dir / session_id / f"{session_id}_slim_uv.npz"
             if slim_uv_cache_dir is not None

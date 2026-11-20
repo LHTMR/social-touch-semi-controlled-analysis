@@ -13,15 +13,30 @@ from typing import List, Optional, Tuple
 
 from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
-    SPATIAL_EXTRACT_BOUNDARIES,
+    SPATIAL_CONFIGURE_SLIM_UV,
+    SPATIAL_CONFIGURE_STROKE_AXIS,
     SPATIAL_MAP_SINGLE_TOUCH,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     SPATIAL_SET_CAMERA,
-    SPATIAL_SLIM_UV,
+    SPATIAL_TUNE_RF_CONTOURS,
+    STIMULUS_EXTRACT_FEATURES,
     TOUCH_PREPARE_SESSIONS,
+    VIEWER_EXPLORE_PRECOMPUTE_CACHES,
+    VIEWER_RF_EXPLORER_SETTINGS,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     resolve_single_touch_npz,
     single_touch_npz_filename,
+)
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+    boundary_session_extract_dir,
+)
+from analysis.receptive_field_mapping.boundary.registry import params_schema_of
+from analysis.receptive_field_mapping.data.rf_boundary_types import (
+    DEFAULT_BOUNDARY_METHOD,
+    BoundaryParams,
 )
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 from analysis.touch_analytics.pipeline_shared import session_id_from_path
@@ -31,8 +46,46 @@ from .rf_cluster_pipeline import _resolve_explorer_session_paths
 logger = logging.getLogger(__name__)
 
 
+def _resolve_explorer_load_specs(
+    input_items: List[Tuple[Path, Path]],
+) -> List[Tuple[str, Path, Path, Path, Path]]:
+    """Return ``(session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir)``.
+
+    Extends :func:`_resolve_explorer_session_paths` (one spec per input item, in
+    order) with each session's resolved camera-settings folder and explorer
+    cache folder, so ``load_explorer_data`` receives every path explicitly.
+    """
+    session_specs = _resolve_explorer_session_paths(input_items)
+    return [
+        (
+            session_id, series_csv, forearm_ply,
+            analysed_dir(database_path, SPATIAL_SET_CAMERA),
+            analysed_dir(database_path, VIEWER_EXPLORE_PRECOMPUTE_CACHES),
+        )
+        for (session_id, series_csv, forearm_ply), (_, database_path)
+        in zip(session_specs, input_items, strict=True)
+    ]
+
+
+def _depth_blocks_dirs(
+    input_items: List[Tuple[Path, Path]], contact_depth_field: Optional[dict], caller: str,
+) -> dict:
+    """``session_id -> <session merged root>/<blocks_stage_dir>`` for every item."""
+    from analysis.receptive_field_mapping.data.interpolated_contacts import (
+        depth_blocks_dir_for,
+    )
+
+    return {
+        session_id_from_path(csv_path): depth_blocks_dir_for(
+            csv_path.parent, contact_depth_field, caller
+        )
+        for csv_path, _ in input_items
+    }
+
+
 def precompute_explorer_caches(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
     max_workers: int = 4,
 ) -> None:
     """Pre-compute .npz sidecar caches for the RF Feature-Space Explorer.
@@ -40,8 +93,10 @@ def precompute_explorer_caches(
     Resolves the series-augmented CSV and forearm PLY for each session, then
     calls ``load_explorer_data()`` in a thread pool so the KDTree computation
     and CSV reads run concurrently.  ``load_explorer_data`` is internally
-    idempotent: sessions with a fresh ``.npz`` sidecar are skipped
-    automatically (cache hit, ~200 ms each).
+    idempotent: sessions with a fresh ``.npz`` cache are skipped
+    automatically (cache hit, ~200 ms each).  Each session's cache lives in
+    ``analysed_dir(database_path, VIEWER_EXPLORE_PRECOMPUTE_CACHES)`` and its
+    camera settings are read from ``analysed_dir(database_path, SPATIAL_SET_CAMERA)``.
 
     Parameters
     ----------
@@ -54,20 +109,26 @@ def precompute_explorer_caches(
     """
     from analysis.receptive_field_mapping.data.rf_explorer_data import load_explorer_data
 
-    session_specs = _resolve_explorer_session_paths(input_items)
+    session_specs = _resolve_explorer_load_specs(input_items)
     n = len(session_specs)
     if n == 0:
         return
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "precompute_explorer_caches"
+    )
 
     print(
         f"[RF Explorer] Pre-computing caches for {n} session(s)"
         f" (max_workers={min(max_workers, n)})..."
     )
 
-    def _compute_one(spec: Tuple[str, Path, Path]) -> None:
-        session_id, series_csv, forearm_ply = spec
+    def _compute_one(spec: Tuple[str, Path, Path, Path, Path]) -> None:
+        session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
         print(f"[RF Explorer] → {session_id} ...", flush=True)
-        load_explorer_data(series_csv, forearm_ply)
+        load_explorer_data(
+            series_csv, forearm_ply, camera_settings_dir, cache_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
+        )
         print(f"[RF Explorer] ✓ {session_id}", flush=True)
 
     with ThreadPoolExecutor(max_workers=min(max_workers, n)) as executor:
@@ -78,6 +139,7 @@ def precompute_explorer_caches(
 
 def launch_feature_space_explorer(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
 ) -> None:
     """Launch the RF Feature-Space Explorer GUI for all sessions in input_items.
 
@@ -97,23 +159,29 @@ def launch_feature_space_explorer(
     from analysis.receptive_field_mapping.gui import RFFeatureSpaceExplorer
     from PyQt5.QtWidgets import QApplication
 
-    session_specs = _resolve_explorer_session_paths(input_items)
+    session_specs = _resolve_explorer_load_specs(input_items)
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_feature_space_explorer: no sessions to display.")
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_feature_space_explorer"
+    )
 
     print(f"[RF Explorer] Loading {n} session(s)...")
 
-    def _load_one(spec: Tuple[str, Path, Path]) -> Tuple[str, object]:
-        session_id, series_csv, forearm_ply = spec
-        return session_id, load_explorer_data(series_csv, forearm_ply)
+    def _load_one(spec: Tuple[str, Path, Path, Path, Path]) -> Tuple[str, object]:
+        session_id, series_csv, forearm_ply, camera_settings_dir, cache_dir = spec
+        return session_id, load_explorer_data(
+            series_csv, forearm_ply, camera_settings_dir, cache_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
+        )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
         sessions: List[Tuple[str, object]] = list(executor.map(_load_one, session_specs))
 
     first_label, first_data = sessions[0]
     first_database_path = input_items[0][1]
-    settings_path = first_database_path / "4_analysed" / "rf_explorer_settings.json"
+    settings_path = analysed_dir(first_database_path, VIEWER_RF_EXPLORER_SETTINGS)
 
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFFeatureSpaceExplorer(
@@ -127,6 +195,9 @@ def launch_feature_space_explorer(
 
 def launch_touch_playback_explorer(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict] = None,
+    *,
+    depth_weight_alpha: float,
 ) -> None:
     """Launch the Touch Playback Explorer GUI for all sessions in input_items.
 
@@ -141,21 +212,49 @@ def launch_touch_playback_explorer(
     input_items:
         List of ``(aggregated_csv_path, database_path)`` tuples, one per
         session — the same format used throughout the analysis pipeline.
+    contact_depth_field:
+        Options block naming the blocks stage subdirectory holding the
+        interpolated contact depth fields.
+        Required: each contact point's vertex identity is read off those parquets,
+        so the viewer draws the same assignment the pipeline writes to disk.
+    depth_weight_alpha:
+        Depth-weighting exponent for the window's heatmap, **keyword-only and
+        required**.  The viewer applies the same per-contact-point weighting the
+        ``spatial_map_single_touch`` stage applies, so that the map on screen and
+        the map in ``single_touch_rf_maps_mean.npz`` are the same quantity.  There
+        is no default at any level: an un-threaded alpha is a ``TypeError`` here,
+        not a window quietly drawing the unweighted map.
     """
     from analysis.receptive_field_mapping.data.touch_playback_data import load_playback_data
+    from analysis.receptive_field_mapping.pipelines.rf_single_touch_pipeline import (
+        _require_depth_field_config,
+    )
     from analysis.receptive_field_mapping.gui import TouchPlaybackExplorer
     from PyQt5.QtWidgets import QApplication
+
+    _require_depth_field_config(contact_depth_field)
 
     session_specs = _resolve_explorer_session_paths(input_items)
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_touch_playback_explorer: no sessions to display.")
 
+    # ``csv_path.parent`` is the session's merged output root; the stage subdirectory
+    # under it comes from config. No path fragment is composed from repo knowledge.
+    depth_blocks_dir_by_session = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_touch_playback_explorer"
+    )
+
     print(f"[Touch Playback] Loading {n} session(s)...")
 
     def _load_one(spec: Tuple[str, Path, Path]) -> Tuple[str, object]:
         session_id, series_csv, forearm_ply = spec
-        return session_id, load_playback_data(series_csv, forearm_ply)
+        return session_id, load_playback_data(
+            series_csv,
+            forearm_ply,
+            depth_blocks_dir=depth_blocks_dir_by_session[session_id],
+            session_id=session_id,
+        )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
         sessions: List[Tuple[str, object]] = list(executor.map(_load_one, session_specs))
@@ -166,6 +265,7 @@ def launch_touch_playback_explorer(
     viewer = TouchPlaybackExplorer(
         playback_data=first_data,
         sessions=sessions,
+        depth_weight_alpha=depth_weight_alpha,
     )
     viewer.show()
     app.exec_()
@@ -210,7 +310,7 @@ def launch_single_touch_rf_explorer(
     def _resolve_and_load(item: Tuple[Path, Path]) -> Tuple[str, object]:
         csv_path, database_path = item
         session_id = session_id_from_path(csv_path)
-        session_dir = database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH / session_id
+        session_dir = analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH) / session_id
         npz_path = resolve_single_touch_npz(session_dir, iff_metric)
         forearm_ply_path = resolve_forearm_ply(csv_path.parent, session_id)
         if forearm_ply_path is None:
@@ -240,6 +340,7 @@ def launch_single_touch_rf_explorer(
 
 def launch_touch_population_explorer(
     input_items: List[Tuple[Path, Path]],
+    contact_depth_field: Optional[dict],
     neuron_mode: str = "iff",
     iff_metric: str = "mean",
 ) -> None:
@@ -285,21 +386,32 @@ def launch_touch_population_explorer(
     n = len(session_specs)
     if n == 0:
         raise ValueError("launch_touch_population_explorer: no sessions to display.")
+    depth_blocks_dirs = _depth_blocks_dirs(
+        input_items, contact_depth_field, "launch_touch_population_explorer"
+    )
 
     print(f"[Touch Population] Loading {n} session(s)...")
 
-    def _load_one(spec: Tuple[str, Path, Path]) -> Tuple[str, object]:
-        session_id, series_csv, forearm_ply = spec
-        touch_features_dir = series_csv.parent.parent / 'touch_features'
-        return session_id, load_population_data(series_csv, forearm_ply, touch_features_dir=touch_features_dir)
+    # _resolve_explorer_session_paths returns one spec per input item, in order.
+    load_args = [
+        (spec, analysed_dir(database_path, STIMULUS_EXTRACT_FEATURES))
+        for spec, (_, database_path) in zip(session_specs, input_items, strict=True)
+    ]
+
+    def _load_one(arg: Tuple[Tuple[str, Path, Path], Path]) -> Tuple[str, object]:
+        (session_id, series_csv, forearm_ply), touch_features_dir = arg
+        return session_id, load_population_data(
+            series_csv, forearm_ply, touch_features_dir=touch_features_dir,
+            depth_blocks_dir=depth_blocks_dirs[session_id],
+        )
 
     with ThreadPoolExecutor(max_workers=min(4, n)) as executor:
-        sessions: List[Tuple[str, object]] = list(executor.map(_load_one, session_specs))
+        sessions: List[Tuple[str, object]] = list(executor.map(_load_one, load_args))
 
     # Resolve RF data per session — None if .npz absent, ValueError propagates if corrupt.
     rf_sessions: List[Optional[PopulationRFData]] = []
     for (csv_path, database_path), (session_id, pop_data) in zip(input_items, sessions):
-        session_dir = database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH / session_id
+        session_dir = analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH) / session_id
         try:
             npz_path = resolve_single_touch_npz(session_dir, iff_metric)
         except FileNotFoundError:
@@ -331,6 +443,8 @@ def launch_gallery_viewer(
     combo_name: str,
     clusterer_name: str,
     gesture_type: str | None = None,
+    *,
+    camera_settings_dir: Path,
 ) -> None:
     """Launch the RF cluster gallery viewer for the given combo/clusterer pair.
 
@@ -349,16 +463,36 @@ def launch_gallery_viewer(
         When the cluster group used ``per_type_clustering``, pass the gesture type
         (``"tap"``, ``"stroke_proximal"``, ``"stroke_distal"``) to load the correct
         per-type artifact tree.  ``None`` loads the flat artifact tree.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
     """
     from analysis.receptive_field_mapping.data.rf_gallery_data import load_gallery_data
     from analysis.receptive_field_mapping.gui import RFClusterGalleryViewer
     from PyQt5.QtWidgets import QApplication
 
-    gallery_data = load_gallery_data(output_dir, combo_name, clusterer_name, gesture_type)
+    gallery_data = load_gallery_data(
+        output_dir, combo_name, clusterer_name, gesture_type,
+        camera_settings_dir=camera_settings_dir,
+    )
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFClusterGalleryViewer(gallery_data)
     viewer.show()
     app.exec_()
+
+
+def surface_viewer_npz_path(database_path: Path, iff_metric: str, session_id: str) -> Path:
+    """Grid NPZ the RF Surface Viewer reads: the DEFAULT boundary method's copy.
+
+    Since the per-method fan-out, ``population_response_fields.npz`` is written
+    inside each ``<method>/`` folder (the grids are method-independent). The viewer
+    reads the copy of :data:`DEFAULT_BOUNDARY_METHOD` (``area_curve``).
+    """
+    return boundary_response_fields_npz_path(
+        boundary_session_extract_dir(Path(database_path), iff_metric, session_id),
+        DEFAULT_BOUNDARY_METHOD,
+        session_id,
+    )
 
 
 def launch_rf_surface_viewer(
@@ -369,7 +503,8 @@ def launch_rf_surface_viewer(
     """Launch the RF Surface Viewer for all sessions in input_items.
 
     Resolves the per-session ``_population_response_fields.npz`` produced by
-    ``run_population_response_field_extraction`` and opens the ``RFSurfaceViewer`` window.
+    ``run_population_response_field_extraction`` (the default boundary method's
+    copy, see :func:`surface_viewer_npz_path`) and opens the ``RFSurfaceViewer`` window.
     Raises ``ValueError`` if the NPZ is absent for any session (fail-fast).
     Blocks until the user closes the window.
 
@@ -392,11 +527,7 @@ def launch_rf_surface_viewer(
     sessions: List[Tuple[str, Path]] = []
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
-        npz_path = (
-            database_path / "4_analysed" / SPATIAL_EXTRACT_BOUNDARIES
-            / f"iff_{iff_metric}" / session_id
-            / f"{session_id}_population_response_fields.npz"
-        )
+        npz_path = surface_viewer_npz_path(database_path, iff_metric, session_id)
         if not npz_path.exists():
             raise ValueError(
                 f"launch_rf_surface_viewer: vertex NPZ not found for session "
@@ -419,7 +550,8 @@ def launch_rf_camera_settings_viewer(
 
     Passes session paths to the viewer which loads data on-demand per session.
     Blocks until the user closes the window.
-    Camera settings are saved to 4_analysed/spatial_set_camera/rf_camera_settings.json.
+    Camera settings are saved to
+    ``analysed_dir(database_path, SPATIAL_SET_CAMERA)/rf_camera_settings.json``.
     """
     from analysis.receptive_field_mapping.gui.rf_camera_settings_viewer import RFCameraSettingsViewer
     from PyQt5.QtWidgets import QApplication
@@ -432,7 +564,7 @@ def launch_rf_camera_settings_viewer(
     print(f"[RF Camera Settings] Launching viewer for {n} session(s)...")
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / SPATIAL_SET_CAMERA
+    output_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
 
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = RFCameraSettingsViewer(
@@ -450,10 +582,11 @@ def launch_slim_uv_config_viewer(
     """Launch the SLIM UV per-session config GUI for all sessions in input_items.
 
     For each session, resolves the forearm PLY path, the single-touch RF maps
-    NPZ path, and the per-session ``spatial_slim_uv`` output directory; then
-    opens the ``SlimUvConfigViewer`` window.  Blocks until the user closes
-    the window.  Per-session ``slim_uv_config.yaml`` files are written to
-    ``4_analysed/spatial_slim_uv/<session_id>/`` on "Accept".
+    NPZ path, and the ``spatial_configure_slim_uv`` folder; then opens the
+    ``SlimUvConfigViewer`` window.  Blocks until the user closes the window.
+    Per-session ``slim_uv_config.yaml`` files are written to
+    ``analysed_dir(database_path, SPATIAL_CONFIGURE_SLIM_UV)/<session_id>/``
+    on "Accept".
 
     Parameters
     ----------
@@ -493,10 +626,10 @@ def launch_slim_uv_config_viewer(
         # The SLIM UV config viewer always uses the mean-IFF NPZ — it is a
         # diagnostic display tool and mean is the canonical reference.
         rf_maps_npz = (
-            database_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / single_touch_npz_filename("mean")
         )
-        output_dir = database_path / '4_analysed' / SPATIAL_SLIM_UV
+        output_dir = analysed_dir(database_path, SPATIAL_CONFIGURE_SLIM_UV)
         sessions.append({
             "session_id": session_id,
             "forearm_ply_path": forearm_ply_path,
@@ -513,6 +646,56 @@ def launch_slim_uv_config_viewer(
     )
     viewer.show()
     app.exec_()
+
+
+#: Radial seed keys the ``spatial_tune_rf_contours`` node passes in
+#: ``dag_defaults``. The tuner GUI seeds an un-tuned (session, gesture) from the
+#: ``radial`` method's declared schema defaults
+#: (:func:`~analysis.receptive_field_mapping.data.rf_contour_params_io.defaults_from_boundary_params`),
+#: not from these values.
+CONTOUR_TUNING_RADIAL_SEED_KEYS = (
+    "radial_gauss_sigma",
+    "radial_hess_sigma",
+    "radial_envelope_smooth_sigma",
+)
+
+
+def contour_tuning_boundary_params(dag_defaults: dict) -> BoundaryParams:
+    """Build the stage-level :class:`BoundaryParams` that seed the contour tuner.
+
+    ``BoundaryParams`` no longer carries the radial-detector scalars (they moved
+    onto the ``radial`` method's ``params_schema``) and the tuner seeds them from
+    that schema. The DAG node still lists radial seeds, so each must equal the
+    schema default the GUI actually uses: a differing value would be silently
+    ignored, so it raises instead. ``neuron_mode`` is never read by the tuner; it
+    is a required ``BoundaryParams`` field, not a data fallback.
+    """
+    required = (
+        "iff_metric", "min_overlap_pct", "median_filter_size",
+        *CONTOUR_TUNING_RADIAL_SEED_KEYS,
+    )
+    missing = [k for k in required if k not in dag_defaults]
+    if missing:
+        raise KeyError(f"contour tuning: dag_defaults is missing key(s) {missing}")
+    schema_defaults = {spec.key: spec.default for spec in params_schema_of("radial")}
+    differing = {
+        k: (dag_defaults[k], schema_defaults[k])
+        for k in CONTOUR_TUNING_RADIAL_SEED_KEYS
+        if float(dag_defaults[k]) != float(schema_defaults[k])
+    }
+    if differing:
+        raise ValueError(
+            "contour tuning: the tuner seeds the radial scalars from the 'radial' "
+            "method's schema defaults, but spatial_tune_rf_contours sets other "
+            f"values {{key: (dag, schema)}} = {differing}. Make them equal, or "
+            "change the radial method's ParamSpec defaults."
+        )
+    return BoundaryParams(
+        neuron_mode="iff",
+        min_overlap_pct=dag_defaults["min_overlap_pct"],
+        median_filter_size=dag_defaults["median_filter_size"],
+        iff_metric=dag_defaults["iff_metric"],
+    )
 
 
 def launch_rf_contour_tuning_viewer(
@@ -540,8 +723,9 @@ def launch_rf_contour_tuning_viewer(
         DAG-level defaults.  Required keys: ``iff_metric`` (str) and the five
         global contour parameters (``min_overlap_pct``, ``median_filter_size``,
         ``radial_gauss_sigma``, ``radial_hess_sigma``,
-        ``radial_envelope_smooth_sigma``), used to seed a session/gesture that
-        has no saved JSON.
+        ``radial_envelope_smooth_sigma``). The radial three must equal the
+        ``radial`` schema defaults the GUI seeds from (see
+        :func:`contour_tuning_boundary_params`; raises otherwise).
 
     Raises
     ------
@@ -549,7 +733,6 @@ def launch_rf_contour_tuning_viewer(
         If ``missing_items`` is empty or a session's response-fields NPZ is
         absent (fail-fast — the tuner cannot preview a session without it).
     """
-    from analysis.receptive_field_mapping.data.rf_boundary_types import BoundaryParams
     from analysis.receptive_field_mapping.data.rf_contour_params_io import (
         contour_params_root,
     )
@@ -563,25 +746,13 @@ def launch_rf_contour_tuning_viewer(
         raise ValueError("launch_rf_contour_tuning_viewer: no sessions to display.")
 
     iff_metric = dag_defaults["iff_metric"]
-
-    # Global boundary params used only to seed the five sliders for an un-tuned
-    # (session, gesture).  neuron_mode is irrelevant to contour tuning (never read
-    # by the GUI) — it is a required BoundaryParams field, not a data fallback.
-    boundary_params = BoundaryParams(
-        neuron_mode="iff",
-        min_overlap_pct=dag_defaults["min_overlap_pct"],
-        median_filter_size=dag_defaults["median_filter_size"],
-        radial_gauss_sigma=dag_defaults["radial_gauss_sigma"],
-        radial_hess_sigma=dag_defaults["radial_hess_sigma"],
-        radial_envelope_smooth_sigma=dag_defaults["radial_envelope_smooth_sigma"],
-        iff_metric=iff_metric,
-    )
+    boundary_params = contour_tuning_boundary_params(dag_defaults)
 
     sessions: list[dict] = []
     for csv_path, database_path in missing_items:
         session_id = session_id_from_path(csv_path)
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_BUILD_RESPONSE_FIELDS
+            analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)
             / session_id / f"{session_id}_response_fields.npz"
         )
         if not npz_path.exists():
@@ -606,7 +777,9 @@ def launch_rf_contour_tuning_viewer(
             "forearm_ply_path": forearm_ply_path,
         })
 
-    root = contour_params_root(missing_items[0][1], iff_metric)
+    root = contour_params_root(
+        analysed_dir(missing_items[0][1], SPATIAL_TUNE_RF_CONTOURS), iff_metric,
+    )
 
     print(f"[RF Contour Tuning] Launching viewer for {n} session(s)...")
 
@@ -632,7 +805,8 @@ def launch_stroke_axis_viewer(
     ``spatial_precompute_slim_uv``), then opens the ``RFStrokeAxisViewer`` window.
     Blocks until the user closes the window. Per-session
     ``<session>_stroke_axis.json`` files are written under
-    ``4_analysed/spatial_configure_stroke_axis/<session>/`` on "Validate".
+    ``analysed_dir(database_path, SPATIAL_CONFIGURE_STROKE_AXIS)/<session>/``
+    on "Validate".
 
     Parameters
     ----------
@@ -653,9 +827,6 @@ def launch_stroke_axis_viewer(
         If a session's prepared CSV or SLIM-UV cache is absent (fail-fast — the
         GUI cannot derive the UV motion without them).
     """
-    from analysis.receptive_field_mapping.data.rf_stroke_axis_io import (
-        stroke_axis_root,
-    )
     from analysis.receptive_field_mapping.gui.rf_stroke_axis_viewer import (
         RFStrokeAxisViewer,
     )
@@ -669,7 +840,7 @@ def launch_stroke_axis_viewer(
     for csv_path, database_path in missing_items:
         session_id = session_id_from_path(csv_path)
         prepared_csv = (
-            database_path / "4_analysed" / TOUCH_PREPARE_SESSIONS
+            analysed_dir(database_path, TOUCH_PREPARE_SESSIONS)
             / f"{session_id}_prepared.csv"
         )
         if not prepared_csv.exists():
@@ -678,7 +849,7 @@ def launch_stroke_axis_viewer(
                 f"'{session_id}': {prepared_csv}. Run 'touch_prepare_sessions' first."
             )
         slim_cache_path = (
-            database_path / "4_analysed" / SPATIAL_SLIM_UV
+            analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
             / session_id / f"{session_id}_slim_uv.npz"
         )
         if not slim_cache_path.exists():
@@ -697,7 +868,7 @@ def launch_stroke_axis_viewer(
             "forearm_ply_path": forearm_ply_path,
         })
 
-    root = stroke_axis_root(missing_items[0][1])
+    root = analysed_dir(missing_items[0][1], SPATIAL_CONFIGURE_STROKE_AXIS)
 
     print(f"[Stroke Axis] Launching viewer for {n} session(s)...")
 

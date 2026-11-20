@@ -7,7 +7,7 @@ pca_aspect_ratio, pca_orientation_deg) as a function of the bin center.
 
 Output layout::
 
-    4_analysed/spatial_tuning_rf_metrics/
+    analysed_dir(db, SPATIAL_TUNING_RF_METRICS)/
         spatial_tuning_sentinel.json
         {feature}/
             {gesture_subset}/
@@ -31,12 +31,14 @@ import pandas as pd
 from scipy.interpolate import griddata
 from scipy.spatial import KDTree
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.pipeline.output_dirs import (
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
-    SPATIAL_SLIM_UV,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     STIMULUS_EXTRACT_FEATURES,
     TOUCH_COMPUTE_SERIES,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     GESTURE_TYPES,
@@ -576,7 +578,9 @@ def _load_session_heavy_data(meta: dict, npz_filename: str) -> dict:
     npz_path = meta["npz_path"]
     slim_cache_path = meta["slim_cache_path"]
 
-    pop_data = load_population_data(series_csv_path, forearm_ply_path)
+    pop_data = load_population_data(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=meta["depth_blocks_dir"]
+    )
     n_verts = len(pop_data.forearm_vertices)
     rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_verts)
 
@@ -684,7 +688,7 @@ def run_spatial_tuning(
 
     output_base_dir:
         Root output directory
-        (e.g. ``database_path / '4_analysed' / SPATIAL_TUNING_RF_METRICS``).
+        (e.g. ``analysed_dir(database_path, SPATIAL_TUNING_RF_METRICS)``).
 
     Raises
     ------
@@ -716,7 +720,13 @@ def run_spatial_tuning(
     force_processing: bool = bool(options.get("force_processing", False))
     dot_alpha: float = float(options.get("dot_alpha", 0.7))
     iff_metric: str = str(options.get("iff_metric", "mean"))
-    boundary_method: str = str(options.get("boundary_method", "gradient"))
+    if options.get("boundary_method") is None:
+        raise ValueError(
+            "run_spatial_tuning: 'boundary_method' is required (set "
+            "tasks.spatial_tuning_rf_metrics.options.boundary_method to 'gradient' "
+            "or 'inflection'); there is no default."
+        )
+    boundary_method: str = str(options["boundary_method"])
     compute_per_touch_std: bool = bool(options.get("compute_per_touch_std", True))
     max_workers: int = int(options.get("max_workers", min(4, max(1, (os.cpu_count() or 2) - 1))))
 
@@ -768,7 +778,7 @@ def run_spatial_tuning(
         print(f"[Spatial Tuning] Validating session {session_id}...", flush=True)
 
         series_csv_path = (
-            database_path / "4_analysed" / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f"{session_id}_series_augmented.csv"
         )
         if not series_csv_path.exists():
@@ -784,7 +794,7 @@ def run_spatial_tuning(
             )
 
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / npz_filename
         )
         if not npz_path.exists():
@@ -794,7 +804,7 @@ def run_spatial_tuning(
             )
 
         slim_cache_path = (
-            database_path / "4_analysed" / SPATIAL_SLIM_UV
+            analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
             / session_id / f"{session_id}_slim_uv.npz"
         )
         if not slim_cache_path.exists():
@@ -818,6 +828,11 @@ def run_spatial_tuning(
             "feature_df":       feature_df,
             "series_csv_path":  series_csv_path,
             "forearm_ply_path": forearm_ply_path,
+            # Interpolated contact depth fields; options["contact_depth_field"] is
+            # required (no default: it decides every contact vertex).
+            "depth_blocks_dir": depth_blocks_dir_for(
+                csv_path.parent, options.get("contact_depth_field"), "run_spatial_tuning"
+            ),
             "npz_path":         npz_path,
             "slim_cache_path":  slim_cache_path,
         })

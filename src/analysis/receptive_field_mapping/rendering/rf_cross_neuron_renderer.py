@@ -19,6 +19,9 @@ import numpy as np
 from pathlib import Path
 from scipy import stats
 
+from analysis.receptive_field_mapping.rendering.depth_along_normal_caveat import (
+    add_depth_along_normal_caveat,
+)
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     NEURON_TYPE_COLORS,
     NEURON_TYPE_ORDER,
@@ -222,6 +225,7 @@ def render_cross_neuron_comparison(
 
     ax.set_xlim(-0.6, n_groups - 0.4)
     fig.subplots_adjust(left=0.14, right=0.95, top=0.88, bottom=0.10)
+    add_depth_along_normal_caveat(fig, [ylabel or metric_name])
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)

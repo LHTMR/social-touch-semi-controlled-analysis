@@ -280,7 +280,7 @@ def run_population_rf_grid(
         npz_path = Path(item["npz_path"])
         forearm_ply_path = Path(item["forearm_ply_path"])
         session_id = item["session_id"]
-        touch_features_dir = item.get("touch_features_dir")
+        touch_features_dir = Path(item["touch_features_dir"])
 
         if group_name is not None:
             session_out_dir = output_dir / group_name / session_id
@@ -303,7 +303,16 @@ def run_population_rf_grid(
 
         logger.info("Processing session: %s", session_id)
 
-        pop_data = load_population_data(series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir)
+        if "depth_blocks_dir" not in item:
+            raise ValueError(
+                f"run_population_rf_grid: item for session {session_id!r} has no "
+                f"'depth_blocks_dir' (the blocks directory holding its interpolated "
+                f"contact depth fields)."
+            )
+        pop_data = load_population_data(
+            series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir,
+            depth_blocks_dir=Path(item["depth_blocks_dir"]),
+        )
         n_vertices = len(pop_data.forearm_vertices)
         rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_vertices)
 

@@ -13,18 +13,30 @@ once in the processing layer and never recomputed here.
 
 import json
 import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Mapping
 
 import numpy as np
 
 from analysis.pipeline.output_dirs import (
     SPATIAL_BUILD_RESPONSE_FIELDS,
+    SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
-    SPATIAL_SLIM_UV,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     TOUCH_COMPUTE_SERIES,
+    analysed_dir,
 )
-from analysis.pipeline.shared_constants import single_touch_npz_filename
+from analysis.pipeline.shared_constants import (
+    session_id_from_path,
+    single_touch_npz_filename,
+)
+from analysis.receptive_field_mapping.boundary.contract import (
+    BoundaryContour,
+    LevelContour,
+    validate_contour,
+)
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryInputs,
     BoundaryParams,
@@ -38,9 +50,6 @@ from analysis.receptive_field_mapping.data.rf_data_loader import (
 from analysis.receptive_field_mapping.data.touch_population_data import (
     load_population_data,
     load_population_rf_data,
-)
-from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
-    inflection_boundary_to_dict,
 )
 from analysis.receptive_field_mapping.surface.forearm_slim_uv import (
     load_slim_uv_cache,
@@ -63,6 +72,66 @@ def boundary_sentinel_path(session_output_dir: Path, session_id: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# Per-method boundary output layout
+# ---------------------------------------------------------------------------
+#
+# Each boundary method owns its own subfolder under the session output dir:
+#
+#   <session_output_dir>/<method>/<session_id>_boundary.npz   (per-gesture contours)
+#   <session_output_dir>/<method>/run_metadata.json           (provenance record)
+#
+# Methods never share a file, so running several methods produces non-overlapping
+# trees and re-running one method overwrites only its own folder (idempotent).
+
+def boundary_method_output_dir(session_output_dir: Path, method_name: str) -> Path:
+    return Path(session_output_dir) / method_name
+
+
+def boundary_contour_npz_path(
+    session_output_dir: Path, method_name: str, session_id: str,
+) -> Path:
+    return boundary_method_output_dir(session_output_dir, method_name) / f'{session_id}_boundary.npz'
+
+
+def boundary_run_metadata_path(session_output_dir: Path, method_name: str) -> Path:
+    return boundary_method_output_dir(session_output_dir, method_name) / 'run_metadata.json'
+
+
+def boundary_response_fields_npz_path(
+    session_output_dir: Path, method_name: str, session_id: str,
+) -> Path:
+    """Per-method monolithic grid/heatmap NPZ path.
+
+    Each method's fan-out run writes the grid/heatmap ``population_response_fields``
+    NPZ inside that method's own ``<method>/`` folder (alongside its boundary NPZ).
+    The grids themselves are boundary-method-independent, but the file is written
+    once per method, so a downstream consumer iterating discovered methods reads the
+    copy that lives in the method folder it is currently processing.
+    """
+    return (
+        boundary_method_output_dir(session_output_dir, method_name)
+        / f'{session_id}_population_response_fields.npz'
+    )
+
+
+def boundary_session_extract_dir(
+    database_path: Path, iff_metric: str, session_id: str,
+) -> Path:
+    """Resolve one session's ``spatial_extract_boundaries`` output root.
+
+    ``analysed_dir(<database>, SPATIAL_EXTRACT_BOUNDARIES)/iff_<metric>/<session_id>`` —
+    the directory whose immediate ``<method>/`` subfolders
+    :func:`load_boundary_contours` / :func:`load_boundary_records` enumerate. The
+    single place this path is spelled out, so downstream consumers never hardcode
+    it.
+    """
+    return (
+        analysed_dir(database_path, SPATIAL_EXTRACT_BOUNDARIES)
+        / f'iff_{iff_metric}' / session_id
+    )
+
+
+# ---------------------------------------------------------------------------
 # Input path resolution + existence guards (fail-fast)
 # ---------------------------------------------------------------------------
 
@@ -80,7 +149,7 @@ def resolve_boundary_input_paths(
     npz_filename = single_touch_npz_filename(iff_metric)
 
     series_csv_path = (
-        database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+        analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
         / f'{session_id}_series_augmented.csv'
     )
     if not series_csv_path.exists():
@@ -97,7 +166,7 @@ def resolve_boundary_input_paths(
         )
 
     npz_path = (
-        database_path / '4_analysed' / SPATIAL_MAP_SINGLE_TOUCH
+        analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
         / session_id / npz_filename
     )
     if not npz_path.exists():
@@ -107,7 +176,7 @@ def resolve_boundary_input_paths(
         )
 
     slim_cache_path = (
-        database_path / '4_analysed' / SPATIAL_SLIM_UV
+        analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
         / session_id / f'{session_id}_slim_uv.npz'
     )
     if not slim_cache_path.exists():
@@ -128,14 +197,14 @@ def resolve_response_fields_npz(database_path: Path, session_id: str) -> Path:
     """Resolve the shared param-free response-fields NPZ for one session.
 
     Points at
-    ``<database>/4_analysed/spatial_build_response_fields/<session>/<session>_response_fields.npz``
+    ``analysed_dir(<database>, SPATIAL_BUILD_RESPONSE_FIELDS)/<session>/<session>_response_fields.npz``
     — the single source of truth written by ``spatial_build_response_fields`` and
     consumed by both the RF-contour tuner and the boundary extractor. The path
     carries **no** iff-metric subfolder (the param-free fields are metric-
     independent).
     """
     return (
-        Path(database_path) / '4_analysed' / SPATIAL_BUILD_RESPONSE_FIELDS
+        analysed_dir(database_path, SPATIAL_BUILD_RESPONSE_FIELDS)
         / session_id / f'{session_id}_response_fields.npz'
     )
 
@@ -190,15 +259,20 @@ def load_boundary_inputs(
     session_output_dir: Path,
     sentinel: Path,
     input_paths: List[Path],
+    *,
+    depth_blocks_dir: Path,
 ) -> BoundaryInputs:
     """Load the raw per-session data from resolved ``input_paths``.
 
     ``input_paths`` must be ``[series_csv, forearm_ply, single_touch_npz,
     slim_cache]`` as returned by :func:`resolve_boundary_input_paths`.
+    *depth_blocks_dir* holds the session's interpolated contact depth fields.
     """
     series_csv_path, forearm_ply_path, npz_path, slim_cache_path = input_paths
 
-    pop_data = load_population_data(series_csv_path, forearm_ply_path)
+    pop_data = load_population_data(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=depth_blocks_dir
+    )
     n_verts = len(pop_data.forearm_vertices)
     rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_verts)
 
@@ -224,31 +298,55 @@ def load_boundary_inputs(
 # Persistence: response-fields NPZ
 # ---------------------------------------------------------------------------
 
-def _save_boundary_fields(
-    data_dict: dict,
-    prefix: str,
+# ---------------------------------------------------------------------------
+# Generic per-method boundary contour serialization
+# ---------------------------------------------------------------------------
+#
+# One generic serializer over the frozen BoundaryContour contract (11 geometric
+# fields + their SLIM-UV -> XYZ projections + every entry in the method-blind
+# ``diagnostic_fields`` channel, keyed by field name, NOT by method). This
+# replaces the former per-method ``_save_boundary_fields`` prefix blocks and the
+# three duplicated ``*_to_dict`` serializers — the method is now the *folder*, so
+# per-gesture keys carry only a ``_{gtype}`` suffix and no method prefix.
+
+# The 11 contour scalar metrics persisted verbatim (float64), suffixed by gesture.
+_CONTOUR_SCALAR_FIELDS = (
+    'area_uv',
+    'perimeter_uv',
+    'circularity',
+    'pca_major_uv',
+    'pca_minor_uv',
+    'pca_orientation_deg',
+    'mean_iff_on_contour',
+    'iff_at_centroid',
+)
+
+
+def _serialize_contour(
+    contour: BoundaryContour,
     gtype: str,
-    boundary,
     forearm_uv: np.ndarray,
     forearm_faces: np.ndarray,
     forearm_V: np.ndarray,
-) -> None:
-    data_dict[f'{prefix}_contour_uv_{gtype}'] = boundary.contour_uv.astype(np.float64)
-    data_dict[f'{prefix}_centroid_uv_{gtype}'] = np.array(boundary.centroid_uv, dtype=np.float64)
-    data_dict[f'{prefix}_peak_uv_{gtype}'] = np.array(boundary.peak_uv, dtype=np.float64)
-    data_dict[f'{prefix}_perimeter_uv_{gtype}'] = np.float64(boundary.perimeter_uv)
-    data_dict[f'{prefix}_area_uv_{gtype}'] = np.float64(boundary.area_uv)
-    data_dict[f'{prefix}_circularity_{gtype}'] = np.float64(boundary.circularity)
-    data_dict[f'{prefix}_pca_major_uv_{gtype}'] = np.float64(boundary.pca_major_uv)
-    data_dict[f'{prefix}_pca_minor_uv_{gtype}'] = np.float64(boundary.pca_minor_uv)
-    data_dict[f'{prefix}_pca_orientation_deg_{gtype}'] = np.float64(boundary.pca_orientation_deg)
-    data_dict[f'{prefix}_mean_iff_on_contour_{gtype}'] = np.float64(boundary.mean_iff_on_contour)
-    data_dict[f'{prefix}_iff_at_centroid_{gtype}'] = np.float64(boundary.iff_at_centroid)
+) -> dict:
+    """Serialize one :class:`BoundaryContour` to ``{key}_{gtype}`` NPZ entries.
+
+    Emits the 11 geometric fields, their XYZ projections (via
+    :func:`uv_points_to_xyz`), and every ``diagnostic_fields`` array (each keyed
+    ``diagnostic_{name}_{gtype}`` with a ``diagnostic_names_{gtype}`` index) so the
+    channel round-trips without the IO layer knowing which method produced it.
+    """
+    out: dict = {}
+    out[f'contour_uv_{gtype}'] = contour.contour_uv.astype(np.float64)
+    out[f'centroid_uv_{gtype}'] = np.array(contour.centroid_uv, dtype=np.float64)
+    out[f'peak_uv_{gtype}'] = np.array(contour.peak_uv, dtype=np.float64)
+    for name in _CONTOUR_SCALAR_FIELDS:
+        out[f'{name}_{gtype}'] = np.float64(getattr(contour, name))
 
     contour_xyz = uv_points_to_xyz(
-        boundary.contour_uv, forearm_uv, forearm_faces, forearm_V,
+        contour.contour_uv, forearm_uv, forearm_faces, forearm_V,
     )
-    centroid_uv_arr = np.array(boundary.centroid_uv, dtype=np.float64).reshape(1, 2)
+    centroid_uv_arr = np.array(contour.centroid_uv, dtype=np.float64).reshape(1, 2)
     centroid_xyz = uv_points_to_xyz(
         centroid_uv_arr, forearm_uv, forearm_faces, forearm_V,
     )[0]
@@ -269,27 +367,452 @@ def _save_boundary_fields(
     ])
     area_xyz_mm2 = 0.5 * float(np.sum(np.linalg.norm(cross_vecs, axis=1)))
 
-    peak_uv_arr = np.array(boundary.peak_uv, dtype=np.float64).reshape(1, 2)
+    peak_uv_arr = np.array(contour.peak_uv, dtype=np.float64).reshape(1, 2)
     peak_xyz = uv_points_to_xyz(
         peak_uv_arr, forearm_uv, forearm_faces, forearm_V,
     )[0]
 
-    data_dict[f'{prefix}_contour_xyz_{gtype}'] = contour_xyz.astype(np.float64)
-    data_dict[f'{prefix}_centroid_xyz_{gtype}'] = centroid_xyz.astype(np.float64)
-    data_dict[f'{prefix}_peak_xyz_{gtype}'] = peak_xyz.astype(np.float64)
-    data_dict[f'{prefix}_perimeter_xyz_mm_{gtype}'] = np.float64(perimeter_xyz_mm)
-    data_dict[f'{prefix}_area_xyz_mm2_{gtype}'] = np.float64(area_xyz_mm2)
+    out[f'contour_xyz_{gtype}'] = contour_xyz.astype(np.float64)
+    out[f'centroid_xyz_{gtype}'] = centroid_xyz.astype(np.float64)
+    out[f'peak_xyz_{gtype}'] = peak_xyz.astype(np.float64)
+    out[f'perimeter_xyz_mm_{gtype}'] = np.float64(perimeter_xyz_mm)
+    out[f'area_xyz_mm2_{gtype}'] = np.float64(area_xyz_mm2)
+
+    diag_names = sorted(contour.diagnostic_fields.keys())
+    out[f'diagnostic_names_{gtype}'] = np.array(diag_names, dtype=object)
+    for name in diag_names:
+        out[f'diagnostic_{name}_{gtype}'] = np.asarray(contour.diagnostic_fields[name])
+
+    if contour.levels:
+        out.update(_serialize_levels(contour, gtype))
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Nested levels (multi-level methods)
+# ---------------------------------------------------------------------------
+#
+# A contour that carries ``levels`` is recorded by the presence of
+# ``level_names_{gtype}`` (ordered inner -> outer) and ``primary_level_{gtype}``;
+# single-level contours write no level key (like a gesture without a contour is
+# recorded by omission). Per level L:
+#   level_{L}_contour_uv / _centroid_uv / _peak_uv / _<scalar>_{gtype}  geometry
+#   level_{L}_mask_{gtype}                (R, C) bool
+#   level_{L}_value_{gtype}               iso-value
+#   level_{L}_censored_{gtype}            bool
+#   level_{L}_censored_vertices_{gtype}   (N,) bool
+#   level_{L}_plateau_shape_{gtype}       'flat' | 'cone'
+#   level_{L}_islands_uv_{gtype}          (sum M_i, 2) concatenated island polygons
+#   level_{L}_islands_offsets_{gtype}     (n_islands + 1,) int64 row offsets
+#   level_{L}_islands_censored_vertices_{gtype}  (sum M_i,) bool
+
+def _serialize_levels(contour: BoundaryContour, gtype: str) -> dict:
+    out: dict = {
+        f'level_names_{gtype}': np.array(list(contour.levels.keys()), dtype=object),
+        f'primary_level_{gtype}': np.array(contour.primary_level, dtype=object),
+    }
+    for name, lv in contour.levels.items():
+        pre = f'level_{name}_'
+        out[f'{pre}contour_uv_{gtype}'] = lv.contour_uv.astype(np.float64)
+        out[f'{pre}centroid_uv_{gtype}'] = np.array(lv.centroid_uv, dtype=np.float64)
+        out[f'{pre}peak_uv_{gtype}'] = np.array(lv.peak_uv, dtype=np.float64)
+        for field_name in _CONTOUR_SCALAR_FIELDS:
+            out[f'{pre}{field_name}_{gtype}'] = np.float64(getattr(lv, field_name))
+        out[f'{pre}mask_{gtype}'] = lv.mask.astype(bool)
+        out[f'{pre}value_{gtype}'] = np.float64(lv.level_value)
+        out[f'{pre}censored_{gtype}'] = np.bool_(lv.censored)
+        out[f'{pre}censored_vertices_{gtype}'] = lv.censored_vertices.astype(bool)
+        out[f'{pre}plateau_shape_{gtype}'] = np.array(lv.plateau_shape, dtype=object)
+        sizes = [isl.shape[0] for isl in lv.islands_uv]
+        out[f'{pre}islands_offsets_{gtype}'] = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        out[f'{pre}islands_uv_{gtype}'] = (
+            np.vstack(lv.islands_uv).astype(np.float64) if sizes else np.zeros((0, 2))
+        )
+        out[f'{pre}islands_censored_vertices_{gtype}'] = (
+            np.concatenate(lv.islands_censored_vertices).astype(bool) if sizes
+            else np.zeros(0, dtype=bool)
+        )
+    return out
+
+
+def _deserialize_levels(data, gtype: str) -> tuple[dict, str | None]:
+    """Inverse of :func:`_serialize_levels`; ``({}, None)`` when no level key exists."""
+    if f'level_names_{gtype}' not in data:
+        return {}, None
+    levels: dict = {}
+    for name in (str(n) for n in data[f'level_names_{gtype}']):
+        pre = f'level_{name}_'
+        offsets = np.asarray(data[f'{pre}islands_offsets_{gtype}'], dtype=np.int64)
+        isl_uv = np.asarray(data[f'{pre}islands_uv_{gtype}'], dtype=np.float64)
+        isl_cv = np.asarray(data[f'{pre}islands_censored_vertices_{gtype}'], dtype=bool)
+        if offsets[0] != 0 or offsets[-1] != isl_uv.shape[0] or isl_cv.shape[0] != isl_uv.shape[0]:
+            raise ValueError(f"level {name!r} ({gtype}): malformed island offsets")
+        levels[name] = LevelContour(
+            contour_uv=np.asarray(data[f'{pre}contour_uv_{gtype}'], dtype=np.float64),
+            centroid_uv=tuple(np.asarray(data[f'{pre}centroid_uv_{gtype}'], dtype=np.float64).tolist()),
+            peak_uv=tuple(np.asarray(data[f'{pre}peak_uv_{gtype}'], dtype=np.float64).tolist()),
+            **{f: float(data[f'{pre}{f}_{gtype}']) for f in _CONTOUR_SCALAR_FIELDS},
+            mask=np.asarray(data[f'{pre}mask_{gtype}'], dtype=bool),
+            level_value=float(data[f'{pre}value_{gtype}']),
+            censored=bool(data[f'{pre}censored_{gtype}']),
+            censored_vertices=np.asarray(data[f'{pre}censored_vertices_{gtype}'], dtype=bool),
+            plateau_shape=str(data[f'{pre}plateau_shape_{gtype}']),
+            islands_uv=tuple(isl_uv[a:b] for a, b in zip(offsets[:-1], offsets[1:])),
+            islands_censored_vertices=tuple(isl_cv[a:b] for a, b in zip(offsets[:-1], offsets[1:])),
+        )
+    return levels, str(data[f'primary_level_{gtype}'])
+
+
+def _deserialize_contour(data, gtype: str, method_name: str) -> BoundaryContour:
+    """Rebuild a validated :class:`BoundaryContour` from ``{key}_{gtype}`` entries.
+
+    Inverse of :func:`_serialize_contour` for the 11 geometric fields + the
+    diagnostic channel (the XYZ projections are on-disk extras for downstream, not
+    part of the contract). Fail-fast: any missing key raises ``KeyError`` and the
+    result is passed through :func:`validate_contour`.
+    """
+    diag_names = [str(n) for n in data[f'diagnostic_names_{gtype}']]
+    levels, primary_level = _deserialize_levels(data, gtype)
+    contour = BoundaryContour(
+        contour_uv=np.asarray(data[f'contour_uv_{gtype}'], dtype=np.float64),
+        area_uv=float(data[f'area_uv_{gtype}']),
+        perimeter_uv=float(data[f'perimeter_uv_{gtype}']),
+        circularity=float(data[f'circularity_{gtype}']),
+        centroid_uv=tuple(
+            np.asarray(data[f'centroid_uv_{gtype}'], dtype=np.float64).tolist()
+        ),
+        peak_uv=tuple(
+            np.asarray(data[f'peak_uv_{gtype}'], dtype=np.float64).tolist()
+        ),
+        pca_major_uv=float(data[f'pca_major_uv_{gtype}']),
+        pca_minor_uv=float(data[f'pca_minor_uv_{gtype}']),
+        pca_orientation_deg=float(data[f'pca_orientation_deg_{gtype}']),
+        mean_iff_on_contour=float(data[f'mean_iff_on_contour_{gtype}']),
+        iff_at_centroid=float(data[f'iff_at_centroid_{gtype}']),
+        method_name=method_name,
+        diagnostic_fields={
+            name: np.asarray(data[f'diagnostic_{name}_{gtype}'])
+            for name in diag_names
+        },
+        levels=levels,
+        primary_level=primary_level,
+    )
+    return validate_contour(contour)
+
+
+def save_boundary_contours_npz(
+    contours_by_gesture: Mapping[str, BoundaryContour | None],
+    *,
+    method_name: str,
+    session_output_dir: Path,
+    session_id: str,
+    forearm_uv: np.ndarray,
+    forearm_faces: np.ndarray,
+    forearm_V: np.ndarray,
+    config_snapshot: Mapping,
+) -> Path:
+    """Persist one method's per-gesture contours to its own ``<method>/`` folder.
+
+    Writes ``<session_output_dir>/<method>/<session_id>_boundary.npz`` (the whole
+    file is rewritten each call — overwrite, never append, so a re-run leaves no
+    stale per-gesture keys) plus a ``run_metadata.json`` provenance record (method
+    name, session id, UTC timestamp, gesture list, config snapshot). Gestures whose
+    contour is ``None`` (no boundary found) are recorded by omission — only the
+    gestures that produced a contour are serialized and listed in ``gesture_types``.
+    Each serialized contour is validated (fail-fast) before writing.
+    """
+    method_dir = boundary_method_output_dir(session_output_dir, method_name)
+    method_dir.mkdir(parents=True, exist_ok=True)
+
+    present = [g for g, contour in contours_by_gesture.items() if contour is not None]
+
+    data_dict: dict = {
+        'method_name': np.array(method_name, dtype=object),
+        'session_id': np.array(session_id, dtype=object),
+        'gesture_types': np.array(present, dtype=object),
+    }
+    for gtype in present:
+        contour = validate_contour(contours_by_gesture[gtype])
+        data_dict.update(
+            _serialize_contour(contour, gtype, forearm_uv, forearm_faces, forearm_V)
+        )
+
+    npz_path = boundary_contour_npz_path(session_output_dir, method_name, session_id)
+    np.savez(npz_path, **data_dict)
+
+    metadata = {
+        'method_name': method_name,
+        'session_id': session_id,
+        'created_at': datetime.now(timezone.utc).isoformat(),
+        'gesture_types': present,
+        'n_contours': len(present),
+        'config': dict(config_snapshot),
+    }
+    with open(boundary_run_metadata_path(session_output_dir, method_name), 'w', encoding='utf-8') as f:
+        json.dump(metadata, f, indent=2)
+
+    logger.info(
+        "[Population Response Fields] %s: saved %d %s contour(s) → %s",
+        session_id, len(present), method_name, npz_path.parent.name + '/' + npz_path.name,
+    )
+    return npz_path
+
+
+@dataclass(frozen=True)
+class LoadedBoundary:
+    """One discovered per-gesture boundary: the contract plus its XYZ projections.
+
+    :attr:`contour` is the validated, method-blind :class:`BoundaryContour` (the 11
+    geometric fields + provenance + diagnostic channel). The remaining fields are
+    the SLIM-UV -> XYZ projections written alongside it by :func:`_serialize_contour`
+    (true-surface metrics downstream consumers need but which are *not* part of the
+    abstract contract): the projected polygon/centroid/peak plus the 3D perimeter
+    (mm) and 3D surface area (mm^2). Loaded from disk rather than recomputed so the
+    written value stays the single source of truth.
+    """
+
+    contour: BoundaryContour
+    contour_xyz: np.ndarray
+    centroid_xyz: np.ndarray
+    peak_xyz: np.ndarray
+    perimeter_xyz_mm: float
+    area_xyz_mm2: float
+
+
+def _deserialize_record(data, gtype: str, method_name: str) -> LoadedBoundary:
+    """Rebuild a :class:`LoadedBoundary` (contract + XYZ projections) for ``gtype``.
+
+    Superset of :func:`_deserialize_contour`: also reads the on-disk XYZ-projection
+    keys emitted by :func:`_serialize_contour`. Fail-fast: any missing key raises
+    ``KeyError``.
+    """
+    return LoadedBoundary(
+        contour=_deserialize_contour(data, gtype, method_name),
+        contour_xyz=np.asarray(data[f'contour_xyz_{gtype}'], dtype=np.float64),
+        centroid_xyz=np.asarray(data[f'centroid_xyz_{gtype}'], dtype=np.float64),
+        peak_xyz=np.asarray(data[f'peak_xyz_{gtype}'], dtype=np.float64),
+        perimeter_xyz_mm=float(data[f'perimeter_xyz_mm_{gtype}']),
+        area_xyz_mm2=float(data[f'area_xyz_mm2_{gtype}']),
+    )
+
+
+def load_boundary_records(session_output_dir: Path) -> dict[str, dict[str, LoadedBoundary]]:
+    """Discover ``<method>/`` folders for a session and load their boundary records.
+
+    Enumerates the immediate subdirectories of ``session_output_dir``; a directory
+    is a boundary-method folder iff it contains a ``*_boundary.npz``. Each such
+    folder is loaded into ``{gtype: LoadedBoundary}`` (the contract contour plus its
+    XYZ projections), keyed by the folder's method name, returning
+    ``{method_name: {gtype: LoadedBoundary}}``.
+
+    This is the discovery entry point for downstream consumers, which loop over the
+    returned methods with identical logic (no branch on method identity) and emit
+    per-method sub-outputs. Gestures whose contour was ``None`` (no boundary found)
+    are absent from the inner mapping, so ``gtype in records[method]`` is the
+    capability check that replaces the old ``boundary_contour_uv_<gtype> in npz``.
+
+    Fail-fast on a malformed/partial method folder: a boundary NPZ without its
+    ``run_metadata.json`` sidecar, more than one ``*_boundary.npz`` in a folder, a
+    folder name that disagrees with the NPZ's stored ``method_name``, or a
+    duplicate method all raise.
+    """
+    session_output_dir = Path(session_output_dir)
+    if not session_output_dir.exists():
+        raise FileNotFoundError(
+            f"load_boundary_records: session output dir not found: {session_output_dir}"
+        )
+
+    discovered: dict[str, dict[str, LoadedBoundary]] = {}
+    for subdir in sorted(p for p in session_output_dir.iterdir() if p.is_dir()):
+        npz_files = sorted(subdir.glob('*_boundary.npz'))
+        if not npz_files:
+            continue  # not a method folder (e.g. aggregated/, inspection/)
+        if len(npz_files) != 1:
+            raise ValueError(
+                f"load_boundary_records: method folder {subdir} contains "
+                f"{len(npz_files)} '*_boundary.npz' files; expected exactly one."
+            )
+        metadata_path = boundary_run_metadata_path(session_output_dir, subdir.name)
+        if not metadata_path.exists():
+            raise FileNotFoundError(
+                f"load_boundary_records: method folder {subdir} has a boundary NPZ "
+                f"but no run_metadata.json (partial/corrupt output): {metadata_path}"
+            )
+
+        with np.load(npz_files[0], allow_pickle=True) as data:
+            method_name = str(data['method_name'])
+            if method_name != subdir.name:
+                raise ValueError(
+                    f"load_boundary_records: folder name {subdir.name!r} disagrees "
+                    f"with stored method_name {method_name!r} in {npz_files[0]}"
+                )
+            gtypes = [str(g) for g in data['gesture_types']]
+            records = {
+                gtype: _deserialize_record(data, gtype, method_name)
+                for gtype in gtypes
+            }
+
+        if method_name in discovered:
+            raise ValueError(
+                f"load_boundary_records: duplicate boundary method {method_name!r} "
+                f"discovered under {session_output_dir}"
+            )
+        discovered[method_name] = records
+
+    return discovered
+
+
+class BoundaryNpzView:
+    """Read-only ``np.load``-like view: a method's boundary geometry + its grid NPZ.
+
+    Wraps the per-method monolithic grid/heatmap NPZ (``grid_*`` / ``heatmap_*`` /
+    ``forearm_*`` / ``n_touches_*`` / ``boundary_method`` / …) and re-exposes the
+    discovered :class:`LoadedBoundary` geometry under the **legacy** ``boundary_*``
+    key names the comparison consumers already read (``boundary_contour_uv_<gtype>``,
+    ``boundary_centroid_uv_<gtype>``, ``boundary_area_xyz_mm2_<gtype>``, …). This lets
+    each consumer keep its existing per-gesture logic while sourcing geometry from
+    the method-blind contract instead of the monolithic NPZ (which no longer carries
+    it). The *same* view wraps every method — there is no branch on method identity.
+
+    Presence semantics match the old NPZ exactly: a ``boundary_*_<gtype>`` key exists
+    iff that gesture produced a contour (i.e. ``<gtype>`` is in the method's records),
+    so ``f'boundary_contour_uv_{gtype}' in view`` is the capability check that
+    replaced ``... in npz``.
+    """
+
+    def __init__(self, grids_npz, method_records: Mapping[str, "LoadedBoundary"]):
+        self._npz = grids_npz
+        self._bkeys: dict[str, np.ndarray] = {}
+        for gtype, record in method_records.items():
+            c = record.contour
+            self._bkeys[f'boundary_contour_uv_{gtype}'] = np.asarray(c.contour_uv, dtype=np.float64)
+            self._bkeys[f'boundary_centroid_uv_{gtype}'] = np.asarray(c.centroid_uv, dtype=np.float64)
+            self._bkeys[f'boundary_peak_uv_{gtype}'] = np.asarray(c.peak_uv, dtype=np.float64)
+            self._bkeys[f'boundary_area_uv_{gtype}'] = np.float64(c.area_uv)
+            self._bkeys[f'boundary_perimeter_uv_{gtype}'] = np.float64(c.perimeter_uv)
+            self._bkeys[f'boundary_circularity_{gtype}'] = np.float64(c.circularity)
+            self._bkeys[f'boundary_pca_major_uv_{gtype}'] = np.float64(c.pca_major_uv)
+            self._bkeys[f'boundary_pca_minor_uv_{gtype}'] = np.float64(c.pca_minor_uv)
+            self._bkeys[f'boundary_pca_orientation_deg_{gtype}'] = np.float64(c.pca_orientation_deg)
+            self._bkeys[f'boundary_mean_iff_on_contour_{gtype}'] = np.float64(c.mean_iff_on_contour)
+            self._bkeys[f'boundary_iff_at_centroid_{gtype}'] = np.float64(c.iff_at_centroid)
+            self._bkeys[f'boundary_area_xyz_mm2_{gtype}'] = np.float64(record.area_xyz_mm2)
+            self._bkeys[f'boundary_perimeter_xyz_mm_{gtype}'] = np.float64(record.perimeter_xyz_mm)
+            self._bkeys[f'boundary_centroid_xyz_{gtype}'] = np.asarray(record.centroid_xyz, dtype=np.float64)
+            self._bkeys[f'boundary_peak_xyz_{gtype}'] = np.asarray(record.peak_xyz, dtype=np.float64)
+            self._bkeys[f'boundary_contour_xyz_{gtype}'] = np.asarray(record.contour_xyz, dtype=np.float64)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._bkeys or key in self._npz
+
+    def __getitem__(self, key: str):
+        if key in self._bkeys:
+            return self._bkeys[key]
+        return self._npz[key]
+
+    @property
+    def files(self) -> list[str]:
+        return list(self._npz.files) + list(self._bkeys.keys())
+
+
+def discover_boundary_methods(
+    session_configs: List[tuple],
+    iff_metric: str,
+) -> tuple[dict[str, dict[str, dict[str, "LoadedBoundary"]]], list[str]]:
+    """Load every session's boundary records once; return them + the sorted methods.
+
+    Shared discovery entry point for the cross-session comparison consumers. Returns
+    ``(records_by_session, methods)`` where ``records_by_session`` maps
+    ``session_id -> {method: {gtype: LoadedBoundary}}`` (each session read exactly
+    once, reused by the per-method passes) and ``methods`` is the sorted union of the
+    method names discovered across all sessions. Fail-fast: raises ``ValueError`` if
+    no method folder exists under any session.
+    """
+    records_by_session: dict[str, dict] = {}
+    method_names: set[str] = set()
+    for csv_path, db_path in session_configs:
+        session_id = session_id_from_path(Path(csv_path))
+        session_dir = boundary_session_extract_dir(Path(db_path), iff_metric, session_id)
+        records = load_boundary_records(session_dir)
+        records_by_session[session_id] = records
+        method_names.update(records.keys())
+    if not method_names:
+        raise ValueError(
+            f"discover_boundary_methods: no boundary methods discovered across "
+            f"{len(session_configs)} session(s) for iff_metric={iff_metric!r} — run "
+            f"spatial_extract_boundaries first."
+        )
+    return records_by_session, sorted(method_names)
+
+
+def load_boundary_npz_view(
+    session_output_dir: Path,
+    method_name: str,
+    session_id: str,
+    method_records: Mapping[str, "LoadedBoundary"],
+) -> BoundaryNpzView:
+    """Build a :class:`BoundaryNpzView` for one (session, method).
+
+    Loads that method's per-method grid/heatmap NPZ and wraps it together with the
+    already-discovered ``method_records`` (``{gtype: LoadedBoundary}``). Fail-fast:
+    raises ``FileNotFoundError`` if the grid NPZ is missing.
+    """
+    npz_path = boundary_response_fields_npz_path(session_output_dir, method_name, session_id)
+    if not npz_path.exists():
+        raise FileNotFoundError(
+            f"load_boundary_npz_view: grid NPZ not found for method {method_name!r}: "
+            f"{npz_path}"
+        )
+    grids_npz = np.load(npz_path, allow_pickle=True)
+    return BoundaryNpzView(grids_npz, method_records)
+
+
+def load_boundary_contours(session_output_dir: Path) -> dict[str, dict[str, BoundaryContour]]:
+    """Discover ``<method>/`` folders and load their contract contours.
+
+    Thin projection over :func:`load_boundary_records`: returns
+    ``{method_name: {gtype: BoundaryContour}}`` (the contract only, without the XYZ
+    projections). Consumers needing the true-surface XYZ metrics call
+    :func:`load_boundary_records` instead.
+    """
+    return {
+        method_name: {
+            gtype: record.contour for gtype, record in records.items()
+        }
+        for method_name, records in load_boundary_records(session_output_dir).items()
+    }
 
 
 def save_boundary_outputs_npz(
     prepared: PreparedBoundaryData,
     results: BoundaryResults,
     params: BoundaryParams,
+    *,
+    session_output_dir: Path,
 ) -> Path:
-    """Persist ``{session_id}_population_response_fields.npz``.
+    """Persist the session's grid/heatmap NPZ + one ``<method>/`` folder per method.
 
-    Derived arrays (``smoothed`` / ``laplacian`` / ``gradient_mag`` / radial
-    ``lmax``) are taken from *results*; nothing is recomputed here.
+    Writes two kinds of output:
+
+    * the monolithic ``{session_id}_population_response_fields.npz`` carrying the
+      *non-boundary* per-session arrays (thresholded heatmaps, interpolation grids,
+      PCA alignment, SLIM vertex colours) plus the active ``boundary_method`` /
+      ``inflection_sigma`` scalars — boundary contours are **no longer** written
+      here (they moved to per-method folders); and
+    * one ``<method>/<session_id>_boundary.npz`` (+ ``run_metadata.json``) per
+      method present in ``results.boundaries`` via
+      :func:`save_boundary_contours_npz`.
+
+    ``prepared.output_dir`` is the *per-method* run directory (``<session>/<method>``
+    under the fan-out flow) — the monolithic NPZ + figures live there.
+    ``session_output_dir`` is the session root (``<session>``); the per-method
+    boundary contour folder is built under it (``<session>/<method>/``) so the
+    discovery reader (:func:`load_boundary_contours`), which enumerates
+    ``<session>/*/``, finds every method's contours regardless of which method the
+    current run computed.
+
+    Returns the monolithic NPZ path (used as the session's ``vertex_data_npz``).
     """
     session_id = prepared.session_id
     forearm_uv = prepared.forearm_uv
@@ -324,42 +847,6 @@ def save_boundary_outputs_npz(
         data_dict[f'grid_v_{gtype}'] = grid_v.astype(np.float64)
         data_dict[f'grid_z_{gtype}'] = grid_z.astype(np.float64)
 
-        if inflection_sigma is not None:
-            data_dict[f'smoothed_{gtype}'] = results.per_gesture_smoothed[gtype].astype(np.float64)
-            data_dict[f'laplacian_{gtype}'] = results.per_gesture_laplacian[gtype].astype(np.float64)
-
-        boundary = results.gesture_boundaries.get(gtype)
-        if boundary is not None:
-            _save_boundary_fields(data_dict, 'boundary', gtype, boundary,
-                                  forearm_uv, forearm_faces, forearm_V)
-
-    # ---- Inflection boundary (explicit prefix) ----
-    if results.gesture_inflection_boundaries:
-        for gtype in prepared.results.keys():
-            infl_boundary = results.gesture_inflection_boundaries.get(gtype)
-            if infl_boundary is not None:
-                _save_boundary_fields(data_dict, 'inflection', gtype, infl_boundary,
-                                      forearm_uv, forearm_faces, forearm_V)
-
-    # ---- Gradient ridge boundary ----
-    if results.gesture_gradient_boundaries:
-        for gtype in prepared.results.keys():
-            grad_boundary = results.gesture_gradient_boundaries.get(gtype)
-            if inflection_sigma is not None and f'smoothed_{gtype}' in data_dict:
-                data_dict[f'gradient_mag_{gtype}'] = results.per_gesture_gradient_mag[gtype].astype(np.float64)
-            if grad_boundary is not None:
-                _save_boundary_fields(data_dict, 'gradient', gtype, grad_boundary,
-                                      forearm_uv, forearm_faces, forearm_V)
-
-    # ---- Radial foot (snapped) boundary ----
-    if results.gesture_radial_boundaries:
-        for gtype in prepared.results.keys():
-            rb = results.gesture_radial_boundaries.get(gtype)
-            if rb is not None:
-                data_dict[f'radial_lmax_{gtype}'] = rb.lmax.astype(np.float64)
-                _save_boundary_fields(data_dict, 'radial', gtype, rb,
-                                      forearm_uv, forearm_faces, forearm_V)
-
     data_dict['alignment_center_uv'] = prepared.alignment_center.astype(np.float64)
     data_dict['alignment_rotation_matrix'] = prepared.alignment_rotation_matrix.astype(np.float64)
     data_dict['alignment_rotation_deg'] = np.float64(prepared.alignment_angle_deg)
@@ -369,6 +856,30 @@ def save_boundary_outputs_npz(
 
     np.savez(npz_path, **data_dict)
     logger.info("[Population Response Fields] %s: saved response fields NPZ → %s", session_id, npz_path.name)
+
+    # ---- Per-method boundary folders (one <method>/ tree per computed method) ----
+    config_snapshot = {
+        'neuron_mode': params.neuron_mode,
+        'min_overlap_pct': float(prepared.min_overlap_pct),
+        'iff_metric': params.iff_metric,
+        'inflection_sigma': (
+            float(inflection_sigma) if inflection_sigma is not None else None
+        ),
+        'flip_u': bool(prepared.flip_u),
+        'boundary_method': params.boundary_method,
+    }
+    for method_name, contours_by_gesture in results.boundaries.items():
+        save_boundary_contours_npz(
+            contours_by_gesture,
+            method_name=method_name,
+            session_output_dir=session_output_dir,
+            session_id=session_id,
+            forearm_uv=forearm_uv,
+            forearm_faces=forearm_faces,
+            forearm_V=forearm_V,
+            config_snapshot=config_snapshot,
+        )
+
     return npz_path
 
 
@@ -380,21 +891,20 @@ def write_boundary_sentinel(
     sentinel: Path,
     session_id: str,
     produced: List[Path],
-    inflection_boundaries: dict | None = None,
     vertex_data_npz: Path | None = None,
 ) -> None:
-    serialized_boundaries = {}
-    if inflection_boundaries:
-        for gtype, b in inflection_boundaries.items():
-            serialized_boundaries[gtype] = inflection_boundary_to_dict(b) if b is not None else None
+    """Write the stage's done-marker JSON (PNG manifest + vertex-data NPZ path).
 
+    The boundary geometry itself lives in the per-method ``<method>/`` NPZ folders
+    (and in the monolithic grid NPZ referenced by ``vertex_data_npz``), so the
+    sentinel no longer embeds serialized boundary dicts — the former
+    ``inflection_boundaries`` payload was write-only (never read) and is dropped.
+    """
     data = {
         'session_id': session_id,
         'n_pngs': len(produced),
         'pngs': [str(p) for p in produced],
     }
-    if serialized_boundaries:
-        data['inflection_boundaries'] = serialized_boundaries
     if vertex_data_npz is not None:
         data['vertex_data_npz'] = str(vertex_data_npz)
 

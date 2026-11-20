@@ -25,8 +25,7 @@ from tqdm import tqdm
 from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .feature_extraction import get_feature_extractor, AGGREGATION_NAMES
 from .pipeline_shared import SHARED_COLUMNS, _TqdmLineWrapper, filter_enabled_profiles, session_id_from_path
-from .preparation.interpolation import interpolate_touch_columns
-from .representation.feature_characterization.statistical import _EXCLUDE_FROM_AGGREGATION
+from .non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 from analysis.pipeline.shared_constants import TOUCH_ID_COLS, NERVE_SPIKE_COL
 
 # Backward-compat alias — use TOUCH_ID_COLS from analysis.pipeline.shared_constants directly.
@@ -103,16 +102,28 @@ def run_feature_extraction(
     Parameters
     ----------
     input_items
-        List of (aggregated_session_csv, database_root_path) tuples.
+        List of (aggregated_session_csv, database_root_path) tuples. The
+        aggregated CSV path only identifies the session and names the outputs;
+        its rows are never read. Per-session data comes from
+        ``<series_dir>/<session>_series_augmented.csv`` or, failing that,
+        ``<preparation_dir>/<session>_prepared.csv``.
     features
         Dict mapping feature_name -> feature_config. Supports both the new
         ``features`` format and the old ``extraction_profiles`` format
         (backward-compat translation is applied automatically).
     output_dir
         Root directory for extraction outputs
-        (e.g. ``database / '4_analysed' / 'unified_touches'``).
+        (e.g. ``analysed_dir(database, STIMULUS_EXTRACT_FEATURES)``).
     force
         Override idempotency checks.
+    series_dir, preparation_dir
+        Output folders of ``touch_compute_series`` and ``touch_prepare_sessions``.
+
+    Raises
+    ------
+    FileNotFoundError
+        When, for a session, neither the series-augmented nor the prepared CSV
+        exists (see :func:`_resolve_source_file`).
 
     Returns
     -------
@@ -185,16 +196,7 @@ def _extract_session(
     results: dict[str, Path] = {}
     session_id = session_id_from_path(input_file)
 
-    # Determine actual source file: series augmented → prepared → raw (last resort)
-    source_file = input_file
-    if series_dir is not None:
-        candidate = series_dir / f"{session_id}_series_augmented.csv"
-        if candidate.exists():
-            source_file = candidate
-    if source_file is input_file and preparation_dir is not None:
-        candidate = preparation_dir / f"{session_id}_prepared.csv"
-        if candidate.exists():
-            source_file = candidate
+    source_file = _resolve_source_file(session_id, series_dir, preparation_dir)
 
     filename = input_file.name
     if '_semicontrolled_' in filename:
@@ -241,23 +243,6 @@ def _extract_session(
         if progress is not None:
             progress.update(len(features))
         return results
-
-    if source_file is input_file:
-        logging.warning(
-            f"extraction_pipeline: {session_id} — no prepared or series CSV found; "
-            "applying inline interpolation on raw CSV (last resort)."
-        )
-        df = interpolate_touch_columns(df)
-
-    # Shared preprocessing
-    if 'block_order_id' not in df.columns:
-        if 'source_block_file' in df.columns:
-            df['block_order_id'] = (
-                df['source_block_file'].astype(str)
-                .str.extract(r'_block-order-(\d+)_', expand=False)
-            )
-        else:
-            df['block_order_id'] = None
 
     has_nerve_data = NERVE_SPIKE_COL in df.columns
     if not has_nerve_data:
@@ -379,6 +364,47 @@ def _extract_session(
     return results
 
 
+def _resolve_source_file(
+    session_id: str,
+    series_dir: Path | None,
+    preparation_dir: Path | None,
+) -> Path:
+    """Return the per-session CSV that feature extraction reads.
+
+    Lookup order: ``<series_dir>/<session>_series_augmented.csv``, then
+    ``<preparation_dir>/<session>_prepared.csv``. Both are produced upstream
+    (``touch_compute_series`` / ``touch_prepare_sessions``) with the
+    preparation options applied; extraction never re-prepares the raw
+    aggregated CSV itself.
+
+    Raises
+    ------
+    FileNotFoundError
+        When neither file exists, or both directories are ``None``.
+    """
+    candidates: list[Path] = []
+    if series_dir is not None:
+        candidates.append(series_dir / f"{session_id}_series_augmented.csv")
+    if preparation_dir is not None:
+        candidates.append(preparation_dir / f"{session_id}_prepared.csv")
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    if not candidates:
+        raise FileNotFoundError(
+            f"extraction_pipeline: no input for session {session_id!r}: both "
+            f"series_dir and preparation_dir are None (touch_compute_series and "
+            f"touch_prepare_sessions are not enabled in the DAG). Feature "
+            f"extraction reads only the prepared/series CSVs; enable and run "
+            f"touch_prepare_sessions (and touch_compute_series) first."
+        )
+    raise FileNotFoundError(
+        f"extraction_pipeline: no prepared input for session {session_id!r}; "
+        f"looked for: {', '.join(str(c) for c in candidates)}. Run "
+        f"touch_prepare_sessions (and touch_compute_series) first."
+    )
+
+
 def _extract_statistical_batch(
     df: pd.DataFrame,
     enabled_aggregations: list[str],
@@ -393,7 +419,7 @@ def _extract_statistical_batch(
     """
     numeric_cols = [
         col for col in df.columns
-        if col not in _EXCLUDE_FROM_AGGREGATION
+        if col not in FRAME_NON_FEATURE_COLUMNS
         and pd.api.types.is_numeric_dtype(df[col])
     ]
 

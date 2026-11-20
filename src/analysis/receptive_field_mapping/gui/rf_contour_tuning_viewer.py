@@ -642,7 +642,7 @@ class RFContourTuningViewer(QMainWindow):
 
     ``contour_params_root``
         Root directory under which per-combination JSONs are read/written:
-        ``<db>/4_analysed/spatial_tune_rf_contours/iff_<metric>/``.
+        ``<db>/4_analysed/1_manual_settings/40_tune_rf_contours/iff_<metric>/``.
     """
 
     def __init__(

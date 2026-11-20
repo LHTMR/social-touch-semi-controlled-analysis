@@ -13,6 +13,9 @@ import pandas as pd
 from pathlib import Path
 from typing import Literal
 
+from analysis.receptive_field_mapping.rendering.depth_along_normal_caveat import (
+    add_depth_along_normal_caveat,
+)
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     NEURON_TYPE_COLORS,
     NEURON_TYPE_ORDER,
@@ -213,6 +216,7 @@ def render_feature_session_comparison(
         _add_neuron_type_legend(ax, neuron_type_map, session_ids)
 
     fig.subplots_adjust(left=0.12, right=0.95, top=0.92, bottom=0.22)
+    add_depth_along_normal_caveat(fig, [display_label])
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -279,6 +283,7 @@ def render_feature_summary_grid(
         _add_neuron_type_legend(axes_flat[0], neuron_type_map, session_ids)
 
     fig.subplots_adjust(left=0.08, right=0.97, top=0.90, bottom=0.18, hspace=0.5, wspace=0.35)
+    add_depth_along_normal_caveat(fig, display_labels)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)

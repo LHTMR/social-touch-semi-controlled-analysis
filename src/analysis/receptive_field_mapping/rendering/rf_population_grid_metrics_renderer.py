@@ -9,7 +9,6 @@ from matplotlib.colors import BoundaryNorm, ListedColormap
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import CROSS_EXTRACT_GRID_METRICS
 from _vendor.should_process_task import should_process_task
 
 matplotlib.use('Agg')
@@ -212,17 +211,20 @@ def run_population_rf_grid_metrics_visualization(
     output_dir: Path,
     force: bool = False,
     extracted_features: list | None = None,
-    metrics_base_dir: Path | None = None,
+    *,
+    metrics_base_dir: Path,
 ) -> None:
+    """Render grid-metric heatmaps into *output_dir*.
+
+    *metrics_base_dir* is the resolved grid-metrics folder holding
+    ``<session_id>/population_rf_grid_metrics_*.csv`` (keyword-only, required).
+    """
     if not input_items:
         raise ValueError(
             "run_population_rf_grid_metrics_visualization: input_items is empty"
         )
 
     sentinel = output_dir / "heatmaps_summary.json"
-
-    if metrics_base_dir is None:
-        metrics_base_dir = output_dir.parent / CROSS_EXTRACT_GRID_METRICS
 
     csv_paths = []
     for item in input_items:

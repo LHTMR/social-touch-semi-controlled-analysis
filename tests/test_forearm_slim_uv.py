@@ -1,52 +1,16 @@
 """Unit tests for forearm_slim_uv.py and _slim_helpers.py.
 
 Uses real igl, scipy, trimesh, open3d, numpy — these are available in
-the conda env.  Heavy pipeline __init__.py files are stubbed.
+the conda env.
 """
 
 from __future__ import annotations
 
-import sys
-import types
 import tempfile
-from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.spatial import Delaunay
-
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-_stub("utils")
-_stub("utils.should_process_task",
-      should_process_task=lambda **kw: True,
-      clean_task_outputs=lambda **kw: None)
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-_stub("analysis.receptive_field_mapping.rf_data_loader",
-      load_forearm_vertices=lambda path: None)
-_stub("primary_processing")
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +150,9 @@ class TestPrecomputeForearmSlimUv:
             Destination path for the ``.npz`` file.
         """
         rf_data = {0: vertex_iff_pairs}
-        np.savez(path, rf_data=rf_data)
+        from analysis.pipeline.shared_constants import SINGLE_TOUCH_RF_ESTIMATOR
+
+        np.savez(path, rf_data=rf_data, rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR)
 
     def test_precompute_writes_cache(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -214,7 +180,7 @@ class TestPrecomputeForearmSlimUv:
             lambda path: V,
         )
 
-        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20)
+        cache_path = precompute_forearm_slim_uv(ply_path, rf_npz, n_iter=20, session_id="test_session", max_degenerate_faces_removed=0)
         assert cache_path.exists()
 
         data = np.load(cache_path, allow_pickle=False)
@@ -240,7 +206,7 @@ class TestPrecomputeForearmSlimUv:
 
         missing_npz = tmp_path / "nonexistent_rf_maps.npz"
         with pytest.raises(FileNotFoundError):
-            precompute_forearm_slim_uv(ply_path, missing_npz)
+            precompute_forearm_slim_uv(ply_path, missing_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
     def test_empty_rf_data_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -254,7 +220,9 @@ class TestPrecomputeForearmSlimUv:
         empty_npz = tmp_path / "empty_rf_maps.npz"
         self._write_ply(V, F, ply_path)
         # Empty rf_data dict — no touches recorded.
-        np.savez(empty_npz, rf_data={})
+        from analysis.pipeline.shared_constants import SINGLE_TOUCH_RF_ESTIMATOR
+
+        np.savez(empty_npz, rf_data={}, rf_estimator=SINGLE_TOUCH_RF_ESTIMATOR)
 
         monkeypatch.setattr(
             _mod, "load_or_build_forearm_mesh",
@@ -262,7 +230,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError):
-            precompute_forearm_slim_uv(ply_path, empty_npz)
+            precompute_forearm_slim_uv(ply_path, empty_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
     def test_centre_on_boundary_raises(self, disk_mesh, tmp_path, monkeypatch):
         import trimesh
@@ -290,7 +258,7 @@ class TestPrecomputeForearmSlimUv:
         )
 
         with pytest.raises(ValueError, match="boundary"):
-            precompute_forearm_slim_uv(ply_path, rf_npz)
+            precompute_forearm_slim_uv(ply_path, rf_npz, session_id="test_session", max_degenerate_faces_removed=0)
 
 
 # ===========================================================================
@@ -426,8 +394,8 @@ class TestFillInteriorHoles:
         loop = list(range(n))
         return V, loop
 
-    def test_small_hole_uses_fan(self):
-        """3-vertex hole → centroid-fan: exactly 3 new faces and 1 new vertex."""
+    def test_triangle_hole_single_face(self):
+        """3-vertex hole → closed by exactly 1 new face, no new vertex."""
         from analysis.receptive_field_mapping.surface.slim_helpers import (
             _fill_interior_holes,
         )
@@ -459,13 +427,13 @@ class TestFillInteriorHoles:
         F = F_all[(r > 0.15) & (r < 1.95)]
         assert len(F) > 0, "Test mesh setup failed"
 
-        V_out, F_out, _rejected = _fill_interior_holes(V, F)
+        V_out, F_out, _rejected = _fill_interior_holes(V, F, max_degenerate_faces_removed=0, session_id="test")
 
-        # Inner hole had 3 boundary vertices → centroid-fan → 1 new vert, 3 new faces.
+        # Inner hole had 3 boundary vertices → one triangle, no new vertex.
         n_new_verts = V_out.shape[0] - V.shape[0]
         n_new_faces = F_out.shape[0] - F.shape[0]
-        assert n_new_verts == 1, f"Expected 1 new vertex (centroid), got {n_new_verts}"
-        assert n_new_faces == 3, f"Expected 3 new faces (fan), got {n_new_faces}"
+        assert n_new_verts == 0, f"Expected no new vertex, got {n_new_verts}"
+        assert n_new_faces == 1, f"Expected 1 new face, got {n_new_faces}"
 
     def test_large_hole_uses_delaunay(self):
         """25-vertex hole → Delaunay: max AR < 10, exactly 1 boundary loop after fill."""
@@ -580,8 +548,8 @@ class TestFillInteriorHoles:
                 f"Triangle centroid {centroid_2d} is outside the non-convex hole polygon"
             )
 
-    def test_degenerate_plane_fallback(self):
-        """Nearly collinear boundary → centroid-fan fallback: 1 new vertex, N new faces."""
+    def test_degenerate_plane_raises(self):
+        """Collinear boundary → no non-degenerate fill exists → ValueError."""
         from analysis.receptive_field_mapping.surface.slim_helpers import _fill_hole_delaunay
 
         # 8 points nearly on a line (degenerate plane, S[1] ≈ 0)
@@ -590,14 +558,8 @@ class TestFillInteriorHoles:
         V = np.column_stack([t, 1e-12 * t, np.zeros(n)])
         loop = list(range(n))
 
-        new_verts, new_faces = _fill_hole_delaunay(V, loop, n_extra_verts=0)
-
-        assert len(new_verts) == 1, (
-            f"Degenerate plane fallback should produce 1 centroid vertex, got {len(new_verts)}"
-        )
-        assert len(new_faces) == n, (
-            f"Degenerate plane fallback should produce {n} fan faces, got {len(new_faces)}"
-        )
+        with pytest.raises(ValueError, match="collinear"):
+            _fill_hole_delaunay(V, loop, n_extra_verts=0)
 
 
 # ===========================================================================

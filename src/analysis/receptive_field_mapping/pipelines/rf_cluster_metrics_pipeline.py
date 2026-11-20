@@ -13,6 +13,7 @@ import pandas as pd
 
 from analysis.receptive_field_mapping.data.rf_extraction_io import (
     RF_CAMERA_SETTINGS_FILENAME,
+    load_cluster_description,
     load_forearm_vertices_artifact,
     load_neuron_touches,
     load_rf_camera_rotation,
@@ -40,6 +41,8 @@ def run_cluster_rf_metrics_computation(
     projection_method: Optional[str] = None,
     force: bool = False,
     slim_uv_cache_dir: Optional[Path] = None,
+    *,
+    camera_settings_dir: Path,
 ) -> None:
     """Compute RF metrics from extraction artifacts and write rf_metrics.json per cluster.
 
@@ -66,14 +69,14 @@ def run_cluster_rf_metrics_computation(
     slim_uv_cache_dir:
         Directory containing per-session SLIM UV cache files.  ``None`` skips
         SLIM cache look-up (non-SLIM projection methods).
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
     """
     if cluster_groups is None and feature_combinations is None:
         raise ValueError(
             "run_cluster_rf_metrics_computation: either 'cluster_groups' or 'feature_combinations' must be provided."
         )
-
-    from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA
-    camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
 
     pairs = _build_pairs(
         cluster_groups, cluster_group_defs, feature_combinations, clustering_profiles,
@@ -130,24 +133,14 @@ def run_cluster_rf_metrics_computation(
                 cluster_desc_json = cluster_dir / 'cluster_description.json'
 
                 if not spike_counts_csv.exists():
-                    logger.warning("spike_counts.csv missing for %s, skipping.", cluster_label_folder)
-                    continue
+                    raise FileNotFoundError(
+                        f"run_cluster_rf_metrics_computation: required spike_counts.csv missing "
+                        f"for {cluster_label_folder}: {spike_counts_csv} "
+                        f"— re-run RF cluster extraction."
+                    )
+                pooled_df = pd.read_csv(spike_counts_csv)
 
-                try:
-                    pooled_df = pd.read_csv(spike_counts_csv)
-                except Exception:
-                    logger.exception("Failed to read spike_counts.csv: %s", spike_counts_csv)
-                    continue
-
-                cluster_description_data: dict = {}
-                if cluster_desc_json.exists():
-                    try:
-                        with open(cluster_desc_json) as _f:
-                            cluster_description_data = json.load(_f)
-                    except Exception:
-                        pass
-
-                cluster_label = cluster_description_data.get('cluster_label', cluster_label_folder)
+                cluster_label = load_cluster_description(cluster_desc_json)['cluster_label']
 
                 metrics_sid = None
                 metrics_forearm_vertices = None

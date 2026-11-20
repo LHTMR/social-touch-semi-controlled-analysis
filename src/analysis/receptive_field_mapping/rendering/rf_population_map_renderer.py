@@ -1,7 +1,9 @@
 """2D population RF heatmap renderer — scatter + interpolated heatmap."""
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -9,6 +11,7 @@ import numpy as np
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LogNorm, Normalize
 
+from analysis.receptive_field_mapping.boundary.contract import LevelContour
 from analysis.receptive_field_mapping.data.rf_grid_interpolation import interpolate_on_mesh
 
 
@@ -494,6 +497,7 @@ def render_population_rf_circular_crop(
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     circular_crop_margin: float = 0.0,
+    boundary_levels: Mapping[str, LevelContour] | None = None,
 ) -> None:
     """Render a transparent circular crop of a population RF heatmap and save as PNG.
 
@@ -553,6 +557,12 @@ def render_population_rf_circular_crop(
         None disables the boundary overlay.
     boundary_color:
         Boundary line color (default ``"red"``).
+    boundary_levels:
+        ``BoundaryContour.levels`` of a multi-level method (e.g. core / mid /
+        foot). When provided, every level is drawn in its fixed colour (core red,
+        mid orange, foot cyan; segments along unobserved skin dashed) via
+        :func:`~analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer.draw_level_contours`.
+        Mutually exclusive with ``boundary_contour_uv`` (raises).
     xlim:
         Fixed (xmin, xmax) axis limits in UV space. If None, computed from
         ``center_uv ± radius_uv``.
@@ -560,8 +570,74 @@ def render_population_rf_circular_crop(
         Fixed (ymin, ymax) axis limits in UV space. If None, computed from
         ``center_uv ± radius_uv``.
     """
-    from matplotlib.patches import Circle
+    fig, ax, radius_uv = _begin_circular_crop(
+        u_grid=u_grid, v_grid=v_grid, interp_grid=interp_grid,
+        forearm_uv=forearm_uv, forearm_V=forearm_V, forearm_faces=forearm_faces,
+        center_uv=center_uv, radius_mm=radius_mm, vmax=vmax, vmin=vmin,
+        vertex_colors=vertex_colors, heatmap_space=heatmap_space, cmap=cmap,
+        contour_levels=contour_levels, contour_color=contour_color,
+        contour_alpha=contour_alpha, xlim=xlim, ylim=ylim,
+    )
 
+    if boundary_levels is not None and boundary_contour_uv is not None:
+        raise ValueError(
+            "render_population_rf_circular_crop: pass boundary_contour_uv OR "
+            "boundary_levels, not both (the levels already include the primary contour)."
+        )
+
+    if boundary_contour_uv is not None:
+        closed = np.vstack([boundary_contour_uv, boundary_contour_uv[0]])
+        ax.plot(
+            closed[:, 0], closed[:, 1],
+            color=boundary_color, linewidth=1.5, zorder=6,
+        )
+
+    if boundary_levels is not None:
+        from analysis.receptive_field_mapping.rendering.rf_nested_levels_renderer import (
+            draw_level_contours,
+        )
+        draw_level_contours(ax, boundary_levels, linewidth=1.5, zorder=6)
+
+    if centroid_uv is not None:
+        ax.plot(
+            centroid_uv[0], centroid_uv[1],
+            color=centroid_color, marker='+', markersize=8, zorder=7,
+        )
+
+    _finish_circular_crop(
+        fig, ax, center_uv=center_uv, radius_uv=radius_uv, xlim=xlim, ylim=ylim,
+        circular_crop_margin=circular_crop_margin, output_path=output_path, dpi=dpi,
+    )
+
+
+def _begin_circular_crop(
+    *,
+    u_grid: np.ndarray,
+    v_grid: np.ndarray,
+    interp_grid: np.ndarray,
+    forearm_uv: np.ndarray,
+    forearm_V: np.ndarray,
+    forearm_faces: np.ndarray,
+    center_uv: np.ndarray,
+    radius_mm: float,
+    vmax: float,
+    vmin: float,
+    vertex_colors: np.ndarray | None,
+    heatmap_space: str,
+    cmap: str,
+    contour_levels: int | None,
+    contour_color: str,
+    contour_alpha: float,
+    xlim: tuple[float, float] | None,
+    ylim: tuple[float, float] | None,
+):
+    """Open a circular-crop figure and draw its base layers; return ``(fig, ax, radius_uv)``.
+
+    Shared first half of every circular-crop renderer: skin mesh (faces touching the
+    circle), opaque heatmap and optional iso-contours. The caller then draws its
+    overlays (zorder >= 6) and closes with :func:`_finish_circular_crop`, which clips
+    every line/collection to the circle.
+    """
     matplotlib.use('Agg')
 
     scale = compute_uv_to_mm_scale(forearm_uv, forearm_V, forearm_faces)
@@ -573,9 +649,7 @@ def render_population_rf_circular_crop(
     face_mask = np.any(vertex_mask[forearm_faces], axis=1)
     selected_faces = forearm_faces[face_mask]
 
-    use_fixed_viewport = xlim is not None and ylim is not None
-
-    if use_fixed_viewport:
+    if xlim is not None and ylim is not None:
         data_width = xlim[1] - xlim[0]
         data_height = ylim[1] - ylim[0]
         if data_width <= 0 or data_height <= 0:
@@ -613,24 +687,34 @@ def render_population_rf_circular_crop(
                 linewidths=0.8, zorder=2,
             )
 
-    if boundary_contour_uv is not None:
-        closed = np.vstack([boundary_contour_uv, boundary_contour_uv[0]])
-        ax.plot(
-            closed[:, 0], closed[:, 1],
-            color=boundary_color, linewidth=1.5, zorder=6,
-        )
+    return fig, ax, radius_uv
 
-    if centroid_uv is not None:
-        ax.plot(
-            centroid_uv[0], centroid_uv[1],
-            color=centroid_color, marker='+', markersize=8, zorder=7,
-        )
+
+def _finish_circular_crop(
+    fig,
+    ax,
+    *,
+    center_uv: np.ndarray,
+    radius_uv: float,
+    xlim: tuple[float, float] | None,
+    ylim: tuple[float, float] | None,
+    circular_crop_margin: float,
+    output_path: Path,
+    dpi: int,
+) -> None:
+    """Clip every line/collection to the circle, set the viewport, save the PNG and close.
+
+    Shared second half of every circular-crop renderer. A legend is not an
+    ``ax.lines``/``ax.collections`` member, so it stays unclipped.
+    """
+    from matplotlib.patches import Circle
 
     clip_circle = Circle(center_uv, radius_uv, transform=ax.transData, fill=False, edgecolor='none')
     ax.add_patch(clip_circle)
     for artist in list(ax.collections) + list(ax.lines):
         artist.set_clip_path(clip_circle)
 
+    use_fixed_viewport = xlim is not None and ylim is not None
     if use_fixed_viewport:
         ax.set_xlim(*xlim)
         ax.set_ylim(*ylim)
@@ -647,6 +731,133 @@ def render_population_rf_circular_crop(
         fig.savefig(output_path, dpi=dpi, bbox_inches='tight', transparent=True)
     logger.info("Saved circular RF crop: %s", output_path)
     plt.close(fig)
+
+
+@dataclass(frozen=True)
+class CircularCropOutline:
+    """One labelled RF outline for :func:`render_population_rf_circular_crop_outlines`.
+
+    ``contour_uv`` is ``None`` when the producing method legitimately found no
+    outline: nothing is drawn, but the legend still lists it as
+    ``"<label>: no outline found"`` with a faded line, so the absence is visible.
+    ``centroid_uv`` (drawn as a haloed ``+``) must then be ``None`` too.
+    ``linestyle`` is a Matplotlib dash spec, e.g. ``(0, (6, 6))``; ``gapcolor``
+    paints the dash gaps (two-colour dashes), ``None`` leaves them transparent.
+    """
+
+    label: str
+    contour_uv: np.ndarray | None
+    centroid_uv: np.ndarray | None
+    linestyle: tuple
+    color: str
+    gapcolor: str | None
+    linewidth: float
+
+
+def render_population_rf_circular_crop_outlines(
+    u_grid: np.ndarray,
+    v_grid: np.ndarray,
+    interp_grid: np.ndarray,
+    forearm_uv: np.ndarray,
+    forearm_V: np.ndarray,
+    forearm_faces: np.ndarray,
+    center_uv: np.ndarray,
+    radius_mm: float,
+    vmax: float,
+    vmin: float,
+    output_path: Path,
+    outlines: list[CircularCropOutline],
+    legend_title: str,
+    xlim: tuple[float, float],
+    ylim: tuple[float, float],
+    vertex_colors: np.ndarray | None = None,
+    heatmap_space: str = "linear",
+    dpi: int = 300,
+    cmap: str = "inferno",
+    contour_levels: int | None = None,
+    contour_color: str = "white",
+    contour_alpha: float = 0.7,
+) -> None:
+    """Render a circular crop overlaid with several labelled RF outlines and a legend.
+
+    Same base layers, clipping and fixed-viewport save as
+    :func:`render_population_rf_circular_crop` (shared :func:`_begin_circular_crop` /
+    :func:`_finish_circular_crop`), but draws every entry of ``outlines`` (e.g. one
+    per boundary method) in its own dash style plus an upper-left legend. Absent
+    outlines (``contour_uv is None``) appear only in the legend, as
+    ``"<label>: no outline found"`` with a faded line.
+    """
+    if not outlines:
+        raise ValueError("render_population_rf_circular_crop_outlines: outlines is empty.")
+    labels = [o.label for o in outlines]
+    if len(set(labels)) != len(labels):
+        raise ValueError(
+            f"render_population_rf_circular_crop_outlines: duplicate outline labels {labels}"
+        )
+    for o in outlines:
+        if o.contour_uv is None:
+            if o.centroid_uv is not None:
+                raise ValueError(
+                    f"render_population_rf_circular_crop_outlines: outline {o.label!r} has "
+                    "a centroid but no contour."
+                )
+            continue
+        shape = np.shape(o.contour_uv)
+        if len(shape) != 2 or shape[1] != 2 or shape[0] < 3:
+            raise ValueError(
+                f"render_population_rf_circular_crop_outlines: outline {o.label!r} contour "
+                f"must have shape (M>=3, 2), got {shape}"
+            )
+
+    import matplotlib.patheffects as path_effects
+    from matplotlib.lines import Line2D
+
+    fig, ax, radius_uv = _begin_circular_crop(
+        u_grid=u_grid, v_grid=v_grid, interp_grid=interp_grid,
+        forearm_uv=forearm_uv, forearm_V=forearm_V, forearm_faces=forearm_faces,
+        center_uv=center_uv, radius_mm=radius_mm, vmax=vmax, vmin=vmin,
+        vertex_colors=vertex_colors, heatmap_space=heatmap_space, cmap=cmap,
+        contour_levels=contour_levels, contour_color=contour_color,
+        contour_alpha=contour_alpha, xlim=xlim, ylim=ylim,
+    )
+
+    # Outlines stack in list order above the heatmap (zorder 6, 7, ...); centroid
+    # markers sit above every outline, with a dark halo so they read on any colour.
+    marker_zorder = 6 + len(outlines)
+    handles = []
+    for i, o in enumerate(outlines):
+        style = dict(color=o.color, gapcolor=o.gapcolor, linestyle=o.linestyle, linewidth=o.linewidth)
+        if o.contour_uv is None:
+            handles.append(Line2D([], [], alpha=0.35, label=f"{o.label}: no outline found", **style))
+            continue
+        closed = np.vstack([o.contour_uv, o.contour_uv[0]])
+        ax.plot(closed[:, 0], closed[:, 1], zorder=6 + i, **style)
+        marker = 'None'
+        if o.centroid_uv is not None:
+            marker = '+'
+            ax.plot(
+                o.centroid_uv[0], o.centroid_uv[1],
+                marker='+', markersize=12, markeredgewidth=2.5, color=o.color,
+                zorder=marker_zorder,
+                path_effects=[
+                    path_effects.Stroke(linewidth=4.5, foreground='black', alpha=0.6),
+                    path_effects.Normal(),
+                ],
+            )
+        handles.append(
+            Line2D([], [], marker=marker, markersize=9, markeredgewidth=2, label=o.label, **style)
+        )
+
+    legend = ax.legend(
+        handles=handles, loc='upper left', fontsize=11, frameon=True, framealpha=0.9,
+        title=legend_title, title_fontsize=10, handlelength=3.5,
+    )
+    legend.set_zorder(20)
+
+    _finish_circular_crop(
+        fig, ax, center_uv=center_uv, radius_uv=radius_uv, xlim=xlim, ylim=ylim,
+        circular_crop_margin=0.0, output_path=output_path, dpi=dpi,
+    )
 
 
 _PANEL_ORDER = ['all', 'tap', 'stroke_proximal', 'stroke_distal']

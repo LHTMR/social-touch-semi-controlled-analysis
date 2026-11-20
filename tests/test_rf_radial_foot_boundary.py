@@ -15,59 +15,30 @@ from __future__ import annotations
 
 import json
 import math
-import sys
-import types
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup and stubs
-# ---------------------------------------------------------------------------
-
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str, **attrs) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    parts = dotted.split(".")
-    pkg_dir = _SRC / Path(*parts)
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    for k, v in attrs.items():
-        setattr(mod, k, v)
-    sys.modules[dotted] = mod
-    if "." in dotted:
-        parent, child = dotted.rsplit(".", 1)
-        if parent in sys.modules:
-            setattr(sys.modules[parent], child, sys.modules[dotted])
-
-
-_stub("utils")
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-
-# ---------------------------------------------------------------------------
 # Imports under test
 # ---------------------------------------------------------------------------
 
-from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (  # noqa: E402
+from analysis.receptive_field_mapping.metrics.rf_radial_foot_boundary import (
     RadialFootBoundary,
     compute_radial_foot_boundary,
     compute_radial_foot_stages,
+    envelope_contour_to_footprint,
+    find_peak_location,
     radial_foot_boundary_to_dict,
+    _compute_smoothed_and_lmax,
+    _extract_radial_plateau_foot,
     _select_enclosing_contour,
+    _smooth_radii_circular,
 )
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (  # noqa: E402
+from analysis.receptive_field_mapping.data.rf_population_heatmap import (
     clean_heatmap_islands,
 )
-from analysis.receptive_field_mapping.data.rf_boundary_types import (  # noqa: E402
+from analysis.receptive_field_mapping.data.rf_boundary_types import (
     ContourParamToggles,
     ContourExtractionError,
     ContourFailureBranch,
@@ -405,6 +376,81 @@ class TestFootprintEnvelope:
 
 
 # ---------------------------------------------------------------------------
+# Test: edge seed — smoothed radii never drop below the 1-cell ray minimum
+# ---------------------------------------------------------------------------
+
+
+class TestEdgeSeedRadiusClamp:
+    """A seed 1 cell from the footprint edge must still yield a contour.
+
+    A 120° wedge of NaN cells starting 1.5 cells from the peak makes a third of
+    the rays leave the footprint immediately (raw radius = 1 cell) while the
+    others reach the foot (~19 cells).  The circular Savitzky-Golay fit
+    overshoots below zero at that jump; without the clamp the polygon folds
+    behind the seed and the envelope raises "seed is not inside".
+    """
+
+    @pytest.fixture(scope="class")
+    def grid(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        grid_u, grid_v, grid_z = _make_gaussian_grid(
+            size=120, sigma_u=6.0, sigma_v=6.0, footprint_px=30.0
+        )
+        grid_z = grid_z.copy()
+        rows, cols = np.indices(grid_z.shape)
+        dist = np.hypot(rows - 60, cols - 60)
+        # Ray angle convention of the extractor: row = cos, col = sin.
+        ang = np.degrees(np.arctan2(cols - 60, rows - 60)) % 360.0
+        in_wedge = np.abs((ang - 180.0 + 180.0) % 360.0 - 180.0) <= 60.0
+        grid_z[(dist >= 1.5) & in_wedge] = np.nan
+        return grid_u, grid_v, grid_z
+
+    def test_unclamped_smoothing_overshoots_and_breaks_envelope(self, grid) -> None:
+        # Prove the fixture exercises the bug: rebuild the pre-clamp contour from
+        # the raw (unsmoothed) radii and the old smoothing step.
+        _grid_u, _grid_v, grid_z = grid
+        peak_rc = find_peak_location(grid_z)
+        assert peak_rc == (60, 60)
+        _smoothed, lmax = _compute_smoothed_and_lmax(grid_z)
+        raw = _extract_radial_plateau_foot(grid_z, lmax, peak_rc, savgol_window=None)
+        offsets = raw["contour_unsnapped_rc"] - np.asarray(peak_rc, dtype=float)
+        raw_radii = np.hypot(offsets[:, 0], offsets[:, 1])
+        assert np.count_nonzero(np.isclose(raw_radii, 1.0)) >= 100
+        assert raw_radii.max() >= 15.0
+
+        old_radii = _smooth_radii_circular(raw_radii, 31)
+        assert old_radii.min() < 0.0
+
+        angles = np.linspace(0, 2 * np.pi, len(old_radii), endpoint=False)
+        old_contour_rc = np.column_stack([
+            peak_rc[0] + old_radii * np.cos(angles),
+            peak_rc[1] + old_radii * np.sin(angles),
+        ])
+        with pytest.raises(ValueError, match="seed is not inside"):
+            envelope_contour_to_footprint(
+                old_contour_rc, grid_z, peak_rc, smooth_sigma=1.5
+            )
+
+    def test_smoothed_radii_respect_one_cell_minimum(self, grid) -> None:
+        _grid_u, _grid_v, grid_z = grid
+        peak_rc = find_peak_location(grid_z)
+        _smoothed, lmax = _compute_smoothed_and_lmax(grid_z)
+        res = _extract_radial_plateau_foot(grid_z, lmax, peak_rc)
+        for key in ("contour_rc", "contour_unsnapped_rc"):
+            offsets = res[key] - np.asarray(peak_rc, dtype=float)
+            radii = np.hypot(offsets[:, 0], offsets[:, 1])
+            assert radii.min() >= 1.0 - 1e-9, key
+
+    def test_orchestrator_returns_contour_enclosing_seed(self, grid) -> None:
+        grid_u, grid_v, grid_z = grid
+        boundary = compute_radial_foot_boundary(grid_u, grid_v, grid_z)
+        assert boundary is not None
+        assert boundary.area_uv > 0.0
+        assert _point_in_polygon(boundary.peak_uv, boundary.contour_uv), (
+            "edge-seed contour does not enclose the peak"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Test: serialization
 # ---------------------------------------------------------------------------
 
@@ -490,15 +536,16 @@ class TestSerialization:
 
 
 class TestCleanHeatmapIslands:
-    """clean_heatmap_islands keeps only the peak's connected component."""
+    """clean_heatmap_islands keeps only the largest connected component."""
 
     @staticmethod
     def _make_two_blob_grid() -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
         """Return (grid_z, peak_rc, secondary_mask).
 
-        Main blob (the higher peak) on the left half, a separate secondary blob
-        on the right half, separated by a NaN wall column so the two are not
-        4-connected. ``secondary_mask`` marks the secondary blob's valid cells.
+        Main blob (larger, and also the higher peak) on the left half, a
+        separate smaller secondary blob on the right half, separated by a NaN
+        wall column so the two are not 4-connected. ``secondary_mask`` marks
+        the secondary blob's valid cells.
         """
         size = 60
         grid_z = np.full((size, size), np.nan)
@@ -531,11 +578,11 @@ class TestCleanHeatmapIslands:
             "secondary blob cells should be NaN after island cleaning"
         )
 
-    def test_peak_component_preserved(self) -> None:
+    def test_largest_component_preserved(self) -> None:
         grid_z, peak_rc, _sec_mask = self._make_two_blob_grid()
         cleaned = clean_heatmap_islands(grid_z)
-        # The peak's component must retain valid (non-NaN) cells.
-        assert not np.isnan(cleaned[peak_rc]), "peak cell should remain valid"
+        # The main blob is the largest component; it must retain its cells.
+        assert not np.isnan(cleaned[peak_rc]), "main-blob peak cell should remain valid"
         # The main blob should retain more than just one cell.
         assert np.count_nonzero(~np.isnan(cleaned)) > 1
 
@@ -557,7 +604,40 @@ class TestCleanHeatmapIslands:
 
     def test_all_nan_raises_value_error(self) -> None:
         grid_z = np.full((40, 40), np.nan)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="all-NaN"):
+            clean_heatmap_islands(grid_z)
+
+    def test_large_island_kept_over_small_higher_peak_island(self) -> None:
+        """ST18-01-shaped case: a big field with max 17.74 and a tiny edge
+        patch with max 17.90. The big field is kept, the patch is blanked."""
+        grid_z = np.full((50, 50), np.nan)
+        # Big island: 30x30 = 900 cells, max 17.74.
+        grid_z[5:35, 5:35] = 10.0
+        grid_z[20, 20] = 17.74
+        # Tiny island at the grid edge: 11 cells, max 17.90, separated by NaN.
+        grid_z[49, 39:50] = 17.0
+        grid_z[49, 45] = 17.90
+        big_mask = np.zeros_like(grid_z, dtype=bool)
+        big_mask[5:35, 5:35] = True
+
+        cleaned = clean_heatmap_islands(grid_z)
+
+        assert np.array_equal(cleaned[big_mask], grid_z[big_mask])
+        assert np.all(np.isnan(cleaned[~big_mask]))
+        assert np.nanmax(cleaned) == 17.74
+
+    def test_single_island_unchanged(self) -> None:
+        grid_z = np.full((30, 30), np.nan)
+        grid_z[10:20, 5:25] = np.linspace(0.0, 5.0, 200).reshape(10, 20)
+        cleaned = clean_heatmap_islands(grid_z)
+        assert np.array_equal(cleaned, grid_z, equal_nan=True)
+
+    def test_tie_for_largest_island_raises_value_error(self) -> None:
+        grid_z = np.full((20, 20), np.nan)
+        grid_z[2:5, 2:5] = 1.0  # 9 cells
+        grid_z[10:13, 10:13] = 2.0  # 9 cells, disjoint
+        grid_z[17, 17] = 3.0  # 1 cell
+        with pytest.raises(ValueError, match="tie for the largest size"):
             clean_heatmap_islands(grid_z)
 
 

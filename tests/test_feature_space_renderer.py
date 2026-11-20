@@ -2,33 +2,12 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-# Stub analysis.touch_analytics to avoid heavy __init__ imports
-for _pkg in ('analysis', 'analysis.touch_analytics', 'analysis.touch_analytics.clustering'):
-    if _pkg not in sys.modules:
-        _mod = types.ModuleType(_pkg)
-        _parts = _pkg.split('.')
-        _pkg_dir = _SRC / Path(*_parts)
-        if _pkg_dir.exists():
-            _mod.__path__ = [str(_pkg_dir)]
-        _mod.__package__ = _pkg
-        sys.modules[_pkg] = _mod
-    if '.' in _pkg:
-        _parent_name, _child_name = _pkg.rsplit('.', 1)
-        setattr(sys.modules[_parent_name], _child_name, sys.modules[_pkg])
-
-from analysis.touch_analytics.clustering.feature_space_renderer import (  # noqa: E402
+from analysis.touch_analytics.clustering.feature_space_renderer import (
     _ellipse_from_cov,
     _marginalise_2d,
     render_gmm_feature_space,

@@ -1,0 +1,123 @@
+# Instructed labels against measured values: one stacked count histogram per
+# neuron x contact type x dimension. Read with ruamel.yaml at the entry point only
+# (touch_labels_vs_measured.read_config). Every key is required, an unknown key raises.
+
+input:
+  # The valid touches: depth, area and velocity all above 0. Tap velocity = fall speed; stroke velocity = speed of the contact on the skin.
+  valid_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv"
+  valid_table_sha256: "d4669003dccf70e2c53e8aa6f3aea2518daf15e3b8491ddf09ea3ee34915e7ae"
+  # All touches, needed to count the invalid touches each label lost.
+  all_table_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/stats_design/touch_response_curves_input_contact_speed/all_touches_contact_speed_7156.csv"
+  all_table_sha256: "21afb93557d6a68f00d5b1af31ec05aef917790ac3c514ad17e0c531ab41e60e"
+  invalid_list_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed_groups/invalid_touches.csv"
+  # Where the instructed labels live: the four *_metadata columns of the merged session CSV.
+  merged_root: "3_merged"
+  merged_csv_name: "{session}_semicontrolled_aggregated_session.csv"
+  # The placement of the similarity boxes: the valid-touch heatmaps' t_min and half-width.
+  box_axes_path: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_contact_speed_groups/axes.csv"
+
+expected:
+  n_all_touches: 7156
+  n_valid_touches: 7145
+  n_invalid_touches: 11
+  n_neurons: 11
+  contact_types: [tap, stroke]
+
+output:
+  folder: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/touch_labels_vs_measured_contact_speed"
+  config_name: "configs/touch_labels_vs_measured_contact_speed.yaml"
+  summary_csv_name: label_summary.csv
+  # The dot-style figures, same file names as the histograms.
+  dots_folder: dots
+  # The label of each of the 7156 touches, written by the labels stage, read by the figures stage.
+  labels_table_name: data/touch_labels_7156.csv
+  labels_sources_name: data/touch_labels_sources.json
+
+colours:
+  # Every ramp must fall in CIE L* (light = lowest label, dark = highest) by at least this
+  # much per step, so the steps stay apart in greyscale and for colour-blind readers.
+  min_lightness_step: 12.0
+  no_label_colour: "#9e9e9e"
+  no_label_hatch: "////"
+  no_label_text: "no label"
+  bar_edge_colour: "#333333"
+  bar_edge_on_dark_colour: "#ffffff"
+  # Fills with L* below this get the light outline.
+  dark_fill_lightness: 40.0
+  background: "#f7f1e3"
+
+dimensions:
+  - key: velocity
+    title: velocity
+    unit: mm/s
+    # Column of the touch tables, per contact type. New velocity only. To redraw on a rebuilt
+    # velocity, change these names and the table path and hash under input: the box axes check
+    # in dimension_bins then raises unless the box axes file was rebuilt too.
+    columns: {tap: tap_fall_speed, stroke: stroke_contact_speed}
+    axis_text: {tap: "Measured fall speed, top to bottom of the touch (mm/s)", stroke: "Measured speed of the contact on the skin (mm/s)"}
+    readme_tap_words: "fall speed"
+    readme_velocity_word: "velocity"
+    readme_definition: "Velocity is the final velocity. Tap: fall speed, the distance from the top to the bottom of the touch at the part that touches, over the time between them. Stroke: the speed of the contact on the skin, not of the hand; slow whole-hand strokes read above nominal, 37 against 10 mm/s at 1 cm/s, and the cause is not settled."
+    # Half-width of a similarity box; a bin is one box wide.
+    box_half_width: 25.0
+    tick_step: 100.0
+    label_column: speed_metadata
+    legend_title: "Instructed speed"
+    dots_axis_text: "Instructed speed (cm/s)"
+    # nominal: the label's numeric meaning on the x-axis, or null. The speed labels are cm/s
+    # (docs/receptive_field_workflow/README.md: "stroke at 18 cm/s"), the axis is mm/s.
+    labels:
+      - {value: "1.0", text: "1 cm/s (10 mm/s)", short: "1", nominal: 10.0, colour: "#d9e8f5"}
+      - {value: "3.0", text: "3 cm/s (30 mm/s)", short: "3", nominal: 30.0, colour: "#a0c8e4"}
+      - {value: "9.0", text: "9 cm/s (90 mm/s)", short: "9", nominal: 90.0, colour: "#5b9fd0"}
+      - {value: "18.0", text: "18 cm/s (180 mm/s)", short: "18", nominal: 180.0, colour: "#2a6cae"}
+      - {value: "24.0", text: "24 cm/s (240 mm/s)", short: "24", nominal: 240.0, colour: "#0b3268"}
+  - key: depth
+    title: depth
+    unit: mm
+    columns: {tap: touch_depth, stroke: touch_depth}
+    axis_text: {tap: "Measured depth (mm)", stroke: "Measured depth (mm)"}
+    box_half_width: 0.5
+    tick_step: 2.0
+    label_column: force_metadata
+    legend_title: "Instructed force"
+    dots_axis_text: "Instructed force"
+    labels:
+      - {value: "light", text: "light", short: "light", nominal: null, colour: "#fdd8b0"}
+      - {value: "moderate", text: "moderate", short: "moderate", nominal: null, colour: "#ec7a24"}
+      - {value: "strong", text: "strong", short: "strong", nominal: null, colour: "#7a2a06"}
+  - key: area
+    title: area
+    unit: mm²
+    columns: {tap: touch_area, stroke: touch_area}
+    axis_text: {tap: "Measured contact area (mm²)", stroke: "Measured contact area (mm²)"}
+    box_half_width: 100.0
+    tick_step: 500.0
+    label_column: contact_area_metadata
+    legend_title: "Instructed contact"
+    dots_axis_text: "Instructed contact"
+    labels:
+      - {value: "one finger tip", text: "one finger tip", short: "one finger tip", nominal: null, colour: "#dcd9ec"}
+      - {value: "two finger pads", text: "two finger pads", short: "two finger pads", nominal: null, colour: "#8c84c0"}
+      - {value: "whole hand", text: "whole hand", short: "whole hand", nominal: null, colour: "#3b0f75"}
+
+figure:
+  dpi: 150
+  overview_dpi: 130
+
+# The dot style: one dot per valid touch, above its instructed label, split sideways by hand type.
+dots:
+  # The dimension whose label is the hand type. Used in all three dimensions.
+  hand_dimension: area
+  hand_types:
+    - {value: "one finger tip", text: "one finger tip", colour: "#1f6fb4", marker: "o", offset: 0.24}
+    - {value: "two finger pads", text: "two finger pads", colour: "#555555", marker: "D", offset: 0.0}
+    - {value: "whole hand", text: "whole hand", colour: "#c8562a", marker: "o", offset: -0.24}
+  # Half-width of the sideways jitter, in label spacings. Keeps the hand types apart.
+  jitter: 0.11
+  seed: 20261103
+  size: 9.0
+  overview_size: 4.5
+  alpha: 0.45
+  # Top of the shared y-range, as a multiple of the dimension's highest measured value.
+  y_top_margin: 1.03

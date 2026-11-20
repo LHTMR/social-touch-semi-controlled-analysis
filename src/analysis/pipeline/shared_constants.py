@@ -107,6 +107,71 @@ def single_touch_npz_filename(iff_metric: str) -> str:
     return f"single_touch_rf_maps_{iff_metric}.npz"
 
 
+#: The per-touch RF maps of ``spatial_map_single_touch`` form a 2 x 2 design:
+#: statistic (``mean`` | ``max``) x depth weighting (``basic``: every pressed-in
+#: frame counts with weight 1 | ``depthw``: weighted by ``w``, the vertex's
+#: penetration relative to the deepest point of its frame, ``** depth_weight_alpha``).
+#: Every map is taken over the same frames -- those in which the vertex was
+#: pressed in -- and keeps the same vertices. Roles: the ``depthw`` maps are for
+#: the SHAPE of the RF (localisation, perimeter, area); the ``basic`` maps carry
+#: how EXCITED the neuron was by the touch, a magnitude that depth weighting
+#: alters because it scales each frame's IFF by ``w <= 1`` across the pressed
+#: vertices. Each map is one independent, touch-keyed file
+#: (``single_touch_rf_store_filename``, read by ``data.single_touch_rf_store``).
+#: The historical ``single_touch_rf_maps_{mean,max}.npz`` are still written for
+#: their readers: ``mean`` there is ``mean_depthw`` and ``max`` is ``max_basic``.
+SINGLE_TOUCH_RF_STATISTICS: tuple[str, ...] = ('mean', 'max')
+SINGLE_TOUCH_RF_WEIGHTINGS: tuple[str, ...] = ('basic', 'depthw')
+
+
+def single_touch_rf_store_filename(statistic: str, weighting: str) -> str:
+    """Filename of one per-touch RF map store: ``single_touch_rf_<stat>_<weighting>.npz``."""
+    if statistic not in SINGLE_TOUCH_RF_STATISTICS:
+        raise ValueError(
+            f"Invalid statistic {statistic!r}. Expected one of {SINGLE_TOUCH_RF_STATISTICS}."
+        )
+    if weighting not in SINGLE_TOUCH_RF_WEIGHTINGS:
+        raise ValueError(
+            f"Invalid weighting {weighting!r}. Expected one of {SINGLE_TOUCH_RF_WEIGHTINGS}."
+        )
+    return f"single_touch_rf_{statistic}_{weighting}.npz"
+
+
+#: Name of the per-touch, per-vertex estimator behind the single-touch RF maps,
+#: written as ``rf_estimator`` into both ``single_touch_rf_maps_{mean,max}.npz``
+#: and ``single_touch_rf_summary.json``.  The mean map is
+#: ``sum_frames(w * value) / n_pen`` where ``n_pen`` counts the frames in which
+#: the vertex was pressed in (penetration > 0), duplicates collapsed to one entry
+#: per (frame, vertex); the max map is the maximum over those same frames.  See
+#: ``receptive_field_mapping.data.vertex_estimate``.  Change the string whenever
+#: the estimator changes: readers compare it for equality and refuse anything else.
+SINGLE_TOUCH_RF_ESTIMATOR: str = "weighted_sum_over_penetrating_frames"
+
+
+def require_single_touch_rf_estimator(npz, npz_path: Path) -> None:
+    """Raise unless *npz* was written by the current single-touch estimator.
+
+    *npz* is the mapping returned by ``np.load`` on a single-touch RF maps file.
+    A file with no ``rf_estimator`` key predates the key and was produced by an
+    earlier estimator (the weight-sum-normalised mean); a file with a different
+    value was produced by another one.  Both are refused rather than read: the
+    numbers in them are not the quantity the caller is about to use.  Re-run
+    ``spatial_map_single_touch``.
+    """
+    if "rf_estimator" not in npz:
+        raise ValueError(
+            f"{npz_path} has no 'rf_estimator' key: it was written by an earlier "
+            f"single-touch estimator, not {SINGLE_TOUCH_RF_ESTIMATOR!r}. Re-run "
+            f"'spatial_map_single_touch' to regenerate it."
+        )
+    found = str(npz["rf_estimator"])
+    if found != SINGLE_TOUCH_RF_ESTIMATOR:
+        raise ValueError(
+            f"{npz_path} was written by single-touch estimator {found!r}, expected "
+            f"{SINGLE_TOUCH_RF_ESTIMATOR!r}. Re-run 'spatial_map_single_touch'."
+        )
+
+
 def resolve_single_touch_npz(session_dir: Path, iff_metric: str) -> Path:
     """Resolve the single-touch RF maps NPZ path for the given IFF metric.
 

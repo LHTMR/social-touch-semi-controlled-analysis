@@ -5,8 +5,11 @@ Single source of truth shared by the tuner GUI (writer) and the
 contour-detection parameters. Each (session, gesture) combination persists one
 JSON under::
 
-    <database>/4_analysed/spatial_tune_rf_contours/iff_<metric>/
+    <tune_rf_contours_dir>/iff_<metric>/
         <session>/<session>_<gesture>_contour_params.json
+
+where ``tune_rf_contours_dir`` is the resolved ``SPATIAL_TUNE_RF_CONTOURS``
+folder passed in by the caller (this module does not know the output layout).
 
 The five parameters live on :class:`GestureContourParams` (defined in
 ``rf_boundary_types`` so the boundary-stage DTO module owns every contract). All
@@ -44,7 +47,7 @@ from typing import Iterable
 
 import numpy as np
 
-from analysis.pipeline.output_dirs import SPATIAL_TUNE_RF_CONTOURS
+from analysis.receptive_field_mapping.boundary.registry import params_schema_of
 from analysis.receptive_field_mapping.data.rf_boundary_types import (
     BoundaryParams,
     ContourParamToggles,
@@ -101,20 +104,16 @@ _OPTIONAL_JSON_KEYS: tuple[str, ...] = ("param_enabled", "prominence", "plateau_
 # Path convention
 # ---------------------------------------------------------------------------
 
-def contour_params_root(database_path: Path, iff_metric: str) -> Path:
-    """Return ``<database>/4_analysed/spatial_tune_rf_contours/iff_<metric>``.
+def contour_params_root(tune_rf_contours_dir: Path, iff_metric: str) -> Path:
+    """Return ``<tune_rf_contours_dir>/iff_<metric>``.
 
+    *tune_rf_contours_dir* is the resolved ``SPATIAL_TUNE_RF_CONTOURS`` folder.
     Mirrors the ``spatial_extract_boundaries`` layout so both stages resolve the
     same per-metric root.
     """
     if not iff_metric:
         raise ValueError("contour_params_root: iff_metric must be a non-empty string.")
-    return (
-        Path(database_path)
-        / "4_analysed"
-        / SPATIAL_TUNE_RF_CONTOURS
-        / f"iff_{iff_metric}"
-    )
+    return Path(tune_rf_contours_dir) / f"iff_{iff_metric}"
 
 
 def contour_params_path(root: Path, session_id: str, gtype: str) -> Path:
@@ -318,15 +317,17 @@ def load_contour_params(path: Path) -> GestureContourParams:
 
 
 def defaults_from_boundary_params(params: BoundaryParams) -> GestureContourParams:
-    """Seed a :class:`GestureContourParams` from the global boundary defaults.
+    """Seed a :class:`GestureContourParams` from the boundary-stage defaults.
 
-    Used to bootstrap the GUI (and the ``strict=False`` consume path) from the
-    DAG-level scalars. Raises if the global ``median_filter_size`` is ``None``
-    (the tuner needs a concrete positive odd window to seed from) — a loud
-    prerequisite, not a silent fallback. The plateau-detection gate is seeded
-    from the global ``radial_prominence`` / ``radial_plateau_size`` scalars.
-    Toggles are seeded to the default :class:`ContourParamToggles` state (median
-    and prominence OFF, the rest ON).
+    Used to bootstrap the GUI (and the ``strict=False`` consume path). The
+    stage-level scalars (``min_overlap_pct`` / ``median_filter_size``) come from
+    *params*; the radial-detector scalars now come from the ``radial`` method's
+    declared ``params_schema`` (their former home on ``BoundaryParams`` was removed
+    when algorithm params moved onto each method's schema). Raises if
+    ``median_filter_size`` is ``None`` (the tuner needs a concrete positive odd
+    window to seed from) — a loud prerequisite, not a silent fallback. Toggles are
+    seeded to the default :class:`ContourParamToggles` state (median and prominence
+    OFF, the rest ON).
     """
     if params.median_filter_size is None:
         raise ValueError(
@@ -334,18 +335,18 @@ def defaults_from_boundary_params(params: BoundaryParams) -> GestureContourParam
             "is None; set a positive odd median_filter_size in the DAG config before "
             "bootstrapping per-gesture contour params."
         )
+    radial_defaults = {spec.key: spec.default for spec in params_schema_of("radial")}
+    prominence_default = radial_defaults["radial_prominence"]
     return GestureContourParams(
         min_overlap_pct=float(params.min_overlap_pct),
         median_filter_size=int(params.median_filter_size),
-        radial_gauss_sigma=float(params.radial_gauss_sigma),
-        radial_hess_sigma=float(params.radial_hess_sigma),
-        radial_envelope_smooth_sigma=float(params.radial_envelope_smooth_sigma),
+        radial_gauss_sigma=float(radial_defaults["radial_gauss_sigma"]),
+        radial_hess_sigma=float(radial_defaults["radial_hess_sigma"]),
+        radial_envelope_smooth_sigma=float(radial_defaults["radial_envelope_smooth_sigma"]),
         prominence=(
-            float(params.radial_prominence)
-            if params.radial_prominence is not None
-            else None
+            float(prominence_default) if prominence_default is not None else None
         ),
-        plateau_size=int(params.radial_plateau_size),
+        plateau_size=int(radial_defaults["radial_plateau_size"]),
         toggles=ContourParamToggles(),
     )
 
@@ -444,7 +445,7 @@ def build_session_grid(
 
     Mirrors the ``spatial_extract_boundaries`` pipeline: vertex threshold from
     ``min_overlap_pct`` -> interpolation -> optional island cleaning (keep only
-    the peak's connected component). Composes only production functions so the
+    the largest connected component). Composes only production functions so the
     GUI preview and the pipeline produce identical grids. Returns
     ``(grid_u, grid_v, grid_z, title, n_touches)``.
     """

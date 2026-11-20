@@ -17,6 +17,9 @@ from matplotlib.lines import Line2D
 from pathlib import Path
 from scipy import stats
 
+from analysis.receptive_field_mapping.rendering.depth_along_normal_caveat import (
+    add_depth_along_normal_caveat,
+)
 from analysis.receptive_field_mapping.rendering.fit_models import fit_model as _fit_model
 from analysis.receptive_field_mapping.rendering.rf_response_tuning_renderer import (
     _BG,
@@ -265,6 +268,7 @@ def render_session_spatial_tuning(
         )
 
     fig.tight_layout()
+    add_depth_along_normal_caveat(fig, [tuning_feature])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -433,6 +437,7 @@ def render_overlay_spatial_tuning(
             legend.get_title().set_color('white')
 
     fig.tight_layout()
+    add_depth_along_normal_caveat(fig, [tuning_feature])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)

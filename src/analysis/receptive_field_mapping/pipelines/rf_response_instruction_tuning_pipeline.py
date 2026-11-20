@@ -7,7 +7,7 @@ Groups single touches by designed metadata instruction levels and renders:
 
 Output layout::
 
-    4_analysed/stimulus_response_instruction_tuning/iff_{metric}/
+    4_analysed/3_stimulus/20_response_instruction_tuning/iff_{metric}/
         response_instruction_tuning_sentinel.json
         {category_col}/
             {gesture_subset}/
@@ -20,6 +20,7 @@ Output layout::
 
 import logging
 from pathlib import Path
+from typing import Mapping
 
 import numpy as np
 import pandas as pd
@@ -34,6 +35,7 @@ from analysis.receptive_field_mapping.pipelines.rf_response_tuning_pipeline impo
     _filter_gesture,
     _write_sentinel,
     _load_session_metadata_df,
+    _metadata_dir_for,
 )
 from analysis.receptive_field_mapping.pipelines.rf_touch_feature_radar_pipeline import (
     _find_feature_csv,
@@ -159,6 +161,8 @@ def run_response_instruction_tuning(
     session_config_paths: list[tuple[Path, Path]],
     options: dict,
     output_base_dir: Path,
+    *,
+    metadata_dirs: Mapping[Path, Path],
 ) -> None:
     """Render instruction-tuning bar chart PNGs for all sessions and response metrics.
 
@@ -193,14 +197,16 @@ def run_response_instruction_tuning(
           (default ``1.0``).
         - ``force_processing`` — re-render even when sentinel exists
           (default ``False``).
-        - ``metadata_dir`` — subdirectory under ``4_analysed/`` for metadata
-          CSVs (default ``"touch_prepare_sessions"``).
         - ``metadata_filename`` — filename template for the metadata CSV;
           must contain ``{session_id}``
           (default ``"{session_id}_prepared.csv"``).
     output_base_dir:
         Root output directory, e.g.
-        ``database_path / '4_analysed' / STIMULUS_RESPONSE_INSTRUCTION_TUNING``.
+        ``analysed_dir(database_path, STIMULUS_RESPONSE_INSTRUCTION_TUNING)``.
+    metadata_dirs:
+        Resolved per-session metadata folder (``touch_prepare_sessions``
+        output) for each ``database_path`` in *session_config_paths*
+        (keyword-only, required).
 
     Raises
     ------
@@ -219,7 +225,6 @@ def run_response_instruction_tuning(
 
     clip_percentile: float = float(options.get("clip_percentile", 1.0))
     force_processing: bool = bool(options.get("force_processing", False))
-    metadata_dir: str = str(options.get("metadata_dir", "touch_prepare_sessions"))
     metadata_filename: str = str(
         options.get("metadata_filename", "{session_id}_prepared.csv")
     )
@@ -310,8 +315,7 @@ def run_response_instruction_tuning(
 
             # --- Load metadata CSV and merge ---
             meta_df = _load_session_metadata_df(
-                database_path,
-                metadata_dir,
+                _metadata_dir_for(metadata_dirs, database_path),
                 metadata_filename,
                 session_id,
                 tuning_categories,

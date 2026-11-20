@@ -1,34 +1,43 @@
 {
-  "explore_precompute_caches": [
-    0.0,
-    62.99999999999999
-  ],
-  "explore_preparation": [
-    557.9849425664422,
-    40.99664717637046
-  ],
-  "explore_feature_space": [
-    353.2992624999998,
-    180.27086875000003
-  ],
-  "explore_touch_playback": [
-    791.0797975150299,
-    42.734066361999226
-  ],
-  "explore_single_touch_rf": [
-    791.9673038561926,
-    146.66912861245098
-  ],
-  "explore_touch_population": [
-    774.7853705730812,
-    252.478376071904
-  ],
-  "explore_rf_gallery": [
-    1102.6420884674194,
-    143.33528234618547
-  ],
-  "explore_rf_surface": [
-    1099.1477842448976,
-    290.2090857200925
-  ]
+  "nodes": {
+    "explore_precompute_caches": [
+      3100.0,
+      -280.0
+    ],
+    "explore_preparation": [
+      3100.0,
+      120.0
+    ],
+    "explore_feature_space": [
+      3480.0,
+      -280.0
+    ],
+    "explore_touch_playback": [
+      3500.0,
+      0.0
+    ],
+    "explore_single_touch_rf": [
+      3100.0,
+      -180.0
+    ],
+    "explore_touch_population": [
+      3180.0,
+      -480.0
+    ],
+    "explore_rf_gallery": [
+      3100.0,
+      20.0
+    ],
+    "explore_rf_surface": [
+      3100.0,
+      -80.0
+    ]
+  },
+  "view": {
+    "scale": 0.512696229479118,
+    "center": [
+      3425.0300646525848,
+      -35.10850863539096
+    ]
+  }
 }

@@ -1,8 +1,8 @@
 """Figures for ``docs/spatial_extract_boundaries`` — the radial-foot workflow.
 
-The pipeline is configured to run the **radial "foot of mountain"** boundary
-(``boundary_method: radial`` in the checked-in DAG), so these figures document
-that single method as an ordered walk through its subprocesses, using the actual
+These figures document the **radial "foot of mountain"** boundary method (node
+``spatial_extract_boundary__radial``; the pipeline's default method is
+``area_curve``) as an ordered walk through its subprocesses, using the actual
 DAG parameter values.
 
 Loads the population heatmap grid of one worked example (session
@@ -44,6 +44,10 @@ import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 from _vendor.path_tools import get_project_data_root
+from analysis.receptive_field_mapping.data.rf_boundary_io import (
+    boundary_response_fields_npz_path,
+    boundary_session_extract_dir,
+)
 from analysis.receptive_field_mapping.metrics.rf_inflection_boundary import (
     compute_laplacian_arrays,
     find_peak_location,
@@ -83,12 +87,21 @@ def _require(p: Path) -> Path:
     return p
 
 
-def _load_grid():
-    data_root = Path(get_project_data_root())
-    npz_path = _require(
-        data_root / "4_analysed" / "spatial_extract_boundaries" / "iff_mean"
-        / SESSION / f"{SESSION}_population_response_fields.npz"
+def radial_response_fields_npz(data_root: Path) -> Path:
+    """The worked example's grid NPZ: the ``radial`` method folder's copy.
+
+    Since the per-method fan-out every method writes its own
+    ``<session>/<method>/<session>_population_response_fields.npz`` (the grids are
+    method-independent); these figures document the radial method, so they read
+    the radial copy.
+    """
+    return boundary_response_fields_npz_path(
+        boundary_session_extract_dir(Path(data_root), "mean", SESSION), "radial", SESSION,
     )
+
+
+def _load_grid():
+    npz_path = _require(radial_response_fields_npz(Path(get_project_data_root())))
     d = np.load(npz_path, allow_pickle=True)
     return d[f"grid_u_{GTYPE}"], d[f"grid_v_{GTYPE}"], d[f"grid_z_{GTYPE}"]
 

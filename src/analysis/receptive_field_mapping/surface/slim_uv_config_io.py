@@ -151,9 +151,13 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def config_path_for_session(output_dir: Path, session_id: str) -> Path:
-    """Return ``<output_dir>/<session_id>/slim_uv_config.yaml``."""
-    return Path(output_dir) / session_id / "slim_uv_config.yaml"
+def config_path_for_session(configure_dir: Path, session_id: str) -> Path:
+    """Return ``<configure_dir>/<session_id>/slim_uv_config.yaml``.
+
+    *configure_dir* is the resolved ``spatial_configure_slim_uv`` folder (the
+    hand-entered configs), never the precompute npz folder.
+    """
+    return Path(configure_dir) / session_id / "slim_uv_config.yaml"
 
 
 def load_slim_uv_config(path: Path) -> SlimUvConfig:
