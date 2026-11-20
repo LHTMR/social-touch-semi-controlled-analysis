@@ -9,14 +9,13 @@ Where each definition comes from:
 
 - Firing outcomes: columns named in ``configs/touch_response_curves.yaml``, read per touch by
   ``read_regions`` in ``stats_design/analysis_v1/code/av1_maps.py`` and ``touch_raw_max`` in
-  ``moving_window_k30_fullrange/similarity_boxes/code/sb_compute.py``, both under
-  ``figure_review_2026-10-05/rf_boundary_methods_investigation``.
+  ``moving_window_k30_fullrange/similarity_boxes/code/sb_compute.py``, both of the 2026-11 sandbox investigation (not part of this repository).
 - Map outcomes: ``gui/group_data.py``, ``derive_outcomes``, a copy of the run's ``characteristics``
   and ``cm_chars``.
 - Perimeters: ``methods/area_curve.py``, in the run's folder beside the scripts above.
 
 The look follows the RF viewer, ``gui/group_drawing.py``. Its colour map, start scale and perimeter
-colours are read from ``configs/touch_response_curves_group_viewer.yaml``. Its line widths and peak
+colours are read from ``configs/legacy/touch_response_curves_group_viewer.yaml``. Its line widths and peak
 mark are written inline there, so they are copied below, and a test draws with the viewer's own
 functions and fails if they stop agreeing.
 

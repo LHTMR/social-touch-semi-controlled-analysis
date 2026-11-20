@@ -20,7 +20,7 @@ from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
 )
 from analysis.touch_response_curves.presentation import NEUTRAL_MID
 
-CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "touch_response_neuron_categories.yaml"
+CONFIG_PATH = Path(__file__).resolve().parents[4] / "configs" / "legacy" / "touch_response_neuron_categories.yaml"
 SOURCES_DISAGREE = "sources disagree"
 NO_CATEGORY = "no category"
 _CONTACT_TYPES_IN_PICKLES = ("tap", "stroke")

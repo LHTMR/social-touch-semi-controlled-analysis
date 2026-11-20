@@ -28,7 +28,7 @@ def set_idle_priority() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=["labels", "figures", "all"])
-    parser.add_argument("--config", type=Path, default=Path("configs/touch_labels_vs_measured_contact_speed.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/legacy/touch_labels_vs_measured_contact_speed.yaml"))
     args = parser.parse_args()
     set_idle_priority()
     config = read_config(args.config)

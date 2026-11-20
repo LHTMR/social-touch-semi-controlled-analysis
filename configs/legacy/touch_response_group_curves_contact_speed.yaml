@@ -1,3 +1,5 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (<projects folder>/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
 # Touch response curves for the 6 receptive-field map outcomes, on groups of touches, tap velocity = fall speed per tap, stroke velocity = speed of the contact on the skin, not of the hand (the researcher's decisions, 2026-11-03).
 # The 3 coverage-matched outcomes are dropped. Results go to 4_cross/10_touch_response_curves_map_outcomes_contact_speed.
 # Read with ruamel.yaml at the entry point only (group_curve_config.read_group_curves_config_file).

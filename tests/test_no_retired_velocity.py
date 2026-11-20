@@ -30,11 +30,20 @@ def test_no_production_file_names_a_retired_velocity_field(name):
     assert not offenders, f"{name} still named in: {offenders}"
 
 
+RETIRED_HEADER, SANDBOX_HEADER = "# RETIRED velocity", "# LEGACY (plan phase 6b"
+
+
+def _retired_legacy_configs() -> list[Path]:
+    return sorted(p for p in LEGACY_DIR.glob("touch_*.yaml") if p.read_text(encoding="utf-8").startswith(RETIRED_HEADER))
+
+
 def test_retired_configs_live_in_legacy_with_a_retired_header():
     legacy = sorted(LEGACY_DIR.glob("touch_*.yaml"))
-    assert len(legacy) == 6
-    for path in legacy:
-        assert path.read_text(encoding="utf-8").startswith("# RETIRED velocity"), path
+    assert len(_retired_legacy_configs()) == 6                      # the configs of the retired velocity (plan phase 5)
+    others = [p for p in legacy if p not in _retired_legacy_configs()]
+    assert len(others) == 10                                        # the sandbox-bound baseline configs moved in plan phase 6b
+    for path in others:
+        assert path.read_text(encoding="utf-8").startswith(SANDBOX_HEADER), path
 
 
 def test_guard_raises_on_nested_retired_names():
@@ -45,14 +54,14 @@ def test_guard_raises_on_nested_retired_names():
     raise_if_retired_velocity({"columns": {"tap": "tap_fall_speed", "stroke": "stroke_contact_speed"}}, "x")
 
 
-@pytest.mark.parametrize("path", sorted(LEGACY_DIR.glob("touch_response_*curves*.yaml")))
+@pytest.mark.parametrize("path", sorted(p for p in LEGACY_DIR.glob("touch_response_*curves*.yaml") if p.read_text(encoding="utf-8").startswith("# RETIRED velocity")))
 def test_legacy_configs_are_refused_by_the_config_readers(path):
     from ruamel.yaml import YAML
 
     raw = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
     if "group_viewer" in path.name:
         with pytest.raises(ValueError, match="retired velocity"):
-            read_viewer_config(path)
+            read_viewer_config(path, LEGACY_DIR)
     elif "group_curves" in path.name:
         with pytest.raises(ValueError, match="retired velocity"):
             parse_group_curves_config(raw)

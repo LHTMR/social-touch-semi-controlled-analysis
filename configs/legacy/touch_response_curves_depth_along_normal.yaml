@@ -1,3 +1,5 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (<projects folder>/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
 # Touch response curves for the 7 firing outcomes. Tap velocity = fall speed per tap; stroke velocity = speed of the contact on the skin, not of the hand (the researcher's decisions, 2026-11-03).
 # Definitions: touch_response_curves_input_fall_speed/code/fs1_fall_speed.py, touch_response_curves_input_contact_speed/code/cs1_contact_speed.py. Results go to 4_cross/10_touch_response_curves_contact_speed.
 # Plan: docs/development/plans/active/touch-response-curves-firing.md

@@ -38,7 +38,7 @@ from analysis.touch_response_curves.group_simulation import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_dir", type=Path, nargs="?")
-    parser.add_argument("--config", type=Path, default=Path("configs/touch_response_group_curves_contact_speed.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/legacy/touch_response_group_curves_contact_speed.yaml"))
     parser.add_argument("--workers", type=int)
     parser.add_argument("--time-only", action="store_true")
     parser.add_argument("--part", choices=("noise", "shapes"))

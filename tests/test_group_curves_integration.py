@@ -30,8 +30,8 @@ from analysis.touch_response_curves.sentence_check import SentenceMismatch
 from analysis.touch_response_curves.touch_table import sha256_of_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_group_curves_contact_speed.yaml"
-FIRING_CONFIG = REPO_ROOT / "configs" / "touch_response_curves_contact_speed.yaml"
+SHIPPED_CONFIG = REPO_ROOT / "configs" / "legacy" / "touch_response_group_curves_contact_speed.yaml"
+FIRING_CONFIG = REPO_ROOT / "configs" / "legacy" / "touch_response_curves_contact_speed.yaml"
 TEST_OUTCOMES = ("area_core_mm2", "foot_dice", "coverage_mm2")
 
 

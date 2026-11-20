@@ -23,7 +23,7 @@ from analysis.touch_response_curves.sentence_check import (
 from analysis.touch_response_curves.touch_table import sha256_of_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SHIPPED_CONFIG = REPO_ROOT / "configs" / "touch_response_curves_contact_speed.yaml"
+SHIPPED_CONFIG = REPO_ROOT / "configs" / "legacy" / "touch_response_curves_contact_speed.yaml"
 N_FEW_TOUCHES = 3
 
 

@@ -1,3 +1,5 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (<projects folder>/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
 firing_dir: <data root>/4_analysed\4_cross\10_touch_response_curves_depth_along_normal
 map_dir: <data root>/4_analysed\4_cross\10_touch_response_curves_map_outcomes_depth_along_normal
 root: <figure-review folder>\touch_response_curves_gallery_2026-11-02\all_13_outcomes_depth_along_normal

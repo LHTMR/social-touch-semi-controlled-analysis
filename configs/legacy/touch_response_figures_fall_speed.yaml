@@ -1,3 +1,5 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (<projects folder>/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
 # The all-outcomes figures of the fall-speed run. Read through figures/figure_run_settings.py when the environment variable
 # TOUCH_RESPONSE_FIGURE_SETTINGS names this file. Every key is required and an unknown key raises.
 firing_dir: '<data root>/4_analysed - backup - 2026-11-04\4_cross\10_touch_response_curves_fall_speed'
