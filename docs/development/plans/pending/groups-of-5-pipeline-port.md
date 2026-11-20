@@ -189,6 +189,42 @@ Rules identical to the 2026-11-19 run: 25% coverage (config values coverage.lega
 - Tests: config raises for each forbidden key; maps keep a vertex pressed by exactly one single touch; groups with no 1-of-5 vertex have bit-identical maps to the Phase-1 maps (blueprint stage 9 check); report of groups whose hotspot now sits on a 1-of-5 vertex; per-unit before/after report for global RF (decision 6: rebuild-and-report).
 - Ledger: smoke-unit change in groups' outcomes and shapes.
 
+#### Phase 2 results (2026-11-20, no coverage rule)
+
+**What was removed (before -> after).**
+- Before: a vertex pressed by fewer than a share of the single touches of its subset was blanked (-1, then NaN in the grid). The share was 25 % (`min_overlap_pct: 25`, `vertex_threshold_ratio: 0.25`, `compute_threshold_from_ratio` + `apply_vertex_threshold` in `rf_population_heatmap.py`, default `min_overlap_pct = 25.0` in `rf_boundary_types.py`, `LegacyCoverageRule` / `LegacyRoundedShareRule` in the groups-of-5 chain, `coverage:` blocks in `configs/groups_maps.yaml` and `configs/global_rf.yaml`).
+- After: no parameter, no function and no config key. Every vertex pressed by at least one single touch keeps its value; the per-vertex press count stays stored with each map (`GroupMap.vertex_count`, `HalfMap.vertex_count`, `unique_count_<gesture>` in the response-fields NPZ). `utils/pipeline/coverage_guard.py` raises at load for `min_overlap_pct`, `vertex_threshold_ratio`, `vertex_threshold`, `minimum_share`, `min_share`, `share_pct`, `legacy_share_pct` anywhere in a DAG YAML (`DagConfigHandler`, `DagConfigModel`), and additionally for a `coverage` block in `groups_maps.yaml`, `global_rf.yaml` and `feature_outcomes.yaml`. The inputs manifest records `coverage = {share_rules: 0, min_single_touches_per_vertex: 1}` and verify checks it.
+- Removed in the DAG files (processing DAG and both rebuild_2026-11-04 files): `min_overlap_pct` at 6 nodes each, `vertex_threshold_ratio` at 4 nodes each, `vertex_threshold` at 1 node each. Tuned-contour JSON files lose the key `min_overlap_pct` and the toggle `param_enabled.min_overlap_pct`; a JSON that still has them raises.
+- Consumers changed: `rf_boundary_preparation`, `rf_boundary_types` (`BoundaryParams`, `ContourParamToggles`, `GestureContourParams`, `PreparedBoundaryData`), `rf_contour_params_io` (`build_session_grid` no longer takes a share), `rf_boundary_io` (no `min_overlap_pct` / `threshold_<gesture>` in the NPZ), `boundary/vertex_context.py` (`GestureVertexContext.threshold` removed), the two tap-stroke / proximal-distal comparison pipelines, grid pipeline, grid-metrics pipeline, spatial-tuning pipeline, response-field pipeline, session-comparison renderer, boundary renderers (titles no longer print a threshold), `rf_contour_tuning_viewer` (spinner, toggle, help text), `touch_population_explorer` (the "Min overlaps" control), `grid_group_dialog`, `task_detail_panel`, `scripts/analysis_workflow_processing.py`, `scan_edge_rfs.py`, the sandbox contour scripts and the two pptx generators.
+- Not touched (flagged): `src/analysis/rf_drivers` and `configs/rf_driver_analysis.yaml` keep their own analysis variant `support_min_overlap_pct` / support rule `min_overlap` (a separate descriptor study that thresholds a stored map itself; it still reads `unique_count` from the NPZ). It is not a pipeline map rule, so it was left for the researcher to decide.
+- Legacy numbers stay provable: `tests/legacy_coverage.py` pins the 2026-11-19 rule (group maps: max(1, ceil(25 % x 5)) = 2 of 5; global halves: max(1, round(25 % x n))) and installs it into the worker processes of the equivalence tests (`pytest -m equivalence`). Nothing in `src/` or `configs/` knows it.
+
+**Attribution ladder, smoke units** (ST16-03 tap, ST18-01 tap, ST13-03 stroke; 138 groups; phase-1 smoke `*_smoke` folders against `*_smoke_phase2` folders built from `configs/feature_outcomes_smoke_phase2.yaml`; DAG `configs/analyse_workflow_processing_feature_outcomes_smoke_phase2.yaml`; 6 workers, Idle priority; verify.json passed, 187 checks).
+
+| Item | Phase-1 smoke (25 % rule) | Phase 2 (no rule) | Change |
+|---|---|---|---|
+| single-touch table | | | identical rows |
+| groups (membership, search does not read maps) | 138 | 138 | 0 groups changed |
+| group outline status | 135 ok, 3 outline_failed (ST18-01 tap groups 17, 40, 85) | 138 ok | 3 groups gain an outline |
+| groups whose hotspot cell moved (start inside the small foot) | | | 50 of 138 (ST13-03 stroke 6 of 26, ST16-03 tap 1 of 6, ST18-01 tap 43 of 106) |
+| groups whose hotspot now sits on a vertex pressed by 1 of the 5 single touches | 0 by construction | 18 of 138 | ST13-03 stroke 2, ST16-03 tap 0, ST18-01 tap 16 |
+| global RF small half, cells core / mid / foot | ST13-03 stroke 18 / 167 / 734; ST18-01 tap 73 / 103 / 160 | 37 / 163 / 490; 205 / 277 / 410 | outlines change; ST16-03 tap (25 < 30) unchanged: no outline |
+| global RF large half, cells core / mid / foot | ST18-01 tap 1477 / 1842 / 1962 | 2241 / 2499 / 2884 | ST13-03 stroke (9) and ST16-03 tap (11) still no outline |
+
+| Outcome | groups compared | changed (> 1e-9 relative) | median relative change of the changed | maximum relative change |
+|---|---|---|---|---|
+| area core | 135 | 121 | 45 % | 2275 % |
+| area mid | 135 | 129 | 18 % | 1048 % |
+| area foot | 135 | 133 | 30 % | 624 % |
+| max raw IFF per single touch (outline-free) | 138 | 0 | - | 0 |
+| mean IFF core | 135 | 125 | 3.0 % | 887 % |
+| mean IFF mid ring | 119 | 118 | 2.1 % | 3035 % |
+| mean IFF foot ring | 135 | 135 | 11.8 % | 561 % |
+
+The three groups that gained an outline add values to the area and mean outcomes (3 blank-status changes each; the mid ring has 17 because ring values also flip between blank and filled). Fits: 21 of 21 re-fitted, **7 chose a different shape set** (ST13-03 stroke area core; ST18-01 tap area core, mid, foot and the three mean-IFF zones), 12 equation texts changed, median |change| of the nested held-out score over the 14 fits with an equation 0.10 (the largest, 991, is ST13-03 stroke area foot: nested score -991.7 in phase 1 against -0.59 in phase 2). Attribution: every change in this table is caused by the rule removal alone (groups, table and the outcome-free raw IFF are unchanged, so nothing else moved).
+
+**Tests.** Default `pytest`: 3069 passed, 52 skipped, 18 deselected (the `equivalence` marker), 0 failed. Equivalence tests under the pinned legacy rule (`pytest -m equivalence tests/test_groups_maps_equivalence.py tests/test_global_rf_equivalence.py`, reference snapshot port_reference_2026-11-19): 4 passed. 138 of 138 group maps bit-identical (largest deviation 0.0) and 22 of 22 units' global outlines identical (35 outline sets, largest start deviation 0.0). New tests: `tests/test_coverage_guard.py` (every forbidden key raises at any depth, DAG files and GUI model raise), forbidden-key tests in `tests/test_groups_maps.py` and `tests/test_global_rf.py`, removed-flag tests in `tests/test_rf_contour_params.py`, one-touch-vertex tests in `tests/test_rf_population_heatmap.py`, `tests/test_rf_population_grid_pipeline.py` and `tests/test_groups_maps.py`, and the bit-identical-without-1-of-5-vertex check (blueprint stage 9).
+
 ### Phase 3: Contact-row depth/area means (rule b) (1.5 d)
 - Fix src/analysis/touch_analytics/extraction_pipeline.py:426-439 (group aggregates apply contact filter for contact_depth*, contact_area columns; document which columns) and single_touch/table.py (depth_area). Decision 22 resolved as: the table builder computes the contact-only means itself.
 - Tests: synthetic single touch with 10 contact rows and 6 zero rows gives the contact-only mean; touches with zero contact rows -> undefined -> flagged for Phase 4; feature extraction column parity test for non-affected columns; documented effect size (zero rows bias taps 2-7% low; 7 taps cross 350 mm2) recomputed and printed.

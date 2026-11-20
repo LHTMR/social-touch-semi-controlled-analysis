@@ -142,8 +142,9 @@ def test_group_maps_reproduce_stored_maps():
     print(f"units {len(units)} {units}: groups compared {len(recs)}, maps bit-identical {n_exact}, largest |map deviation| {max_dev!r}")
 
 
-def test_unpatched_process_reproduces_stored_maps():
+def test_unpatched_process_reproduces_stored_maps(monkeypatch):
     """First groups of the default units computed in this process, where matplotlib is NOT patched (the memoisation is installed only in pool workers)."""
+    monkeypatch.setattr(GM, "build_group_map", legacy_coverage.legacy_group_map)   # the stored maps were made under the pinned legacy coverage rule
     ref = reference_dir()
     cfg = load_config(CONFIG_PATH)
     g, go = load_tables(ref)
