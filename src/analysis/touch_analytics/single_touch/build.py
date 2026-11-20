@@ -14,12 +14,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from analysis.pipeline.compute_limits import HARD_MAX_WORKERS
 from analysis.touch_analytics.single_touch import table as T
 from analysis.touch_analytics.single_touch import velocity as V
 from analysis.touch_analytics.single_touch.config import SingleTouchTableConfig
 from analysis.touch_analytics.single_touch.session_io import KEY, SessionFiles, resolve_data_root, session_files, touches_of_session
 
-MAX_WORKERS = 6
+MAX_WORKERS = HARD_MAX_WORKERS   # the stage checks the configured cap (compute_limits); this is the ceiling of any configuration
 BLAS_VARIABLES = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
 
 
@@ -110,11 +111,29 @@ def _write_with_sha(df: pd.DataFrame, path: Path) -> str:
     return digest
 
 
-def build_tables(cfg: SingleTouchTableConfig, out_dir: Path, workers: int, data_root: Path | None = None) -> BuildResult:
-    """Build every neuron's single touches, check the expected counts and write per_tap_fall_speed.csv, per_stroke_contact_speed.csv, touch_table_all.csv
-    and the exports of the config (each with a .sha256 file) into out_dir."""
-    res = build_table(cfg, cfg.neurons, workers, data_root)
-    check_counts(cfg, res.table)
+def check_counts_subset(cfg: SingleTouchTableConfig, table: pd.DataFrame, neurons: tuple[str, ...]) -> None:
+    """Partial run: only the expected valid counts of the built neurons that the config names are checked (the totals belong to the full run)."""
+    for neuron, counts in cfg.expected.valid_by_neuron_and_contact_type.items():
+        if neuron not in neurons:
+            continue
+        for g, n in counts.items():
+            got = int(((table.neuron_id == neuron) & (table.contact_type == g) & table.valid).sum())
+            if got != n:
+                raise ValueError(f"{neuron} {g}: {got} valid single touches, expected {n}")
+
+
+def build_tables(cfg: SingleTouchTableConfig, out_dir: Path, workers: int, data_root: Path | None = None, neurons: tuple[str, ...] | None = None) -> BuildResult:
+    """Build the single touches of the neurons (None = every neuron of the config, with all expected counts checked; a partial run checks only the counts
+    the config names for the built neurons) and write per_tap_fall_speed.csv, per_stroke_contact_speed.csv, touch_table_all.csv and the exports of the
+    config (each with a .sha256 file; an export whose neurons are not all built holds the built ones, and an export with none of them is not written)."""
+    if neurons is None:
+        res = build_table(cfg, cfg.neurons, workers, data_root)
+        check_counts(cfg, res.table)
+    else:
+        if not neurons or set(neurons) - set(cfg.neurons):
+            raise ValueError(f"neurons must be a non-empty subset of the configured neurons, got {neurons}")
+        res = build_table(cfg, tuple(neurons), workers, data_root)
+        check_counts_subset(cfg, res.table, tuple(neurons))
     out_dir.mkdir(parents=True, exist_ok=True)
     written = {"per_tap_fall_speed": out_dir / "per_tap_fall_speed.csv", "per_stroke_contact_speed": out_dir / "per_stroke_contact_speed.csv",
                "touch_table_all": out_dir / "touch_table_all.csv"}
@@ -123,6 +142,8 @@ def build_tables(cfg: SingleTouchTableConfig, out_dir: Path, workers: int, data_
     out = {k: (p, _write_with_sha(frames[k], p)) for k, p in written.items()}
     for x in cfg.exports:
         part = res.table[res.table.neuron_id.isin(x.neurons)]
+        if neurons is not None and len(part) == 0:
+            continue
         if x.valid_only:
             part = part[part.valid]
         out[x.name] = (out_dir / x.file, _write_with_sha(part[list(x.columns)], out_dir / x.file))

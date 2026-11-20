@@ -330,6 +330,61 @@ cross_rf_drivers:
     only, no test). Reads the paths declared in its own config file and
     writes only under that file's output folder; no window is opened.
 
+touch_build_touch_table:
+  label: Build Single-Touch Table
+  description: >-
+    Reads the series CSVs and the Kinect data of every neuron in the run and writes one row per single touch (tap fall speed or stroke contact speed, along-normal depth, contact area, validity) into 4_analysed/0_foundation/30_build_touch_table, with SHA-256 files and the velocity tables.
+
+spatial_build_global_rf:
+  label: Build Global RF (Small / Large)
+  description: >-
+    Splits the single touches of every neuron x contact type at the contact-area threshold and builds the small- and large-contact receptive-field outlines, writing a pickle per unit and unit_summary.csv into 4_analysed/2_spatial/70_build_global_rf.
+
+cross_feature_outcomes_inputs:
+  label: Feature-Outcome Inputs Manifest
+  description: >-
+    Records versions, git commit, SHA-256 of every input file, the config snapshot, the coverage rule in force and the worker cap in inputs_manifest.json under 4_analysed/4_cross/40_feature_outcomes_inputs.
+
+cross_search_groups:
+  label: Search Groups of 5
+  description: >-
+    Searches deterministically for groups of 5 alike single touches of every neuron x contact type and writes groups.csv, s1_summary.json and search_budget.json into 4_analysed/4_cross/50_search_groups.
+
+cross_build_group_maps:
+  label: Build Group Maps
+  description: >-
+    Builds the receptive-field map and area-curve outline of every group of 5 single touches into 4_analysed/4_cross/60_build_group_maps.
+
+cross_build_group_outcomes:
+  label: Build Group Outcomes
+  description: >-
+    Grows each group outline inside the unit small-contact foot and writes the seven outcomes per group (zone firing, raw maximum, zone areas) into 4_analysed/4_cross/70_build_group_outcomes.
+
+cross_fit_equations:
+  label: Fit Equations
+  description: >-
+    Runs the equation search for every neuron x contact type x outcome and writes one JSON per fit, with the skipped grid points counted, into 4_analysed/4_cross/80_fit_equations.
+
+cross_test_chance:
+  label: Test Against Chance
+  description: >-
+    Refits every equation with 20 or more groups on shuffled outcomes and writes one JSON per shuffle into 4_analysed/4_cross/90_test_chance.
+
+cross_collect_feature_outcomes:
+  label: Collect Feature-Outcome Tables
+  description: >-
+    Combines the fit and shuffle files into the result tables and the page data under 4_analysed/4_cross/95_collect_feature_outcomes.
+
+cross_verify_feature_outcomes:
+  label: Verify Feature Outcomes
+  description: >-
+    Checks counts, statuses, declared-versus-actual lists in both directions, input hashes, the config snapshot and repeated runs, and writes verify.json into 4_analysed/4_cross/96_verify_feature_outcomes; raises on any failure.
+
+cross_report_feature_outcomes:
+  label: Report Feature Outcomes
+  description: >-
+    Builds the offline results page rf_outcomes_vs_features.html in plain words from the verified outputs into 4_analysed/4_cross/97_report_feature_outcomes; opens nothing.
+
 # ---- Viewers DAG ----
 
 explore_precompute_caches:

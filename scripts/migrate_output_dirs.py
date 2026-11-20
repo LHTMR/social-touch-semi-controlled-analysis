@@ -191,6 +191,13 @@ MIGRATION_LOG_SUFFIX = ".json"
 LOCAL_LOG_DIRNAME = "migrate_output_dirs"
 
 
+FEATURE_OUTCOME_CHAIN_NODES = (
+    "touch_build_touch_table", "spatial_build_global_rf", "cross_feature_outcomes_inputs", "cross_search_groups", "cross_build_group_maps",
+    "cross_build_group_outcomes", "cross_fit_equations", "cross_test_chance", "cross_collect_feature_outcomes", "cross_verify_feature_outcomes",
+    "cross_report_feature_outcomes",
+)
+
+
 def _check_mapping_covers_layout() -> None:
     """Every LAYOUT path must be the target of exactly one migration rule."""
     special = {
@@ -200,6 +207,8 @@ def _check_mapping_covers_layout() -> None:
         # Created after the flat layout was retired, so no flat folder maps to it.
         CROSS_TOUCH_RESPONSE_CURVES,
     }
+    # Same for the groups-of-5 feature-outcome chain (plan groups-of-5-pipeline-port).
+    special |= {entry.path for entry in LAYOUT if set(entry.nodes) & set(FEATURE_OUTCOME_CHAIN_NODES)}
     for flat in (FLAT_SETTINGS_FILE, FLAT_CAMERA, FLAT_COMPUTE_SERIES, FLAT_RENDER_SESSIONS):
         if flat not in FLAT_TO_LAYOUT:
             raise ValueError(f"{flat!r} is missing from FLAT_TO_LAYOUT.")
