@@ -26,9 +26,7 @@ def test_production_config_parses():
     cfg = MC.load_config(CONFIG_PATH)
     assert not hasattr(cfg, "coverage")
     assert cfg.area_curve.multi_peak is False and cfg.area_curve.level_method == "pl3"
-    assert cfg.results_dir_of("ST18-01") != cfg.results_dir_of("ST13-01")
-    with pytest.raises(ValueError, match="no single-touch source"):
-        cfg.results_dir_of("ST99-99")
+    assert cfg.inputs.data_root.is_dir() and cfg.inputs.geometry_method == "radial"
 
 
 @pytest.mark.parametrize("path,value,msg", [
@@ -53,10 +51,18 @@ def test_config_rejects_missing_and_unknown_keys():
         MC.parse_config(raw)
 
 
-def test_config_rejects_neuron_served_twice():
+def test_config_rejects_old_sandbox_sources_and_bad_input_keys():
     raw = raw_config()
-    raw["single_touch_sources"][1]["neurons"] = ["ST13-01"]
-    with pytest.raises(ValueError, match="two sources"):
+    raw["single_touch_sources"] = [{"results_dir": "x", "neurons": ["ST13-01"]}]
+    with pytest.raises(ValueError, match="single_touch_sources"):
+        MC.parse_config(raw)
+    raw = raw_config()
+    raw["single_touch_inputs"]["max_slim_to_raw_distance_mm"] = 0
+    with pytest.raises(ValueError, match="max_slim_to_raw_distance_mm"):
+        MC.parse_config(raw)
+    raw = raw_config()
+    raw["single_touch_inputs"]["data_root"] = "no_such_folder_for_this_test"
+    with pytest.raises(FileNotFoundError):
         MC.parse_config(raw)
 
 

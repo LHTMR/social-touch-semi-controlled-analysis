@@ -1,6 +1,6 @@
 """Receptive-field map of one group of 5 single touches (neuron x contact type), ported from the 2026-11-19 sandbox run.
 
-Sandbox chain: cs4_group_maps.compute_group -> moving_window.run_map -> rfb touchdata.resampled_session / make_map. One group map is built from
+Ported from the sandbox chain cs4_group_maps.compute_group -> moving_window.run_map -> rfb touchdata.make_map. One group map is built from
 the per-single-touch matrices of the neuron on the SLIM mesh vertices (R = depth-weighted rate, M = vertex pressed, C = contact count):
 
     pre[v]   = sum_t w_t R[t, v] / sum_t w_t M[t, v]     (w_t = 1 for the 5 single touches of the group, 0 otherwise)
@@ -11,15 +11,12 @@ the per-single-touch matrices of the neuron on the SLIM mesh vertices (R = depth
 No coverage rule: a vertex pressed by at least one single touch of the group keeps its value (the 25 percent rule of the 2026-11-19 run was removed
 in plan phase 2). The per-vertex press count is stored with the map (GroupMap.vertex_count).
 
-Inputs are the frozen rfb results caches of the sandbox (results_dir/_touch/<neuron>.pkl and results_dir/_sessions/<neuron>_<contact>.pkl); their
-folders come from the config (configs/groups_maps.yaml), never from this code.
+Inputs are the repo's own single-touch maps (groups/single_touch_inputs.py); their folders come from the config (configs/groups_maps.yaml), never from this code.
 """
 from __future__ import annotations
 
 import hashlib
-import pickle
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
@@ -29,41 +26,6 @@ from analysis.receptive_field_mapping.data.rf_population_heatmap import clean_he
 
 CONTACT_GESTURES = {"tap": ("tap",), "stroke": ("stroke_proximal", "stroke_distal")}
 GROUP_SIZE = 5
-
-
-def load_touch_data(results_dir: Path, neuron: str) -> dict[str, Any]:
-    """Per-single-touch sparse matrices of one neuron (rfb results cache). Validates the keys and shapes."""
-    p = Path(results_dir) / "_touch" / f"{neuron}.pkl"
-    if not p.is_file():
-        raise FileNotFoundError(p)
-    with open(p, "rb") as f:
-        d = pickle.load(f)
-    need = {"session_id", "gtypes", "R", "M", "C", "n_touches"}
-    if not need <= set(d):
-        raise ValueError(f"{p}: missing keys {sorted(need - set(d))}")
-    if d["session_id"] != neuron:
-        raise ValueError(f"{p}: holds session {d['session_id']!r}, expected {neuron!r}")
-    for k in ("R", "M", "C"):
-        if d[k].shape[0] != d["n_touches"]:
-            raise ValueError(f"{p}: {k} has {d[k].shape[0]} rows for {d['n_touches']} single touches")
-    return d
-
-
-def load_session(results_dir: Path, neuron: str, contact: str) -> dict[str, Any]:
-    """Published session of one neuron x contact type (SLIM mesh, UV grid, cell size). Validates the keys."""
-    p = Path(results_dir) / "_sessions" / f"{neuron}_{contact}.pkl"
-    if not p.is_file():
-        raise FileNotFoundError(p)
-    with open(p, "rb") as f:
-        s = pickle.load(f)
-    need = {"session_id", "gesture", "grid_u", "grid_v", "cell_mm", "vertex"}
-    if not need <= set(s):
-        raise ValueError(f"{p}: missing keys {sorted(need - set(s))}")
-    if s["session_id"] != neuron or s["gesture"] != contact:
-        raise ValueError(f"{p}: holds {s['session_id']} {s['gesture']}, expected {neuron} {contact}")
-    if not {"uv", "faces", "V"} <= set(s["vertex"]):
-        raise ValueError(f"{p}: vertex block lacks uv, faces or V")
-    return s
 
 
 def single_touch_fields(d: Mapping[str, Any], w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

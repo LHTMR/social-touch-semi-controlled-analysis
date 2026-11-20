@@ -8,6 +8,7 @@ from analysis.receptive_field_mapping.global_rf import small_large as SL
 from analysis.receptive_field_mapping.global_rf.config import GlobalRfConfig
 from analysis.receptive_field_mapping.groups import frozen_inputs as FI
 from analysis.receptive_field_mapping.groups import group_map as GM
+from analysis.receptive_field_mapping.groups import single_touch_inputs as SI
 
 
 def init_worker(memoise: bool) -> None:
@@ -20,9 +21,8 @@ def unit_job(args: tuple[GlobalRfConfig, str]) -> SL.UnitRf:
     cfg, unit = args
     neuron, contact = unit.split()
     _, tab = FI.unit_tables(cfg.search)[unit]
-    rd = cfg.maps.results_dir_of(neuron)
-    session = GM.load_session(rd, neuron, contact)
-    touch = GM.load_touch_data(rd, neuron)
+    session = SI.load_session(cfg.maps.inputs, neuron, contact)
+    touch = SI.load_touch_data(cfg.maps.inputs, neuron)
     return SL.build_unit_rf(cfg, unit, session, touch, tab["touch"].to_numpy(), tab["touch_area"].to_numpy(float))
 
 

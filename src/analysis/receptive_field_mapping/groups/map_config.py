@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from ruamel.yaml import YAML
 
+from analysis.receptive_field_mapping.groups.single_touch_inputs import SingleTouchInputs
 from analysis.receptive_field_mapping.metrics.rf_area_curve_boundary import AreaCurveParams
 from utils.pipeline.coverage_guard import reject_coverage_keys
 
@@ -18,23 +19,11 @@ AREA_CURVE_KEYS = {"sigma_mm", "level_method", "n_r", "sat_frac", "cens_frac", "
 
 
 @dataclass(frozen=True)
-class SingleTouchSource:
-    """One rfb results cache folder (holds _touch/ and _sessions/) and the neurons it serves."""
-    results_dir: Path
-    neurons: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class GroupMapConfig:
-    sources: tuple[SingleTouchSource, ...]
+    inputs: SingleTouchInputs
     area_curve: AreaCurveParams
     memoise_interpolation: bool
 
-    def results_dir_of(self, neuron: str) -> Path:
-        for s in self.sources:
-            if neuron in s.neurons:
-                return s.results_dir
-        raise ValueError(f"no single-touch source serves neuron {neuron!r}")
 
 
 def _keys(node: Any, expected: set[str], where: str) -> None:
@@ -45,31 +34,49 @@ def _keys(node: Any, expected: set[str], where: str) -> None:
         raise ValueError(f"{where}: missing keys {sorted(expected - got)}, unknown keys {sorted(got - expected)}")
 
 
+INPUT_KEYS = {"data_root", "store_dir", "population_cache_dir", "population_cache_suffix", "geometry_dir", "geometry_method", "max_slim_to_raw_distance_mm"}
+
+
+def _resolve_data_root(value: Any) -> Path:
+    """'auto' = _vendor.path_tools.get_project_data_root() (resolved once, at load time, in the main process); anything else is a folder."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("single_touch_inputs.data_root must be 'auto' or a folder")
+    if value == "auto":
+        from _vendor.path_tools import get_project_data_root
+        root = get_project_data_root()
+        if root is None:
+            raise FileNotFoundError("get_project_data_root() returned no folder")
+    else:
+        root = Path(value)
+    if not Path(root).is_dir():
+        raise FileNotFoundError(f"data root {root} is not a folder")
+    return Path(root)
+
+
+def parse_inputs(node: Any) -> SingleTouchInputs:
+    _keys(node, INPUT_KEYS, "single_touch_inputs")
+    for k in INPUT_KEYS - {"data_root", "max_slim_to_raw_distance_mm"}:
+        if not isinstance(node[k], str) or not node[k]:
+            raise ValueError(f"single_touch_inputs.{k} must be a non-empty string")
+    d = node["max_slim_to_raw_distance_mm"]
+    if isinstance(d, bool) or not isinstance(d, (int, float)) or not d > 0:
+        raise ValueError(f"single_touch_inputs.max_slim_to_raw_distance_mm must be a positive number, got {d!r}")
+    return SingleTouchInputs(data_root=_resolve_data_root(node["data_root"]), store_dir=node["store_dir"], population_cache_dir=node["population_cache_dir"],
+                             population_cache_suffix=node["population_cache_suffix"], geometry_dir=node["geometry_dir"], geometry_method=node["geometry_method"],
+                             max_slim_to_raw_distance_mm=float(d))
+
+
 def parse_config(raw: Mapping[str, Any]) -> GroupMapConfig:
     reject_coverage_keys(raw, "groups_maps", extra_keys=("coverage",))
-    _keys(raw, {"single_touch_sources", "area_curve", "performance"}, "groups_maps")
-    srcs = raw["single_touch_sources"]
-    if not isinstance(srcs, list) or not srcs:
-        raise ValueError("single_touch_sources must be a non-empty list")
-    sources, seen = [], set()
-    for i, s in enumerate(srcs):
-        _keys(s, {"results_dir", "neurons"}, f"single_touch_sources[{i}]")
-        if not isinstance(s["results_dir"], str) or not s["results_dir"]:
-            raise ValueError(f"single_touch_sources[{i}].results_dir must be a non-empty string")
-        if not isinstance(s["neurons"], list) or not s["neurons"] or not all(isinstance(n, str) and n for n in s["neurons"]):
-            raise ValueError(f"single_touch_sources[{i}].neurons must be a non-empty list of neuron names")
-        dup = seen & set(s["neurons"])
-        if dup:
-            raise ValueError(f"neurons served by two sources: {sorted(dup)}")
-        seen |= set(s["neurons"])
-        sources.append(SingleTouchSource(Path(s["results_dir"]), tuple(str(n) for n in s["neurons"])))
+    _keys(raw, {"single_touch_inputs", "area_curve", "performance"}, "groups_maps")
+    inputs = parse_inputs(raw["single_touch_inputs"])
     ac = raw["area_curve"]
     _keys(ac, AREA_CURVE_KEYS, "area_curve")
     perf = raw["performance"]
     _keys(perf, {"memoise_interpolation"}, "performance")
     if not isinstance(perf["memoise_interpolation"], bool):
         raise ValueError("performance.memoise_interpolation must be true or false")
-    return GroupMapConfig(sources=tuple(sources), area_curve=AreaCurveParams(**{k: ac[k] for k in AREA_CURVE_KEYS}),
+    return GroupMapConfig(inputs=inputs, area_curve=AreaCurveParams(**{k: ac[k] for k in AREA_CURVE_KEYS}),
                           memoise_interpolation=perf["memoise_interpolation"])
 
 

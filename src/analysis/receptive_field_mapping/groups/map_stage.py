@@ -15,6 +15,7 @@ import pandas as pd
 
 from analysis.receptive_field_mapping.groups import group_map as GM
 from analysis.receptive_field_mapping.groups import outline as OL
+from analysis.receptive_field_mapping.groups import single_touch_inputs as SI
 from analysis.receptive_field_mapping.groups.map_config import GroupMapConfig, load_config
 
 _STATE: dict = {}
@@ -45,8 +46,7 @@ def _unit_state(cfg: GroupMapConfig, neuron: str, contact: str) -> tuple[dict, d
     key = (neuron, contact)
     if _STATE.get("key") != key:
         _STATE.clear()
-        rd = cfg.results_dir_of(neuron)
-        _STATE.update(key=key, session=GM.load_session(rd, neuron, contact), touch=GM.load_touch_data(rd, neuron))
+        _STATE.update(key=key, session=SI.load_session(cfg.inputs, neuron, contact), touch=SI.load_touch_data(cfg.inputs, neuron))
     return _STATE["session"], _STATE["touch"]
 
 

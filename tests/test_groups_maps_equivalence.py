@@ -181,7 +181,7 @@ def test_repo_area_curve_is_bit_identical_to_sandbox_area_curve_on_stored_maps()
     for i in go.index[go.unit.isin(units)]:
         r = go.loc[i]
         o, _ = stored(ref, r.group_key)
-        session = GM.load_session(cfg.results_dir_of(r.neuron), r.neuron, r.contact)
+        session = legacy_coverage.legacy_load_session(None, r.neuron, r.contact)
         z = o["map"].astype(float)
         res = OL.area_curve_outline(z, (float(session["cell_mm"][0]), float(session["cell_mm"][1])), cfg.area_curve)
         st = o["results"]["area_curve"]

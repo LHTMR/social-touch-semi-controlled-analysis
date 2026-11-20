@@ -17,6 +17,7 @@ from analysis.receptive_field_mapping.groups import frozen_inputs as FI
 from analysis.receptive_field_mapping.groups import group_map as GM
 from analysis.receptive_field_mapping.groups import outcomes as OC
 from analysis.receptive_field_mapping.groups import outline as OL
+from analysis.receptive_field_mapping.groups import single_touch_inputs as SI
 from analysis.receptive_field_mapping.groups.map_stage import GroupRecord
 from analysis.receptive_field_mapping.groups.outcome_config import GroupOutcomesConfig
 
@@ -40,37 +41,13 @@ def check_start_rule(cfg: GroupOutcomesConfig, unit: str, small_status: str) -> 
 
 
 class SingleTouchMaps:
-    """Frozen per-single-touch basic maps of one unit. Keeps every opened npz of the unit (at most one per source)."""
+    """Basic (plain-rate) maps of the single touches of one unit, built from the repo's own single-touch store (groups/single_touch_inputs.py)."""
 
-    def __init__(self, cfg: GroupOutcomesConfig):
-        self.cfg = cfg
-        self._open_files: dict = {}
+    def __init__(self, session: dict, touch_data: dict):
+        self.session, self.touch_data = session, touch_data
 
-    def _file(self, neuron: str, contact: str, source: str | None):
-        key = (neuron, contact, source)
-        if key in self._open_files:
-            return self._open_files[key]
-        m = self.cfg.maps
-        if neuron == self.cfg.global_rf.search.inputs.reprocessed_neuron:
-            path, prefix = m.reprocessed_file.format(neuron=neuron, contact=contact), m.reprocessed_array_prefix
-            z = np.load(path)
-            if len(z["bad"]) != 0:
-                raise ValueError(f"{path}: single touches without a map")
-            have = {int(k[len(prefix):]) for k in z.files if k.startswith(prefix)}
-        else:
-            if source not in m.file_by_source:
-                raise ValueError(f"unknown single-touch map source {source!r}")
-            path, prefix = str(m.sandbox_cache_dir / m.file_by_source[source].format(neuron=neuron, contact=contact)), m.array_prefix
-            z = np.load(path)
-            have = {int(x) for x in z["touches"]}
-        self._open_files[key] = (z, have, prefix)
-        return self._open_files[key]
-
-    def get(self, neuron: str, contact: str, source: str | None, touch: int) -> np.ndarray:
-        z, have, prefix = self._file(neuron, contact, source)
-        if int(touch) not in have:
-            raise ValueError(f"{neuron} {contact}: no stored map for single touch {touch}")
-        return z[f"{prefix}{int(touch)}"].astype(np.float32).astype(float)
+    def get(self, t: int) -> np.ndarray:
+        return SI.single_touch_basic_map(self.session, self.touch_data, int(t))
 
 
 def _raw_max(cfg: GroupOutcomesConfig, neuron: str, q: pd.DataFrame, vertex_cache: dict) -> np.ndarray:
@@ -105,12 +82,13 @@ def unit_job(args: tuple[GroupOutcomesConfig, UnitInput]) -> tuple[list[dict], l
     search = cfg.global_rf.search
     full = FI.load_reprocessed(search) if neuron == search.inputs.reprocessed_neuron else FI.load_old_valid(search)
     full = full.set_index("row", drop=False)
-    session = GM.load_session(cfg.global_rf.maps.results_dir_of(neuron), neuron, contact)
+    session = SI.load_session(cfg.global_rf.maps.inputs, neuron, contact)
+    touch_data = SI.load_touch_data(cfg.global_rf.maps.inputs, neuron)
     u_mm, v_mm = SL.grid_axes_mm(session)
     if not (np.allclose(u_mm, ui.u_mm) and np.allclose(v_mm, ui.v_mm)):
         raise ValueError(f"{ui.unit}: outline grid axes differ from the group-map grid")
     cell = (float(session["cell_mm"][0]), float(session["cell_mm"][1]))
-    store, vcache = SingleTouchMaps(cfg), {}
+    store, vcache = SingleTouchMaps(session, touch_data), {}
     rows, infos = [], []
     for r, rec in zip(ui.groups.itertuples(), ui.maps):
         where = f"{ui.unit} group {r.group_id}"
@@ -120,7 +98,7 @@ def unit_job(args: tuple[GroupOutcomesConfig, UnitInput]) -> tuple[list[dict], l
         q = full.loc[ri]
         if not (q.touch_id.to_numpy() == np.array(str(r.touch_ids).split())).all():
             raise ValueError(f"{where}: single-touch ids differ from the table rows")
-        maps = [store.get(neuron, contact, getattr(t, "source", None), int(t.touch)) for t in q.itertuples()]
+        maps = [store.get(int(t.touch)) for t in q.itertuples()]
         out = OC.compute_outcome(rec.z, cell, cfg.global_rf.maps.area_curve, ui.foot, u_mm, v_mm, maps, _raw_max(cfg, neuron, q, vcache), where)
         row = {c: getattr(r, c) for c in GROUP_COLUMNS if c != "group_key"}
         row["group_key"] = rec.key

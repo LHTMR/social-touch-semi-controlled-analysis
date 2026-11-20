@@ -3,13 +3,16 @@
 
 # No coverage rule (removed in plan phase 2): a vertex pressed by at least one single touch keeps its value. A coverage block raises.
 
-# Frozen single-touch inputs of the 2026-11-19 run (the sandbox rfb results caches: _touch/<neuron>.pkl, _sessions/<neuron>_<contact>.pkl).
-# ST18-01 comes from the reprocessed (cloth-free) scan, the other 10 neurons from the original scan. Replaced by repo-built inputs in plan phase 6.
-single_touch_sources:
-  - results_dir: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/handoff_blueprint_code/scratchpad_dependencies_backup_2026-11-19/rfb/results
-    neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03, ST16-05, ST18-04]
-  - results_dir: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/run/maps/_rfb_results
-    neurons: [ST18-01]
+# Single-touch inputs: the repo's own DAG outputs (plan phase 6a), all relative to the data root. ST18-01 comes from its reprocessed (cloth-free) scan
+# because the DAG outputs of that neuron were rebuilt on it.
+single_touch_inputs:
+  data_root: auto                                                  # _vendor.path_tools.get_project_data_root(), resolved once at load time; or a folder
+  store_dir: 4_analysed/2_spatial/10_map_single_touch              # <session>/single_touch_rf_mean_{depthw,basic}.npz
+  population_cache_dir: 4_analysed/0_foundation/20_compute_series  # <session><population_cache_suffix>: contact points, gesture labels, raw mesh
+  population_cache_suffix: _series_augmented_population_cache.npz
+  geometry_dir: 4_analysed/2_spatial/50_extract_boundaries/iff_mean   # <session>/<geometry_method>/<session>_population_response_fields.npz: SLIM mesh, aligned UV, grids
+  geometry_method: radial
+  max_slim_to_raw_distance_mm: 5.0                                 # raw mesh vertex -> nearest SLIM vertex; a larger distance raises
 
 # Area-curve outline (repo metrics/rf_area_curve_boundary.py, parameters of the sandbox rfb/methods/area_curve.py DEFAULTS).
 area_curve:
