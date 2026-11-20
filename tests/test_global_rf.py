@@ -1,0 +1,144 @@
+"""Unit tests of the global receptive field layer (small / large contact halves): split, legacy threshold, outline start rules, status rules, config."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from analysis.receptive_field_mapping.global_rf import small_large as SL
+from analysis.receptive_field_mapping.global_rf import split as SPLIT
+from analysis.receptive_field_mapping.global_rf.config import LegacyRoundedShareRule, load_config, parse_config
+from analysis.receptive_field_mapping.groups import outline as OL
+from analysis.receptive_field_mapping.metrics.rf_area_curve_boundary import AreaCurveParams
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs" / "global_rf.yaml"
+
+
+def cone(n: int = 61, cx: float = 30.0, cy: float = 30.0, peak: float = 10.0, radius: float = 22.0) -> np.ndarray:
+    ii, jj = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    z = np.clip(peak * (1 - np.hypot(ii - cx, jj - cy) / radius), 0, None) + 0.01
+    z[np.hypot(ii - cx, jj - cy) > radius] = np.nan
+    return z
+
+
+def test_split_boundary_349_99_small_350_large():
+    m = SPLIT.small_mask(np.array([349.99, 350.0, 350.01, 10.0]), 350.0)
+    assert m.tolist() == [True, False, False, True]
+
+
+@pytest.mark.parametrize("bad", [np.nan, 0.0, -1.0, np.inf])
+def test_split_raises_on_unusable_area(bad):
+    with pytest.raises(ValueError):
+        SPLIT.small_mask(np.array([100.0, bad]), 350.0)
+
+
+def test_legacy_rounded_threshold_is_python_round_of_share():
+    r = LegacyRoundedShareRule(25)
+    assert [r.threshold(n) for n in (1, 2, 5, 6, 10, 30, 156)] == [1, 1, 1, 2, 2, 8, 39]   # round(0.25 n), half to even: 6 -> round(1.5) = 2, 10 -> round(2.5) = 2
+    with pytest.raises(ValueError):
+        r.threshold(0)
+    with pytest.raises(ValueError):
+        LegacyRoundedShareRule(0)
+
+
+def test_config_loads_and_rejects_unknown_and_missing_keys():
+    cfg = load_config(CONFIG)
+    assert cfg.split_threshold_mm2 == 350.0 and cfg.min_single_touches == 30 and cfg.coverage.share_pct == 25
+    assert cfg.maps.area_curve.multi_peak is False and cfg.search.inputs.expected_units == 22
+    from ruamel.yaml import YAML
+    raw = YAML(typ="rt").load(CONFIG.read_text(encoding="utf-8"))
+    bad = dict(raw)
+    bad["extra"] = 1
+    with pytest.raises(ValueError, match="unknown keys"):
+        parse_config(bad, CONFIG.parent)
+    bad = {k: v for k, v in raw.items() if k != "split"}
+    with pytest.raises(ValueError, match="missing keys"):
+        parse_config(bad, CONFIG.parent)
+    bad = dict(raw)
+    bad["coverage"] = {"legacy_share_pct": 25, "rounding": "ceil"}
+    with pytest.raises(ValueError, match="rounding"):
+        parse_config(bad, CONFIG.parent)
+
+
+def test_grow_default_start_is_the_highest_smoothed_cell():
+    prm = load_config(CONFIG).maps.area_curve
+    z = cone()
+    g = OL.grow(z, (1.0, 1.0), prm)
+    assert g.status == "ok" and g.seed == g.global_seed
+    assert abs(g.seed[0] - 30) <= 1 and abs(g.seed[1] - 30) <= 1
+    assert g.masks["core"].any() and (g.masks["core"] & ~g.masks["mid"]).sum() == 0 and (g.masks["mid"] & ~g.masks["foot"]).sum() == 0
+
+
+def test_grow_with_allowed_mask_starts_at_the_highest_cell_inside_it():
+    prm = load_config(CONFIG).maps.area_curve
+    z = cone()
+    allowed = np.zeros(z.shape, bool)
+    allowed[30:50, 40:55] = True        # excludes the peak cell (30, 30)
+    g = OL.grow(z, (1.0, 1.0), prm, allowed=allowed)
+    assert g.status in ("ok", "outline_failed")
+    assert g.global_seed != g.seed and allowed[g.seed]
+    none = np.zeros(z.shape, bool)
+    none[0:3, 0:3] = True               # no map value there
+    g2 = OL.grow(z, (1.0, 1.0), prm, allowed=none)
+    assert g2.status == "no_value_inside_reference" and g2.seed is None and g2.masks is None
+
+
+def test_grow_at_seed_without_value_reports_status_and_wrong_arguments_raise():
+    prm = load_config(CONFIG).maps.area_curve
+    z = cone()
+    assert OL.grow(z, (1.0, 1.0), prm, seed=(0, 0)).status == "no_value_inside_reference"
+    with pytest.raises(ValueError):
+        OL.grow(z, (1.0, 1.0), prm, seed=(100, 0))
+    with pytest.raises(ValueError):
+        OL.grow(z, (1.0, 1.0), prm, seed=(30, 30), allowed=np.ones(z.shape, bool))
+    with pytest.raises(ValueError):
+        OL.grow(np.full((5, 5), np.nan), (1.0, 1.0), prm)
+    with pytest.raises(ValueError, match="main hill only"):
+        OL.grow(z, (1.0, 1.0), AreaCurveParams(multi_peak=True))
+
+
+def test_core_centre_start_is_the_core_centre_and_raises_when_outside_the_core():
+    u = np.arange(20, dtype=float)
+    v = np.arange(20, dtype=float)
+    core = np.zeros((20, 20), bool)
+    core[8:12, 8:12] = True
+    cell, centre = SL.core_centre_start(core, u, v)
+    assert core[cell] and centre == (9.5, 9.5) and cell in ((9, 9), (10, 10), (9, 10), (10, 9))
+    ring = np.zeros((20, 20), bool)      # C shape: its mean position lies in the hole
+    ring[5:15, 5:7] = True
+    ring[5:7, 5:15] = True
+    ring[13:15, 5:15] = True
+    with pytest.raises(ValueError, match="outside the core"):
+        SL.core_centre_start(ring, u, v)
+    with pytest.raises(ValueError, match="empty"):
+        SL.core_centre_start(np.zeros((20, 20), bool), u, v)
+
+
+class _Dummy(dict):
+    pass
+
+
+def _session():
+    gu, gv = np.meshgrid(np.arange(4.0), np.arange(4.0), indexing="ij")
+    return {"grid_u": gu, "grid_v": gv, "uv_to_mm": 2.0, "cell_mm": (1.0, 1.0), "gesture": "tap"}
+
+
+def test_halves_below_the_minimum_get_no_outline_and_large_follows_small():
+    cfg = load_config(CONFIG)
+    idx = np.arange(40)
+    area = np.r_[np.full(25, 100.0), np.full(15, 400.0)]       # 25 small, 15 large: both below 30
+    r = SL.build_unit_rf(cfg, "X tap", _session(), {}, idx, area)
+    assert (r.small.status, r.large.status) == (SL.STATUS_NO_OUTLINE, SL.STATUS_NO_OUTLINE)
+    assert "25 < 30" in r.small.reason and "15 < 30" in r.large.reason
+    assert r.small.masks is None and r.large.masks is None and r.small.n == 25 and r.large.n == 15
+    area = np.r_[np.full(10, 100.0), np.full(30, 400.0)]       # 10 small, 30 large: large has enough, its small half has no outline
+    r = SL.build_unit_rf(cfg, "X tap", _session(), {}, idx, area)
+    assert r.large.status == SL.STATUS_NO_OUTLINE and "small half has no outline" in r.large.reason
+    assert np.array_equal(r.u_mm, np.arange(4.0) * 2.0) and np.array_equal(r.v_mm, np.arange(4.0) * 2.0)
+
+
+def test_unit_inputs_must_match():
+    cfg = load_config(CONFIG)
+    with pytest.raises(ValueError, match="areas"):
+        SL.build_unit_rf(cfg, "X tap", _session(), {}, np.arange(5), np.ones(4))

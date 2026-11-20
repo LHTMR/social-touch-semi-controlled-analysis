@@ -1,0 +1,16 @@
+# Global receptive field per neuron x contact type, split into small and large contact halves (ported from the 2026-11-19 sandbox chain).
+# Read only by src/analysis/receptive_field_mapping/global_rf/config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+
+split:
+  threshold_mm2: 350          # single touch contact area: small < 350 mm2, large >= 350 mm2
+  min_single_touches: 30      # a half with fewer single touches gets status no_outline (never silently skipped)
+
+# LEGACY, plan phase 1 only (removed in phase 2): vertices pressed by fewer than max(1, round(share_pct / 100 * n)) of the n single touches of a half are blanked.
+coverage:
+  legacy_share_pct: 25
+  rounding: round
+
+# Single-touch sources and area-curve parameters are those of the group maps, frozen tables those of the group search.
+shared_configs:
+  group_maps: groups_maps.yaml
+  groups_search: groups_search.yaml
