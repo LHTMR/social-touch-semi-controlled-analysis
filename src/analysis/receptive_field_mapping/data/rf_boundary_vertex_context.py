@@ -145,7 +145,7 @@ def build_vertex_contexts(
     tri = mtri.Triangulation(uv[:, 0], uv[:, 1], triangles=faces)
 
     contexts: dict[str, GestureVertexContext] = {}
-    for gtype, (_slim_heatmap, n_touches, threshold) in prepared.results.items():
+    for gtype, (_slim_heatmap, n_touches) in prepared.results.items():
         idx = gesture_touch_indices(gesture_types, gtype)
         if len(idx) != n_touches:
             raise ValueError(
@@ -171,7 +171,6 @@ def build_vertex_contexts(
             slim_faces=faces,
             slim_V=V,
             n_touches=int(n_touches),
-            threshold=int(threshold),
             count_map=count_map,
             uv_to_mm=scale,
             cell_mm=(du * scale, dv * scale),

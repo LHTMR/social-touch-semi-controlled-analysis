@@ -51,10 +51,7 @@ from analysis.receptive_field_mapping.data.rf_data_loader import (
     resolve_forearm_ply,
 )
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
     compute_rf_heatmap,
-    compute_threshold_from_ratio,
-    compute_unique_touch_count,
 )
 from analysis.receptive_field_mapping.data.touch_population_data import (
     load_population_data,
@@ -231,13 +228,10 @@ def _extract_bins_for_session(
     rf_vertex_indices: list,
     rf_values: list,
     n_verts: int,
-    cp_vertex_idx: np.ndarray,
-    cp_touch_idx: np.ndarray,
     forearm_uv: np.ndarray,
     forearm_faces: np.ndarray,
     forearm_V: np.ndarray,
     nearest_orig_for_slim: np.ndarray,
-    vertex_threshold_ratio: float,
     inflection_sigma: float,
     touch_triple_keys: np.ndarray,
     boundary_method: str = "gradient",
@@ -278,10 +272,6 @@ def _extract_bins_for_session(
         Per-touch list of RF value arrays parallel to ``rf_vertex_indices``.
     n_verts:
         Total number of forearm vertices in the original PLY.
-    cp_vertex_idx:
-        Per-contact-point vertex index array from ``PopulationData``.
-    cp_touch_idx:
-        Per-contact-point touch index array from ``PopulationData``.
     forearm_uv:
         (V_slim, 2) SLIM UV coordinates.
     forearm_faces:
@@ -290,8 +280,6 @@ def _extract_bins_for_session(
         (V_slim, 3) SLIM vertex positions in mm.
     nearest_orig_for_slim:
         (V_slim,) index array mapping SLIM vertices to original PLY vertices.
-    vertex_threshold_ratio:
-        Fraction of touches that must contact a vertex for it to be kept.
     inflection_sigma:
         Gaussian sigma for ``compute_inflection_boundary``.
     touch_triple_keys:
@@ -389,16 +377,7 @@ def _extract_bins_for_session(
             n_verts,
         )
 
-        cp_mask = np.isin(cp_touch_idx, touch_idx_arr)
-        unique_count = compute_unique_touch_count(
-            cp_vertex_idx, cp_touch_idx, cp_mask, n_verts,
-        )
-
-        threshold = compute_threshold_from_ratio(
-            vertex_threshold_ratio * 100.0, len(touch_indices)
-        )
-        thresholded = apply_vertex_threshold(heatmap, unique_count, threshold)
-        slim_heatmap = thresholded[nearest_orig_for_slim]
+        slim_heatmap = heatmap[nearest_orig_for_slim]
 
         try:
             _, _, grid_z = _fast_interpolate_grid(
@@ -680,7 +659,6 @@ def run_spatial_tuning(
         - ``min_touches_per_bin`` — minimum touches per bin (default 5).
         - ``fit_models`` — list of model name strings (e.g. ``["poly1", "power"]``).
         - ``fit_degrees`` — legacy int or list[int] polynomial degrees (default [1, 2]).
-        - ``vertex_threshold`` — vertex overlap ratio in [0, 1] (default 0.05).
         - ``inflection_sigma`` — Gaussian sigma for boundary detection (default 4.0).
         - ``clip_percentile`` — symmetric percentile clip for bin edges (default 1.0).
         - ``force_processing`` — if True, re-render even when sentinel exists.
@@ -714,7 +692,6 @@ def run_spatial_tuning(
 
     n_bins: int = int(options.get("n_bins", 8))
     min_touches_per_bin: int = int(options.get("min_touches_per_bin", 5))
-    vertex_threshold: float = float(options.get("vertex_threshold", 0.05))
     inflection_sigma: float = float(options.get("inflection_sigma", 4.0))
     clip_percentile: float = float(options.get("clip_percentile", 1.0))
     force_processing: bool = bool(options.get("force_processing", False))
@@ -937,13 +914,10 @@ def run_spatial_tuning(
                     rf_vertex_indices=heavy["rf_data"].rf_vertex_indices,
                     rf_values=heavy["rf_data"].rf_values,
                     n_verts=heavy["n_verts"],
-                    cp_vertex_idx=heavy["pop_data"].cp_vertex_idx,
-                    cp_touch_idx=heavy["pop_data"].cp_touch_idx,
                     forearm_uv=heavy["forearm_uv"],
                     forearm_faces=heavy["slim_faces"],
                     forearm_V=heavy["slim_V"],
                     nearest_orig_for_slim=heavy["nearest_orig_for_slim"],
-                    vertex_threshold_ratio=vertex_threshold,
                     inflection_sigma=inflection_sigma,
                     touch_triple_keys=heavy["touch_triple_keys"],
                     boundary_method=boundary_method,

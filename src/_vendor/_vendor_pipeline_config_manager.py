@@ -3,6 +3,8 @@ from typing import Dict, Any, List, Set
 from pathlib import Path
 import yaml
 
+from utils.pipeline.coverage_guard import reject_coverage_keys
+
 # --- DAG Configuration Handler ---
 class DagConfigHandler:
     """
@@ -18,6 +20,7 @@ class DagConfigHandler:
             raise FileNotFoundError(f"DAG configuration file not found at: {config_path}")
         with open(config_path, 'r') as f:
             self.config: Dict[str, Any] = yaml.safe_load(f)
+        reject_coverage_keys(self.config, f"DAG configuration {config_path}")
 
         self.tasks: Dict[str, Any] = self.config.get('tasks', {})
         self.parameters: Dict[str, Any] = self.config.get('parameters', {})

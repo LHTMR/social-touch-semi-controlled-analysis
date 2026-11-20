@@ -6,11 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
-    clean_heatmap_islands,
-    compute_threshold_from_ratio,
-)
+from analysis.receptive_field_mapping.data.rf_population_heatmap import clean_heatmap_islands
 from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     compute_interpolated_grid,
 )
@@ -49,18 +45,14 @@ def load_session_arrays(npz_path: Path, gesture: str) -> dict:
     }
 
 
-def build_session_grid(arrays, min_overlap_pct, median_filter_size, clean_islands=False):
-    """Threshold and interpolate cached session arrays into a heatmap grid.
+def build_session_grid(arrays, median_filter_size, clean_islands=False):
+    """Interpolate cached session arrays into a heatmap grid (no coverage rule).
 
-    Mirrors the ``spatial_extract_boundaries`` pipeline: vertex threshold from
-    ``min_overlap_pct`` → interpolation → optional island cleaning (keep only the
+    Mirrors the ``spatial_extract_boundaries`` pipeline: interpolation → optional island cleaning (keep only the
     largest connected component). Returns (grid_u, grid_v, grid_z, title, n_touches).
     """
     n_touches = arrays["n_touches"]
-    threshold = compute_threshold_from_ratio(min_overlap_pct, n_touches)
-    slim_heatmap = apply_vertex_threshold(
-        arrays["heatmap_pre_threshold"], arrays["unique_count"], threshold
-    )
+    slim_heatmap = arrays["heatmap_pre_threshold"].copy()
     grid_u, grid_v, grid_z = compute_interpolated_grid(
         arrays["forearm_uv"], arrays["forearm_faces"], arrays["forearm_V"],
         slim_heatmap, median_filter_size=median_filter_size,
@@ -71,11 +63,11 @@ def build_session_grid(arrays, min_overlap_pct, median_filter_size, clean_island
     return grid_u, grid_v, grid_z, title, n_touches
 
 
-def load_session_grid(npz_path: Path, gesture: str, min_overlap_pct, median_filter_size):
+def load_session_grid(npz_path: Path, gesture: str, median_filter_size):
     """Load one session NPZ and build its interpolated heatmap grid.
 
     Returns (grid_u, grid_v, grid_z, title, n_touches). Raises (fail-fast) on a
     missing file, an unknown gesture, or a missing NPZ key.
     """
     arrays = load_session_arrays(npz_path, gesture)
-    return build_session_grid(arrays, min_overlap_pct, median_filter_size)
+    return build_session_grid(arrays, median_filter_size)

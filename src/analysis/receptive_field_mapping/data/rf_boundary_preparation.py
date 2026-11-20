@@ -22,11 +22,9 @@ from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     compute_interpolated_grid,
 )
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
     build_gesture_touch_indices,
     clean_heatmap_islands,
     compute_rf_heatmap,
-    compute_threshold_from_ratio,
     compute_unique_touch_count,
 )
 from analysis.receptive_field_mapping.metrics.rf_pca_alignment import (
@@ -176,29 +174,18 @@ def build_param_free_fields(inputs: BoundaryInputs) -> dict[str, tuple]:
     )
 
 
-def _build_gesture_results(
-    param_free: dict,
-    params: BoundaryParams,
-    per_gesture_params,
-):
-    """Threshold the param-free per-gesture fields into SLIM heatmaps.
+def _build_gesture_results(param_free: dict):
+    """Turn the param-free per-gesture fields into SLIM heatmaps.
 
     Returns ``(results, per_gesture_slim_raw, per_gesture_slim_unique_count)``
     with ``results`` in the (canonical) gesture order of ``param_free``.
 
     ``param_free`` (``{gtype -> (slim_raw, slim_unique_count, n_touches)}``) is
-    the parameter-free field math — either recomputed via
+    the parameter-free field math, either recomputed via
     :func:`build_param_free_fields` or read verbatim from the shared
     ``spatial_build_response_fields`` NPZ (byte-identical, since float64/int64
-    round-trip exactly). Thresholding is applied on top here. Because
-    ``apply_vertex_threshold`` is elementwise, the SLIM-map-then-threshold order
-    used here is byte-identical to the previous threshold-then-SLIM-map order.
-
-    ``per_gesture_params`` (``dict[gtype -> GestureContourParams]`` or ``None``)
-    supplies the per-(session, gesture) ``min_overlap_pct`` when
-    ``use_tuned_params`` is on; when ``None`` the global
-    ``params.min_overlap_pct`` scalar is used for every subset (the unchanged,
-    byte-identical default path).
+    round-trip exactly). No coverage rule applies: every vertex pressed by at
+    least one single touch keeps its value.
     """
     results: dict = {}
     per_gesture_slim_raw: dict = {}
@@ -207,14 +194,7 @@ def _build_gesture_results(
     for gtype, (slim_raw, slim_unique_count, n_gesture_touches) in param_free.items():
         per_gesture_slim_raw[gtype] = slim_raw
         per_gesture_slim_unique_count[gtype] = slim_unique_count
-        min_overlap_pct = (
-            per_gesture_params[gtype].effective_min_overlap_pct()
-            if per_gesture_params is not None
-            else params.min_overlap_pct
-        )
-        threshold = compute_threshold_from_ratio(min_overlap_pct, n_gesture_touches)
-        slim_heatmap = apply_vertex_threshold(slim_raw, slim_unique_count, threshold)
-        results[gtype] = (slim_heatmap, n_gesture_touches, threshold)
+        results[gtype] = (slim_raw.copy(), n_gesture_touches)
 
     return results, per_gesture_slim_raw, per_gesture_slim_unique_count
 
@@ -274,8 +254,7 @@ def prepare_session_boundary_data(
     the shared NPZ).
 
     ``per_gesture_params`` (``dict[gtype -> GestureContourParams]`` or ``None``)
-    carries the per-(session, gesture) tuned ``min_overlap_pct`` /
-    ``median_filter_size`` when ``use_tuned_params`` is on. When ``None`` the
+    carries the per-(session, gesture) tuned ``median_filter_size`` when ``use_tuned_params`` is on. When ``None`` the
     global ``params`` scalars are used unchanged (byte-identical default path).
     It is stored verbatim on the returned :class:`PreparedBoundaryData` so the
     extract layer can read the per-gesture radial sigmas.
@@ -303,7 +282,7 @@ def prepare_session_boundary_data(
 
     # --- Per-gesture heatmaps (+ synthetic stroke), canonical order ---
     results, per_gesture_slim_raw, per_gesture_slim_unique_count = _build_gesture_results(
-        param_free, params, per_gesture_params,
+        param_free,
     )
 
     if not results:
@@ -320,10 +299,9 @@ def prepare_session_boundary_data(
         )
 
     # --- PCA alignment of the UV frame (from the 'all' heatmap) ---
-    # NB: the 'all' subset's min_overlap_pct governs this shared UV frame — the
-    # alignment is derived from the 'all' heatmap and then applied to every
-    # gesture's grid, so tuning 'all''s overlap shifts the frame for all subsets.
-    all_heatmap, _, _ = results['all']
+    # NB: the PCA alignment is derived from the 'all' heatmap and then applied to
+    # every gesture's grid.
+    all_heatmap, _ = results['all']
     alignment_center, alignment_rotation_matrix, alignment_angle_deg = compute_rf_pca_alignment(
         forearm_uv, all_heatmap
     )
@@ -342,12 +320,12 @@ def prepare_session_boundary_data(
 
     # --- Session-wide colour scale ---
     session_vmax, session_vmin = compute_session_colour_limits(
-        [h for (h, _, _) in results.values()], session_id,
+        [h for (h, _) in results.values()], session_id,
     )
 
     # --- Interpolated + island-cleaned grids per gesture ---
     per_gesture_grids: dict = {}
-    for gtype, (slim_heatmap, _n_touches, _threshold) in results.items():
+    for gtype, (slim_heatmap, _n_touches) in results.items():
         median_filter_size = (
             per_gesture_params[gtype].effective_median_filter_size()
             if per_gesture_params is not None
@@ -373,7 +351,6 @@ def prepare_session_boundary_data(
         per_gesture_slim_unique_count=per_gesture_slim_unique_count,
         session_vmax=session_vmax,
         session_vmin=session_vmin,
-        min_overlap_pct=params.min_overlap_pct,
         alignment_center=alignment_center,
         alignment_rotation_matrix=alignment_rotation_matrix,
         alignment_angle_deg=alignment_angle_deg,

@@ -115,8 +115,6 @@ from .rf_population_heatmap import (
     GESTURE_TYPES,
     compute_rf_heatmap,
     compute_unique_touch_count,
-    compute_threshold_from_ratio,
-    apply_vertex_threshold,
     build_gesture_touch_indices,
 )
 
@@ -226,7 +224,5 @@ __all__ = [
     "GESTURE_TYPES",
     "compute_rf_heatmap",
     "compute_unique_touch_count",
-    "compute_threshold_from_ratio",
-    "apply_vertex_threshold",
     "build_gesture_touch_indices",
 ]

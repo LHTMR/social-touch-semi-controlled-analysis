@@ -296,7 +296,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      min_overlap_pct: 25
       median_filter_size:        # null = filter disabled; set a positive odd int to enable
       heatmap_space: linear
       cmap: inferno
@@ -324,7 +323,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      min_overlap_pct: 25
       median_filter_size:        # null = filter disabled; set a positive odd int to enable
       heatmap_space: linear
       cmap: inferno
@@ -346,7 +344,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      min_overlap_pct: 25
       median_filter_size:        # null = filter disabled; set a positive odd int to enable
       heatmap_space: linear
       cmap: inferno
@@ -359,7 +356,7 @@ tasks:
 
   # Nested core / mid / foot levels of the main hill (one method, three levels).
   # Ordering surface = exposure-weighted, shrunk smoothing of the published map
-  # (>= min_overlap_pct region) + pre-threshold vertex values (>= domain_frac of
+  # (every vertex pressed by at least one single touch) + pre-threshold vertex values (>= domain_frac of
   # touches); profile = robust super-Gaussian fit on the area-equivalent radius;
   # core = touch-bootstrap noise plateau (per-touch data of
   # spatial_map_single_touch, single_touch_rf_maps_<metric>.npz, raises if absent)
@@ -375,7 +372,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      min_overlap_pct: 25
       median_filter_size:        # null = filter disabled; set a positive odd int to enable
       heatmap_space: linear
       cmap: inferno
@@ -399,7 +395,7 @@ tasks:
       nested_support_frac: 0.10           # multi-peak: min peak exposure (x n_touches)
       nested_multi_peak: false            # true = draw every supported hill (all peaks)
       # -- domain / values --
-      nested_values_source: union         # union (map in >=25% region + vertex data) | vertex
+      nested_values_source: union         # union (published map + vertex data) | vertex
       nested_domain_frac: 0.02            # vertex values used when hit by >= frac of touches
       nested_domain_min_count: 3          # ... and by >= this many touches
       nested_domain_min_vertices: 50      # fewer domain vertices -> no boundary
@@ -445,7 +441,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      min_overlap_pct: 25
       median_filter_size:        # null = filter disabled; set a positive odd int to enable
       heatmap_space: linear
       cmap: inferno
@@ -518,7 +513,6 @@ tasks:
       # Global seed values for a (session, gesture) that has no saved JSON.
       # Copied from spatial_extract_boundaries; median_filter_size is a concrete
       # positive odd window (1 = no filtering, matching the disabled global).
-      min_overlap_pct: 25
       median_filter_size: 1
       radial_gauss_sigma: 8.0
       radial_hess_sigma: 5.0
@@ -767,7 +761,6 @@ tasks:
       max_workers: 4                        # parallel session computation threads (1 = sequential)
       # fit_degrees: [1, 2]                # legacy polynomial degrees — int or list[int]
       fit_models: "all"                     # named fit models (overrides fit_degrees); "all" or list, e.g. ["poly1", "power", "log"]; available: poly1-9, power, log, naka_rushton, sigmoid, exp_sat
-      vertex_threshold: 0.05  # fraction of touches that must contact a vertex
       inflection_sigma: 4.0   # Gaussian sigma for Laplacian boundary detection
       boundary_method: gradient             # required, no default: gradient | inflection (this stage re-extracts one boundary per bin itself)
       clip_percentile: 1.0
@@ -790,7 +783,6 @@ tasks:
           enabled: false
           neuron_mode: iff
           per_gesture_type: true
-          vertex_threshold_ratio: 0.25
           compute_baseline: true
           features:
             hand_velocity_amplitude_mean_during_iff:
@@ -807,7 +799,6 @@ tasks:
           enabled: true
           neuron_mode: iff
           per_gesture_type: true
-          vertex_threshold_ratio: 0.25
           compute_baseline: true
           features:
             contact_depth_mean: {min: 0.0, max: 10.0, step: 0.1, span: 0.2}
@@ -817,7 +808,6 @@ tasks:
           enabled: true
           neuron_mode: iff
           per_gesture_type: true
-          vertex_threshold_ratio: 0.25
           compute_baseline: true
           features:
             # Limit is a proposal: 40 mm is the producer's flag limit, and 100 steps
@@ -871,7 +861,6 @@ tasks:
       force_processing: false
       neuron_mode: iff
       iff_metric: mean
-      vertex_threshold_ratio: 0.25
       metric_name: mean_iff
       projection_method: tangent_plane
       features:

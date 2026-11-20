@@ -84,11 +84,10 @@ _PIPELINE_CONFIG_PATH = _PIPELINE_CONFIG_DIR / "pipeline.yaml"
 
 
 class PreprocessingExplorer(QMainWindow):
-    def __init__(self, sessions, gesture, min_overlap_pct, median_filter_size, parent=None):
+    def __init__(self, sessions, gesture, median_filter_size, parent=None):
         super().__init__(parent)
         self._sessions = list(sessions)  # list of (label, Path)
         self._gesture = gesture
-        self._min_overlap_pct = min_overlap_pct
         self._median_filter_size = median_filter_size
         self._session_index = 0
         self._initialized = False
@@ -100,7 +99,7 @@ class PreprocessingExplorer(QMainWindow):
         """Load the NPZ at *index* and set the raw grids. Raises on bad input."""
         label, path = self._sessions[index]
         grid_u, grid_v, grid_z, title, n_touches = load_session_grid(
-            path, self._gesture, self._min_overlap_pct, self._median_filter_size
+            path, self._gesture, self._median_filter_size
         )
         self._session_index = index
         self._grid_u = np.asarray(grid_u, dtype=float)
@@ -278,13 +277,12 @@ def run() -> None:
     ]
     GESTURE = "all"  # one of: all, stroke, tap, stroke_proximal, stroke_distal
 
-    MIN_OVERLAP_PCT: float = 5.0
     MEDIAN_FILTER_SIZE: int | None = 5
     # -------------------------------------------------------------------------
 
     sessions = [(label, DATA_ROOT / rel) for label, rel in SESSIONS]
 
     app = QApplication.instance() or QApplication(sys.argv)
-    win = PreprocessingExplorer(sessions, GESTURE, MIN_OVERLAP_PCT, MEDIAN_FILTER_SIZE)
+    win = PreprocessingExplorer(sessions, GESTURE, MEDIAN_FILTER_SIZE)
     win.show()
     sys.exit(app.exec_())

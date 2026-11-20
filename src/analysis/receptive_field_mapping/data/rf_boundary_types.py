@@ -50,7 +50,6 @@ class BoundaryParams:
     """
 
     neuron_mode: str
-    min_overlap_pct: float = 25.0
     median_filter_size: int | None = None
     inflection_sigma: float | None = None
     heatmap_space: str = "linear"
@@ -77,14 +76,13 @@ class ContourParamToggles:
     ``effective_*()`` methods). Frozen so a loaded toggle set cannot be mutated
     in place as it threads through the GUI and pipeline layers.
 
-    Defaults (a combination with no saved flags): ``min_overlap_pct`` and the
-    two ``radial_*`` toggles start **ON**; ``median_filter_size`` and
+    Defaults (a combination with no saved flags): the two ``radial_*`` toggles
+    start **ON**; ``median_filter_size`` and
     ``prominence`` start **OFF** (explicit user decisions — the median filter is
     opt-in, and the pre-feature detector imposed no prominence gate, i.e.
     ``prominence=None``).
     """
 
-    min_overlap_pct: bool = True
     median_filter_size: bool = False
     radial_gauss_sigma: bool = True
     radial_envelope_smooth_sigma: bool = True
@@ -157,7 +155,6 @@ class GestureContourParams:
     call these rather than re-deriving the skip decision.
     """
 
-    min_overlap_pct: float
     median_filter_size: int
     radial_gauss_sigma: float
     radial_hess_sigma: float
@@ -167,19 +164,6 @@ class GestureContourParams:
     toggles: ContourParamToggles = field(default_factory=ContourParamToggles)
 
     def __post_init__(self) -> None:
-        # min_overlap_pct is a percentage of overlapping touches -> [0, 100].
-        if isinstance(self.min_overlap_pct, bool) or not isinstance(
-            self.min_overlap_pct, (int, float)
-        ):
-            raise ValueError(
-                f"min_overlap_pct must be a real number, got "
-                f"{self.min_overlap_pct!r}"
-            )
-        if not (0.0 <= float(self.min_overlap_pct) <= 100.0):
-            raise ValueError(
-                f"min_overlap_pct must be in [0, 100], got {self.min_overlap_pct}"
-            )
-
         # median_filter_size is a discrete window side: positive odd int only.
         if isinstance(self.median_filter_size, bool) or not isinstance(
             self.median_filter_size, int
@@ -245,14 +229,6 @@ class GestureContourParams:
                 f"toggles must be a ContourParamToggles, got "
                 f"{type(self.toggles).__name__}"
             )
-
-    def effective_min_overlap_pct(self) -> float:
-        """Return the min-overlap threshold, or ``0.0`` (weakest) when disabled.
-
-        ``compute_threshold_from_ratio(0.0, n)`` floors to threshold ``1``, so
-        every contacted vertex is kept — the "no thresholding" skip state.
-        """
-        return float(self.min_overlap_pct) if self.toggles.min_overlap_pct else 0.0
 
     def effective_median_filter_size(self) -> int | None:
         """Return the median-filter window, or ``None`` (skip) when disabled.
@@ -543,13 +519,12 @@ class PreparedBoundaryData:
     forearm_uv: np.ndarray                # aligned (+ optional U-flip)
     slim_faces: np.ndarray
     slim_V: np.ndarray
-    results: dict                         # {gtype: (slim_heatmap, n_touches, threshold)}
+    results: dict                         # {gtype: (slim_heatmap, n_touches)}
     per_gesture_grids: dict               # {gtype: (grid_u, grid_v, grid_z)}
     per_gesture_slim_raw: dict            # {gtype: heatmap[nearest_orig_for_slim]}
     per_gesture_slim_unique_count: dict   # {gtype: unique_count[nearest_orig_for_slim]}
     session_vmax: float
     session_vmin: float
-    min_overlap_pct: float
     alignment_center: np.ndarray
     alignment_rotation_matrix: np.ndarray
     alignment_angle_deg: float

@@ -181,8 +181,9 @@ by **averaging across all touches**. `compute_rf_heatmap`
 sums each vertex's per-touch IFF values and divides by how many touches hit it, giving one
 value per vertex. Two clean-ups follow:
 
-- **Overlap threshold** (`apply_vertex_threshold`) — drop vertices touched by fewer than
-  **25 %** of touches, so a single stray touch can't invent signal at the fringe.
+- **No overlap threshold** — since plan phase 2 of the groups-of-5 port a vertex pressed by
+  at least one single touch keeps its value (the former 25 % rule was removed; a configuration
+  that still names `min_overlap_pct` raises).
 - **Island cleanup** (`clean_heatmap_islands`) — keep only the connected blob containing
   the global peak.
 
@@ -195,7 +196,7 @@ is the aggregate RF heatmap.
 
 ![Aggregate heatmap](figures/04_aggregate.png)
 
-*ST16-02 aggregated over all 755 touches (25 % overlap threshold = 189 touches). Left:
+*ST16-02 aggregated over all 755 touches (figure made under the former 25 % overlap threshold = 189 touches, since removed). Left:
 per-vertex averages scattered on the forearm skin; right: the interpolated `grid_z`
 heatmap with the fitted RF boundary (red) and centroid (+). This is the neuron's response
 field — brighter = higher mean IFF.*
@@ -333,7 +334,7 @@ spatial_extract_boundaries        (Stages 2 & 3 — population_response_fields.n
 spatial_extract_rf_profiles       (Stage 4 — 1-D profiles)
 ```
 
-Key options on `spatial_extract_boundaries`: `iff_metric: mean`, `min_overlap_pct: 25`,
+Key options on `spatial_extract_boundaries`: `iff_metric: mean`,
 `boundary_method: radial`, `flip_u: true`. Run the whole processing workflow with
 `python scripts/analysis_workflow_processing.py` (or via the GUI runner).
 

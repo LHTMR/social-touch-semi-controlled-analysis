@@ -1,7 +1,7 @@
 """Per-(session, gesture) RF-contour parameters: schema I/O + grid helper.
 
 Single source of truth shared by the tuner GUI (writer) and the
-``spatial_extract_boundaries`` stage (reader) for the five tunable
+``spatial_extract_boundaries`` stage (reader) for the four tunable
 contour-detection parameters. Each (session, gesture) combination persists one
 JSON under::
 
@@ -11,7 +11,7 @@ JSON under::
 where ``tune_rf_contours_dir`` is the resolved ``SPATIAL_TUNE_RF_CONTOURS``
 folder passed in by the caller (this module does not know the output layout).
 
-The five parameters live on :class:`GestureContourParams` (defined in
+The four parameters live on :class:`GestureContourParams` (defined in
 ``rf_boundary_types`` so the boundary-stage DTO module owns every contract). All
 I/O here is fail-fast: missing files, missing/unknown/mistyped keys, and an
 invalid ``median_filter_size`` all raise rather than silently defaulting.
@@ -20,7 +20,7 @@ Several parameters are also *toggleable* (see ``TOGGLEABLE_PARAM_KEYS`` and
 :class:`ContourParamToggles`): the JSON may carry an optional nested
 ``param_enabled`` object recording their enable/disable state.
 
-In addition to the five required parameters above, the JSON carries the
+In addition to the four required parameters above, the JSON carries the
 plateau-detection gate as two *sanctioned-optional* top-level keys:
 ``prominence`` (a positive real or ``null`` = no prominence gate) and
 ``plateau_size`` (an int ``>= 1``; ``1`` = no plateau-length constraint). Like
@@ -56,16 +56,11 @@ from analysis.receptive_field_mapping.data.rf_boundary_types import (
 from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     compute_interpolated_grid,
 )
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
-    clean_heatmap_islands,
-    compute_threshold_from_ratio,
-)
+from analysis.receptive_field_mapping.data.rf_population_heatmap import clean_heatmap_islands
 
-# The five tunable parameters, in canonical order. Kept as the authoritative
+# The four tunable parameters, in canonical order. Kept as the authoritative
 # key list so save/load and the JSON schema never drift.
 PARAM_KEYS: tuple[str, ...] = (
-    "min_overlap_pct",
     "median_filter_size",
     "radial_gauss_sigma",
     "radial_hess_sigma",
@@ -80,7 +75,6 @@ PARAM_KEYS: tuple[str, ...] = (
 # authoritative key list so the toggle UI/JSON never drift from
 # ContourParamToggles' fields.
 TOGGLEABLE_PARAM_KEYS: tuple[str, ...] = (
-    "min_overlap_pct",
     "median_filter_size",
     "radial_gauss_sigma",
     "radial_envelope_smooth_sigma",
@@ -142,7 +136,7 @@ def save_contour_params(
 ) -> None:
     """Write one (session, gesture) parameter JSON to ``path``.
 
-    Serialises the five tuned parameters, the ``param_enabled`` toggle state,
+    Serialises the four tuned parameters, the ``param_enabled`` toggle state,
     the plateau-detection gate (``prominence`` / ``plateau_size``), plus
     ``session_id`` / ``gesture`` / ``created_at`` / ``modified_at``. Creates the
     parent directory, stamps ``modified_at`` to now (UTC), and stamps
@@ -166,7 +160,6 @@ def save_contour_params(
     doc = {
         "session_id": str(session_id),
         "gesture": str(gesture),
-        "min_overlap_pct": float(params.min_overlap_pct),
         "median_filter_size": int(params.median_filter_size),
         "radial_gauss_sigma": float(params.radial_gauss_sigma),
         "radial_hess_sigma": float(params.radial_hess_sigma),
@@ -208,7 +201,7 @@ def load_contour_params(path: Path) -> GestureContourParams:
     inline default, but one resolution point for every caller.
 
     Metadata keys (``session_id`` etc.) are validated for presence but not
-    returned — the object carries only the five tuned parameters (plus the
+    returned — the object carries only the four tuned parameters (plus the
     resolved toggle state).
     """
     path = Path(path)
@@ -248,7 +241,6 @@ def load_contour_params(path: Path) -> GestureContourParams:
         )
 
     for name in (
-        "min_overlap_pct",
         "radial_gauss_sigma",
         "radial_hess_sigma",
         "radial_envelope_smooth_sigma",
@@ -303,7 +295,6 @@ def load_contour_params(path: Path) -> GestureContourParams:
 
     try:
         return GestureContourParams(
-            min_overlap_pct=float(data["min_overlap_pct"]),
             median_filter_size=int(raw_mfs),
             radial_gauss_sigma=float(data["radial_gauss_sigma"]),
             radial_hess_sigma=float(data["radial_hess_sigma"]),
@@ -320,7 +311,7 @@ def defaults_from_boundary_params(params: BoundaryParams) -> GestureContourParam
     """Seed a :class:`GestureContourParams` from the boundary-stage defaults.
 
     Used to bootstrap the GUI (and the ``strict=False`` consume path). The
-    stage-level scalars (``min_overlap_pct`` / ``median_filter_size``) come from
+    stage-level scalars (``median_filter_size``) come from
     *params*; the radial-detector scalars now come from the ``radial`` method's
     declared ``params_schema`` (their former home on ``BoundaryParams`` was removed
     when algorithm params moved onto each method's schema). Raises if
@@ -338,7 +329,6 @@ def defaults_from_boundary_params(params: BoundaryParams) -> GestureContourParam
     radial_defaults = {spec.key: spec.default for spec in params_schema_of("radial")}
     prominence_default = radial_defaults["radial_prominence"]
     return GestureContourParams(
-        min_overlap_pct=float(params.min_overlap_pct),
         median_filter_size=int(params.median_filter_size),
         radial_gauss_sigma=float(radial_defaults["radial_gauss_sigma"]),
         radial_hess_sigma=float(radial_defaults["radial_hess_sigma"]),
@@ -437,23 +427,19 @@ def load_session_arrays(npz_path: Path, gesture: str) -> dict:
 
 def build_session_grid(
     arrays: dict,
-    min_overlap_pct: float,
     median_filter_size: int | None,
     clean_islands: bool = False,
 ):
     """Threshold and interpolate cached session arrays into a heatmap grid.
 
-    Mirrors the ``spatial_extract_boundaries`` pipeline: vertex threshold from
-    ``min_overlap_pct`` -> interpolation -> optional island cleaning (keep only
+    Mirrors the ``spatial_extract_boundaries`` pipeline: interpolation of the
+    pre-threshold heatmap (no coverage rule) -> optional island cleaning (keep only
     the largest connected component). Composes only production functions so the
     GUI preview and the pipeline produce identical grids. Returns
     ``(grid_u, grid_v, grid_z, title, n_touches)``.
     """
     n_touches = arrays["n_touches"]
-    threshold = compute_threshold_from_ratio(min_overlap_pct, n_touches)
-    slim_heatmap = apply_vertex_threshold(
-        arrays["heatmap_pre_threshold"], arrays["unique_count"], threshold
-    )
+    slim_heatmap = arrays["heatmap_pre_threshold"].copy()
     grid_u, grid_v, grid_z = compute_interpolated_grid(
         arrays["forearm_uv"],
         arrays["forearm_faces"],
@@ -470,7 +456,6 @@ def build_session_grid(
 def load_session_grid(
     npz_path: Path,
     gesture: str,
-    min_overlap_pct: float,
     median_filter_size: int | None,
 ):
     """Load one session NPZ and build its interpolated heatmap grid.
@@ -481,4 +466,4 @@ def load_session_grid(
     missing file, an unknown gesture, or a missing NPZ key.
     """
     arrays = load_session_arrays(npz_path, gesture)
-    return build_session_grid(arrays, min_overlap_pct, median_filter_size)
+    return build_session_grid(arrays, median_filter_size)

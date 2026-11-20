@@ -138,12 +138,6 @@ class GridGroupDialog(QDialog):
         self._per_gesture_cb.setChecked(bool(self._spec.get("per_gesture_type", False)))
         form.addRow("Per Gesture Type:", self._per_gesture_cb)
 
-        self._vertex_threshold_edit = QLineEdit(
-            str(self._spec.get("vertex_threshold_ratio", 0.25))
-        )
-        self._vertex_threshold_edit.setFixedWidth(80)
-        form.addRow("Vertex Threshold Ratio:", self._vertex_threshold_edit)
-
         self._compute_baseline_cb = QCheckBox()
         self._compute_baseline_cb.setChecked(bool(self._spec.get("compute_baseline", True)))
         form.addRow("Compute Baseline:", self._compute_baseline_cb)
@@ -314,13 +308,6 @@ class GridGroupDialog(QDialog):
             self._show_error("Group name must not be empty.")
             return
 
-        vtr_text = self._vertex_threshold_edit.text().strip()
-        try:
-            float(vtr_text)
-        except ValueError:
-            self._show_error("Vertex Threshold Ratio must be a number.")
-            return
-
         checked_pairs = [
             pair for pair, cb in self._feature_checks.items() if cb.isChecked()
         ]
@@ -388,7 +375,6 @@ class GridGroupDialog(QDialog):
             "enabled": self._enabled_cb.isChecked(),
             "neuron_mode": self._neuron_mode_combo.currentText(),
             "per_gesture_type": self._per_gesture_cb.isChecked(),
-            "vertex_threshold_ratio": float(self._vertex_threshold_edit.text().strip()),
             "compute_baseline": self._compute_baseline_cb.isChecked(),
             "features": features,
         }
@@ -420,10 +406,6 @@ class GridGroupReadOnlyDialog(QDialog):
         scalars_form.addRow(
             "Per Gesture Type:",
             QLabel("Yes" if spec.get("per_gesture_type", False) else "No"),
-        )
-        scalars_form.addRow(
-            "Vertex Threshold Ratio:",
-            QLabel(str(spec.get("vertex_threshold_ratio", ""))),
         )
         scalars_form.addRow(
             "Compute Baseline:",

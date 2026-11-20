@@ -671,7 +671,7 @@ def contour_tuning_boundary_params(dag_defaults: dict) -> BoundaryParams:
     is a required ``BoundaryParams`` field, not a data fallback.
     """
     required = (
-        "iff_metric", "min_overlap_pct", "median_filter_size",
+        "iff_metric", "median_filter_size",
         *CONTOUR_TUNING_RADIAL_SEED_KEYS,
     )
     missing = [k for k in required if k not in dag_defaults]
@@ -692,7 +692,6 @@ def contour_tuning_boundary_params(dag_defaults: dict) -> BoundaryParams:
         )
     return BoundaryParams(
         neuron_mode="iff",
-        min_overlap_pct=dag_defaults["min_overlap_pct"],
         median_filter_size=dag_defaults["median_filter_size"],
         iff_metric=dag_defaults["iff_metric"],
     )
@@ -721,7 +720,7 @@ def launch_rf_contour_tuning_viewer(
         that still have at least one un-tuned (session, gesture) combination.
     dag_defaults:
         DAG-level defaults.  Required keys: ``iff_metric`` (str) and the five
-        global contour parameters (``min_overlap_pct``, ``median_filter_size``,
+        global contour parameters (``median_filter_size``,
         ``radial_gauss_sigma``, ``radial_hess_sigma``,
         ``radial_envelope_smooth_sigma``). The radial three must equal the
         ``radial`` schema defaults the GUI seeds from (see

@@ -15,7 +15,6 @@ class TestBuildFeatureGrid:
         return PopulationRFGridConfig(
             features=features,
             neuron_mode="iff",
-            vertex_threshold_ratio=0.25,
             per_gesture_type=False,
         )
 
@@ -91,14 +90,14 @@ class TestComputeCellRF:
         rf_vi = [np.array([0, 1]), np.array([2])]
         rf_val = [np.array([1.0, 2.0]), np.array([3.0])]
         mask = np.array([False, False])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5, threshold_ratio=0.0)
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5)
         assert np.all(np.isnan(result))
 
     def test_single_touch_correct_values(self):
         rf_vi = [np.array([0, 1]), np.array([2])]
         rf_val = [np.array([2.0, 4.0]), np.array([3.0])]
         mask = np.array([True, False])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5, threshold_ratio=0.0)
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5)
         assert result[0] == pytest.approx(2.0)
         assert result[1] == pytest.approx(4.0)
         assert np.isnan(result[2])
@@ -109,27 +108,26 @@ class TestComputeCellRF:
         rf_vi = [np.array([0]), np.array([0])]
         rf_val = [np.array([1.0]), np.array([3.0])]
         mask = np.array([True, True])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=3, threshold_ratio=0.0)
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=3)
         assert result[0] == pytest.approx(2.0)
         assert np.isnan(result[1])
         assert np.isnan(result[2])
 
-    def test_vertex_threshold_masking(self):
-        # 4 touches, threshold_ratio=0.5 → min_touches = max(1, round(0.5*4)) = 2
-        # Vertex 0: contacted by all 4 touches → kept
-        # Vertex 1: contacted by 1 touch → masked to NaN
+    def test_vertex_pressed_by_one_touch_is_kept(self):
+        # 4 touches; vertex 1 is contacted by only one of them. No coverage rule: it keeps its value.
         rf_vi = [np.array([0, 1]), np.array([0]), np.array([0]), np.array([0])]
         rf_val = [np.array([1.0, 5.0]), np.array([1.0]), np.array([1.0]), np.array([1.0])]
         mask = np.array([True, True, True, True])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5, threshold_ratio=0.5)
-        assert not np.isnan(result[0])
-        assert np.isnan(result[1])
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5)
+        assert result[0] == pytest.approx(1.0)
+        assert result[1] == pytest.approx(5.0)
+        assert np.isnan(result[2])
 
     def test_uncontacted_vertices_nan(self):
         rf_vi = [np.array([0])]
         rf_val = [np.array([1.0])]
         mask = np.array([True])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=10, threshold_ratio=0.0)
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=10)
         for i in range(1, 10):
             assert np.isnan(result[i])
 
@@ -137,7 +135,7 @@ class TestComputeCellRF:
         rf_vi = [np.array([], dtype=np.int64), np.array([2])]
         rf_val = [np.array([], dtype=np.float64), np.array([5.0])]
         mask = np.array([True, True])
-        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5, threshold_ratio=0.0)
+        result = compute_cell_rf(rf_vi, rf_val, mask, n_vertices=5)
         assert result[2] == pytest.approx(5.0)
         assert np.isnan(result[0])
 
@@ -168,7 +166,6 @@ class TestGridSweepIntegration:
                 "pres": {"min": 0.0, "max": 3.0, "step": 1.0, "span": 1.0},
             },
             neuron_mode="iff",
-            vertex_threshold_ratio=0.0,
             per_gesture_type=False,
         )
 
@@ -182,7 +179,7 @@ class TestGridSweepIntegration:
         for g, center in enumerate(grid_centers):
             mask = filter_touches_for_cell(feature_matrix, center, spans)
             touch_counts.append(int(mask.sum()))
-            rf_map = compute_cell_rf(rf_vi, rf_val, mask, n_vertices, threshold_ratio=0.0)
+            rf_map = compute_cell_rf(rf_vi, rf_val, mask, n_vertices)
             rf_maps.append(rf_map)
 
         rf_maps_arr = np.stack(rf_maps)
@@ -206,7 +203,6 @@ class TestGridSweepIntegration:
         config = PopulationRFGridConfig(
             features={"x": {"min": 0.0, "max": 10.0, "step": 2.0, "span": 2.0}},
             neuron_mode="iff",
-            vertex_threshold_ratio=0.0,
             per_gesture_type=False,
         )
         grid_centers = build_feature_grid(config)
@@ -228,7 +224,6 @@ class TestGridSweepIntegration:
         config = PopulationRFGridConfig(
             features={"x": {"min": 0.0, "max": 10.0, "step": 2.0, "span": 6.0}},
             neuron_mode="iff",
-            vertex_threshold_ratio=0.0,
             per_gesture_type=False,
         )
         grid_centers = build_feature_grid(config)

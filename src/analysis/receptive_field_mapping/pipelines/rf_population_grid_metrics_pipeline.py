@@ -24,7 +24,6 @@ _REQUIRED_NPZ_KEYS = (
     "touch_counts",
     "neuron_mode",
     "gesture_type",
-    "vertex_threshold_ratio",
 )
 
 _REQUIRED_BASELINE_NPZ_KEYS = (
@@ -71,7 +70,6 @@ def _load_grid_npz(npz_path: Path) -> dict:
         "touch_counts": data["touch_counts"],
         "neuron_mode": str(data["neuron_mode"].item()),
         "gesture_type": str(data["gesture_type"].item()),
-        "vertex_threshold_ratio": float(data["vertex_threshold_ratio"].item()),
     }
 
 

@@ -283,7 +283,7 @@ def build():
         prs, "STAGE 2 · AGGREGATE TOUCHES", "Averaging into one heatmap",
         "04_aggregate.png",
         [("compute_rf_heatmap averages each vertex across all touches", 0),
-         ("25% overlap threshold drops fringe vertices (few touches)", 0),
+         ("No overlap threshold: every vertex touched at least once keeps its value", 0),
          ("Island cleanup keeps the blob containing the peak", 0),
          ("PCA-align, then interpolate to a smooth 150×150 grid (grid_z)", 0),
          ("This grid IS the neuron's response field", 1)],
@@ -381,7 +381,7 @@ def build():
                      [[("▼", {"size": 12, "color": ACCENT})]], align=PP_ALIGN.CENTER)
     add_text(s, Inches(0.8), Inches(6.75), Inches(12.0), Inches(0.5),
              [[("Key options on spatial_extract_boundaries:  iff_metric=mean · "
-                "min_overlap_pct=25 · boundary_method=radial · flip_u=true",
+                "boundary_method=radial · flip_u=true",
                 {"size": 13, "italic": True, "color": GREY})]])
 
     OUT.parent.mkdir(parents=True, exist_ok=True)

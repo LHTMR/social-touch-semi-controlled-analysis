@@ -76,11 +76,10 @@ _ENVELOPE_COLOR = "white"
 
 
 class SinglePeakContourExplorer(QMainWindow):
-    def __init__(self, sessions, gesture, min_overlap_pct, median_filter_size, parent=None):
+    def __init__(self, sessions, gesture, median_filter_size, parent=None):
         super().__init__(parent)
         self._sessions = list(sessions)
         self._gesture = gesture
-        self._min_overlap_pct = min_overlap_pct
         self._median_filter_size = median_filter_size
         self._session_index = 0
         self._initialized = False
@@ -97,12 +96,12 @@ class SinglePeakContourExplorer(QMainWindow):
         self._session_name = path.name
         # Initial build uses the starting constants; the toolbar controls (which
         # don't exist yet during __init__) drive every later rebuild via _recompute.
-        self._rebuild_grid(self._min_overlap_pct, clean_islands=True)
+        self._rebuild_grid(clean_islands=True)
 
-    def _rebuild_grid(self, min_overlap_pct, clean_islands):
-        """(Re)threshold and interpolate the cached arrays into the working grid."""
+    def _rebuild_grid(self, clean_islands):
+        """(Re)interpolate the cached arrays into the working grid."""
         grid_u, grid_v, grid_z, title, n_touches = build_session_grid(
-            self._arrays, min_overlap_pct, self._median_filter_size,
+            self._arrays, self._median_filter_size,
             clean_islands=clean_islands,
         )
         self._grid_u = np.asarray(grid_u, dtype=float)
@@ -113,7 +112,7 @@ class SinglePeakContourExplorer(QMainWindow):
         valid = int(np.count_nonzero(~np.isnan(self._raw)))
         print(
             f"Built {self._session_name}  ({self._gesture}, n_touches={n_touches}, "
-            f"min_overlap={min_overlap_pct}, clean_islands={clean_islands}, valid={valid})"
+            f"clean_islands={clean_islands}, valid={valid})"
         )
 
     # ------------------------------------------------------------------ UI
@@ -170,7 +169,6 @@ class SinglePeakContourExplorer(QMainWindow):
     def _build_tool_bar(self) -> QHBoxLayout:
         bar = QHBoxLayout()
 
-        self._spin_overlap = self._dspin(0.0, 100.0, 1.0, 17.5, decimals=1)
         self._chk_islands = QCheckBox("clean islands")
         self._chk_islands.setChecked(True)
         self._spin_gauss = self._dspin(0.1, 50.0, 0.5, 8.0)
@@ -196,7 +194,6 @@ class SinglePeakContourExplorer(QMainWindow):
         self._chk_region = QCheckBox("region")
         self._chk_region.setChecked(False)  # region off by default
 
-        bar.addWidget(QLabel("min overlap %")); bar.addWidget(self._spin_overlap)
         bar.addWidget(self._chk_islands)
         bar.addWidget(QLabel("gauss σ")); bar.addWidget(self._spin_gauss)
         bar.addWidget(QLabel("hess σ")); bar.addWidget(self._spin_hess)
@@ -287,9 +284,7 @@ class SinglePeakContourExplorer(QMainWindow):
     def _recompute(self):
         """Run the fixed pipeline, extract both feet, and push overlays to the views."""
         try:
-            self._rebuild_grid(
-                float(self._spin_overlap.value()), self._chk_islands.isChecked()
-            )
+            self._rebuild_grid(self._chk_islands.isChecked())
         except Exception as exc:
             QMessageBox.critical(self, "Grid error", f"{type(exc).__name__}: {exc}")
             return
@@ -433,13 +428,12 @@ def run() -> None:
     ]
     GESTURE = "all"  # one of: all, stroke, tap, stroke_proximal, stroke_distal
 
-    MIN_OVERLAP_PCT: float = 17.5
     MEDIAN_FILTER_SIZE: int | None = 5
     # -------------------------------------------------------------------------
 
     sessions = [(label, DATA_ROOT / rel) for label, rel in SESSIONS]
 
     app = QApplication.instance() or QApplication(sys.argv)
-    win = SinglePeakContourExplorer(sessions, GESTURE, MIN_OVERLAP_PCT, MEDIAN_FILTER_SIZE)
+    win = SinglePeakContourExplorer(sessions, GESTURE, MEDIAN_FILTER_SIZE)
     win.show()
     sys.exit(app.exec_())

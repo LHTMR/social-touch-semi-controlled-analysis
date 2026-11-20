@@ -379,7 +379,6 @@ def _run_for_method(
             grid_z = npz[f'grid_z_{gtype}']
             centroid_uv_gtype = npz[f'boundary_centroid_uv_{gtype}'].astype(np.float64)
             n_touches = int(npz[f'n_touches_{gtype}'])
-            threshold = float(npz[f'threshold_{gtype}'])
             peak_uv_gtype = (
                 npz[f'boundary_peak_uv_{gtype}'].astype(np.float64)
                 if f'boundary_peak_uv_{gtype}' in npz
@@ -391,7 +390,7 @@ def _run_for_method(
                     f"centroid but no 'boundary_contour_uv_{gtype}' — inconsistent NPZ."
                 )
             contour_uv_gtype = npz[f'boundary_contour_uv_{gtype}'].astype(np.float64)
-            gestures_with_centroid[gtype] = (grid_u, grid_v, grid_z, centroid_uv_gtype, n_touches, threshold, peak_uv_gtype, contour_uv_gtype)
+            gestures_with_centroid[gtype] = (grid_u, grid_v, grid_z, centroid_uv_gtype, n_touches, peak_uv_gtype, contour_uv_gtype)
 
             finite_z = grid_z[np.isfinite(grid_z) & (grid_z > 0)]
             if finite_z.size > 0:
@@ -664,7 +663,7 @@ def _run_for_method(
         # it there is no crop centre, so only the crops are skipped (logged).
         has_all_boundary = 'all' in d['gestures_with_centroid']
         if has_all_boundary:
-            _all_gu, _all_gv, _all_gz, session_centroid, _, _, session_peak, _all_contour = d['gestures_with_centroid']['all']
+            _all_gu, _all_gv, _all_gz, session_centroid, _, session_peak, _all_contour = d['gestures_with_centroid']['all']
             session_contour_center = compute_highest_contour_center(_all_gu, _all_gv, _all_gz, n_levels=6)
 
             session_crop_centers: list[np.ndarray] = [session_centroid]
@@ -689,7 +688,7 @@ def _run_for_method(
                 session_id, method_name,
             )
 
-        for gtype, (grid_u, grid_v, grid_z, centroid_uv_gtype, n_touches, _threshold, peak_uv_gtype, contour_uv_gtype) in d['gestures_with_centroid'].items():
+        for gtype, (grid_u, grid_v, grid_z, centroid_uv_gtype, n_touches, peak_uv_gtype, contour_uv_gtype) in d['gestures_with_centroid'].items():
             render_center_marked_heatmap(
                 u_grid=grid_u,
                 v_grid=grid_v,

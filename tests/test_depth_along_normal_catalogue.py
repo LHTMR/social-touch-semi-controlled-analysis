@@ -205,7 +205,7 @@ class TestDagGridLimit:
         velocity = "hand_velocity_amplitude_mean"
         assert dict(new["features"][velocity]) == dict(old["features"][velocity])
         for key in ("enabled", "neuron_mode", "per_gesture_type",
-                    "vertex_threshold_ratio", "compute_baseline"):
+                    "compute_baseline"):
             assert new[key] == old[key]
 
     def test_the_grid_task_stays_disabled(self, tasks):

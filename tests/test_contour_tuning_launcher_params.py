@@ -29,7 +29,6 @@ def _dag_defaults() -> dict:
         opts = YAML(typ="rt").load(f)["tasks"]["spatial_tune_rf_contours"]["options"]
     return {
         "iff_metric": str(opts["iff_metric"]),
-        "min_overlap_pct": float(opts["min_overlap_pct"]),
         "median_filter_size": int(opts["median_filter_size"]),
         **{k: float(opts[k]) for k in CONTOUR_TUNING_RADIAL_SEED_KEYS},
     }
@@ -38,7 +37,6 @@ def _dag_defaults() -> dict:
 def test_checked_in_dag_builds_stage_level_params():
     params = contour_tuning_boundary_params(_dag_defaults())
     assert isinstance(params, BoundaryParams)
-    assert params.min_overlap_pct == 25.0
     assert params.median_filter_size == 1
     assert params.iff_metric == "mean"
 

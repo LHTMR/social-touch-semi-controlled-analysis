@@ -155,7 +155,6 @@ def run_session_comparison_visualization(
     features: dict,
     metric_name: str = "mean_iff",
     neuron_mode: str = "iff",
-    vertex_threshold_ratio: float = 0.25,
     projection_method: str = "tangent_plane",
     force: bool = False,
     *,
@@ -181,7 +180,6 @@ def run_session_comparison_visualization(
     grid_config = PopulationRFGridConfig(
         features=features,
         neuron_mode=neuron_mode,
-        vertex_threshold_ratio=vertex_threshold_ratio,
         per_gesture_type=True,
         compute_baseline=False,
     )

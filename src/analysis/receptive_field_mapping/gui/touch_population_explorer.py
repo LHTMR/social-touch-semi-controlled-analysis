@@ -27,7 +27,6 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QPushButton,
     QCompleter,
-    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -36,9 +35,7 @@ from pyvistaqt import QtInteractor
 
 from analysis.receptive_field_mapping.gui.rf_feature_space_explorer import DraggableFilterRect
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
     compute_rf_heatmap,
-    compute_unique_touch_count,
 )
 from analysis.receptive_field_mapping.data.touch_population_data import PopulationData, PopulationRFData
 from analysis.receptive_field_mapping.data.vertex_accumulator import accumulate_vertex_values
@@ -231,10 +228,6 @@ class TouchPopulationExplorer(QMainWindow):
         self._rect: Optional[DraggableFilterRect] = None
         self._controls_updating: bool = False
         self._single_touch_mode: bool = False
-        self._vertex_threshold: int = 1
-        self._threshold_ratio_mode: bool = True
-        self._threshold_ratio_value: int = 50
-        self._n_filtered: int = 0
         self._selected_touch_idx: int | None = None
         self._single_touch_cid: int | None = None
         self._filter_timer = QTimer(self)
@@ -305,25 +298,6 @@ class TouchPopulationExplorer(QMainWindow):
             self._checkboxes[gtype] = cb
             self._gesture_colors[gtype] = _GESTURE_COLORS[i % len(_GESTURE_COLORS)]
             right_layout.addWidget(cb)
-
-        self._threshold_row_layout = QHBoxLayout()
-        self._threshold_row_layout.setSpacing(4)
-        self._threshold_row_layout.addWidget(QLabel("Min overlaps:"))
-        self._threshold_spinbox = QSpinBox()
-        self._threshold_spinbox.setMinimum(1)
-        self._threshold_spinbox.setMaximum(100)
-        self._threshold_spinbox.setValue(50)
-        self._threshold_spinbox.valueChanged.connect(self._on_threshold_changed)
-        self._threshold_row_layout.addWidget(self._threshold_spinbox)
-        self._threshold_mode_btn = QPushButton("%")
-        self._threshold_mode_btn.setCheckable(True)
-        self._threshold_mode_btn.setChecked(True)
-        self._threshold_mode_btn.setFixedWidth(28)
-        self._threshold_mode_btn.toggled.connect(self._on_threshold_mode_toggled)
-        self._threshold_row_layout.addWidget(self._threshold_mode_btn)
-        self._threshold_suffix_label = QLabel("% of filtered")
-        self._threshold_row_layout.addWidget(self._threshold_suffix_label)
-        right_layout.addLayout(self._threshold_row_layout)
 
         right_layout.addStretch()
 
@@ -634,16 +608,9 @@ class TouchPopulationExplorer(QMainWindow):
         if self._rf_data is not None and self._heatmap_mode == f"rf_mean_{self._rf_data.neuron_mode}":
             n_touches = len(self._data.gesture_types)
             heatmap_val = self._compute_rf_heatmap(list(range(n_touches)), n_verts)
-            if not self._single_touch_mode:
-                cp_mask_all = np.ones(len(self._data.cp_touch_idx), dtype=bool)
-                unique_touch_count = self._compute_unique_touch_count(cp_mask_all, n_verts)
-                heatmap_val = self._apply_vertex_threshold(heatmap_val, unique_touch_count)
         else:
             cp_mask_all = np.ones(len(self._data.cp_touch_idx), dtype=bool)
             heatmap_val = self._compute_heatmap(cp_mask_all, n_verts)
-            if not self._single_touch_mode:
-                unique_touch_count = self._compute_unique_touch_count(cp_mask_all, n_verts)
-                heatmap_val = self._apply_vertex_threshold(heatmap_val, unique_touch_count)
 
         self._cloud = pv.PolyData(vertices)
         self._cloud["heatmap"] = heatmap_val
@@ -656,7 +623,7 @@ class TouchPopulationExplorer(QMainWindow):
             nan_color=[0.3, 0.3, 0.3],
             below_color=[0.75, 0.75, 0.75],
             show_scalar_bar=True,
-            scalar_bar_args={"title": "", "n_labels": 5, "color": "white", "fmt": "%.3g", "below_label": "below threshold"},
+            scalar_bar_args={"title": "", "n_labels": 5, "color": "white", "fmt": "%.3g"},
             render_points_as_spheres=False,
             point_size=3,
             smooth_shading=True,
@@ -673,10 +640,6 @@ class TouchPopulationExplorer(QMainWindow):
             self._plotter.view_xy()
 
         self._plotter.render()
-
-        if not self._single_touch_mode:
-            n_total = len(self._data.gesture_types)
-            self._update_threshold_range(n_total)
 
     def _compute_heatmap(self, cp_mask: np.ndarray, n_verts: int) -> np.ndarray:
         return compute_contact_point_heatmap(
@@ -832,10 +795,6 @@ class TouchPopulationExplorer(QMainWindow):
             heatmap_val = self._compute_heatmap(cp_mask, n_verts)
 
         n_shown = int(touch_mask.sum())
-        unique_touch_count = self._compute_unique_touch_count(cp_mask, n_verts)
-        self._update_threshold_range(n_shown)
-        heatmap_val = self._apply_vertex_threshold(heatmap_val, unique_touch_count)
-
         self._cloud["heatmap"] = heatmap_val
         self._cloud.Modified()
         self._actor.mapper.scalar_range = self._heatmap_clim()
@@ -843,132 +802,6 @@ class TouchPopulationExplorer(QMainWindow):
 
         n_total = len(self._data.gesture_types)
         self._touch_count_label.setText(f"N touches shown: {n_shown} / {n_total}")
-
-    def _compute_unique_touch_count(self, cp_mask: np.ndarray, n_verts: int) -> np.ndarray:
-        """Return per-vertex count of unique touches in the masked contact points."""
-        return compute_unique_touch_count(
-            self._data.cp_vertex_idx,
-            self._data.cp_touch_idx,
-            cp_mask,
-            n_verts,
-        )
-
-    def _effective_threshold(self, n_filtered: int) -> int:
-        """Return the effective integer threshold given the current mode and *n_filtered*."""
-        if self._threshold_ratio_mode:
-            return max(1, round(self._threshold_ratio_value / 100 * n_filtered))
-        return self._vertex_threshold
-
-    def _apply_vertex_threshold(
-        self, heatmap_val: np.ndarray, unique_touch_count: np.ndarray
-    ) -> np.ndarray:
-        """Return a copy of *heatmap_val* with below-threshold contacted vertices set to -1.0."""
-        return apply_vertex_threshold(
-            heatmap_val,
-            unique_touch_count,
-            self._effective_threshold(self._n_filtered),
-        )
-
-    def _update_threshold_range(self, n_filtered_touches: int) -> None:
-        """Update the threshold spinbox range and suffix label to reflect *n_filtered_touches*.
-
-        In ratio mode, the spinbox range stays 1–100 and the value is not changed;
-        only the suffix label is updated. In absolute mode, the spinbox maximum is
-        set to *n_filtered_touches* and the current value is clamped if it exceeds
-        the new maximum.
-
-        Uses ``blockSignals`` guards to avoid re-entering ``_on_threshold_changed``.
-
-        Parameters
-        ----------
-        n_filtered_touches:
-            Number of touches currently passing all filters.
-        """
-        self._n_filtered = n_filtered_touches
-        spinbox = self._threshold_spinbox
-        spinbox.blockSignals(True)
-        try:
-            if self._threshold_ratio_mode:
-                spinbox.setEnabled(n_filtered_touches > 0)
-                spinbox.setMinimum(1)
-                spinbox.setMaximum(100)
-                self._threshold_suffix_label.setText("% of filtered")
-            else:
-                if n_filtered_touches == 0:
-                    spinbox.setEnabled(False)
-                    spinbox.setMinimum(1)
-                    spinbox.setMaximum(1)
-                    spinbox.setValue(1)
-                    self._threshold_suffix_label.setText("/ 1")
-                else:
-                    spinbox.setEnabled(True)
-                    new_max = max(1, n_filtered_touches)
-                    spinbox.setMinimum(1)
-                    spinbox.setMaximum(new_max)
-                    effective = self._effective_threshold(n_filtered_touches)
-                    if effective > new_max:
-                        spinbox.setValue(new_max)
-                        self._vertex_threshold = new_max
-                    self._threshold_suffix_label.setText(f"/ {new_max}")
-        finally:
-            spinbox.blockSignals(False)
-
-    def _on_threshold_changed(self, value: int) -> None:
-        """Handle threshold spinbox value changes.
-
-        In ratio mode stores to ``_threshold_ratio_value``; in absolute mode
-        stores to ``_vertex_threshold``. Then triggers a heatmap update.
-
-        Parameters
-        ----------
-        value:
-            New spinbox integer value.
-        """
-        if self._threshold_ratio_mode:
-            self._threshold_ratio_value = value
-        else:
-            self._vertex_threshold = value
-        self._apply_filter_update()
-
-    def _on_threshold_mode_toggled(self, checked: bool) -> None:
-        """Toggle between ratio (checked=True) and absolute (checked=False) threshold mode.
-
-        Converts the current spinbox value to the equivalent in the new mode so
-        that the effective threshold is preserved across the toggle.
-
-        Parameters
-        ----------
-        checked:
-            ``True`` means ratio mode (spinbox shows percentage 1–100).
-            ``False`` means absolute mode (spinbox shows raw overlap count).
-        """
-        spinbox = self._threshold_spinbox
-        spinbox.blockSignals(True)
-        try:
-            if checked:
-                ratio = round(self._vertex_threshold / max(1, self._n_filtered) * 100)
-                ratio = max(1, min(100, ratio))
-                self._threshold_ratio_mode = True
-                self._threshold_ratio_value = ratio
-                spinbox.setMinimum(1)
-                spinbox.setMaximum(100)
-                spinbox.setValue(ratio)
-                self._threshold_suffix_label.setText("% of filtered")
-            else:
-                abs_val = max(1, round(self._threshold_ratio_value / 100 * self._n_filtered))
-                self._threshold_ratio_mode = False
-                self._vertex_threshold = abs_val
-                spinbox.setMinimum(1)
-                spinbox.setMaximum(max(1, self._n_filtered))
-                spinbox.setValue(abs_val)
-                self._threshold_suffix_label.setText(f"/ {self._n_filtered}")
-        finally:
-            spinbox.blockSignals(False)
-        self._apply_filter_update()
-
-    # ------------------------------------------------------------------
-    # Filter rectangle initialization
-    # ------------------------------------------------------------------
 
     def _init_filter_rect(self) -> None:
         x_name = self._x_feature()
@@ -1025,11 +858,6 @@ class TouchPopulationExplorer(QMainWindow):
             self._w_spinbox.setVisible(False)
             self._h_label.setVisible(False)
             self._h_spinbox.setVisible(False)
-            # Hide threshold row widgets in single-touch mode.
-            for i in range(self._threshold_row_layout.count()):
-                item = self._threshold_row_layout.itemAt(i)
-                if item is not None and item.widget() is not None:
-                    item.widget().hide()
             self._selected_touch_idx = None
             self._draw_scatter()
         else:
@@ -1044,11 +872,6 @@ class TouchPopulationExplorer(QMainWindow):
             self._w_spinbox.setVisible(not select_all)
             self._h_label.setVisible(not select_all)
             self._h_spinbox.setVisible(not select_all)
-            # Restore threshold row widgets when returning to population mode.
-            for i in range(self._threshold_row_layout.count()):
-                item = self._threshold_row_layout.itemAt(i)
-                if item is not None and item.widget() is not None:
-                    item.widget().show()
             self._init_filter_rect()
             if select_all:
                 self._expand_rect_to_all_data()
@@ -1182,15 +1005,8 @@ class TouchPopulationExplorer(QMainWindow):
         else:
             y_str = "N/A"
 
-        if self._threshold_ratio_mode:
-            threshold_str = f"{self._threshold_ratio_value}%"
-        else:
-            ratio = round(self._vertex_threshold / max(1, self._n_filtered) * 100)
-            threshold_str = f"{min(ratio, 100)}%"
-
         line2 = (
             f"X: {x_display} = {x_str} | Y: {y_display} = {y_str}"
-            f" | Min overlaps: {threshold_str}"
         )
 
         margin = 8
@@ -1395,30 +1211,6 @@ class TouchPopulationExplorer(QMainWindow):
             self._checkboxes[gtype] = cb
             self._gesture_colors[gtype] = _GESTURE_COLORS[i % len(_GESTURE_COLORS)]
             right_layout.addWidget(cb)
-
-        # Rebuild threshold spinbox row and reset threshold to ratio 50%.
-        self._threshold_ratio_mode = True
-        self._threshold_ratio_value = 50
-        self._n_filtered = 0
-        self._vertex_threshold = 1
-        self._threshold_row_layout = QHBoxLayout()
-        self._threshold_row_layout.setSpacing(4)
-        self._threshold_row_layout.addWidget(QLabel("Min overlaps:"))
-        self._threshold_spinbox = QSpinBox()
-        self._threshold_spinbox.setMinimum(1)
-        self._threshold_spinbox.setMaximum(100)
-        self._threshold_spinbox.setValue(50)
-        self._threshold_spinbox.valueChanged.connect(self._on_threshold_changed)
-        self._threshold_row_layout.addWidget(self._threshold_spinbox)
-        self._threshold_mode_btn = QPushButton("%")
-        self._threshold_mode_btn.setCheckable(True)
-        self._threshold_mode_btn.setChecked(True)
-        self._threshold_mode_btn.setFixedWidth(28)
-        self._threshold_mode_btn.toggled.connect(self._on_threshold_mode_toggled)
-        self._threshold_row_layout.addWidget(self._threshold_mode_btn)
-        self._threshold_suffix_label = QLabel("% of filtered")
-        self._threshold_row_layout.addWidget(self._threshold_suffix_label)
-        right_layout.addLayout(self._threshold_row_layout)
 
         right_layout.addStretch()
         self._touch_count_label = QLabel("N touches shown: —")

@@ -64,25 +64,6 @@ def compute_unique_touch_count(
     return np.bincount(unique_verts, minlength=n_verts).astype(np.int64)
 
 
-def compute_threshold_from_ratio(ratio_pct: float, n_filtered: int) -> int:
-    """Convert a percentage threshold to an absolute integer count."""
-    return max(1, round(ratio_pct / 100 * n_filtered))
-
-
-def apply_vertex_threshold(
-    heatmap_val: np.ndarray,
-    unique_touch_count: np.ndarray,
-    threshold: int,
-) -> np.ndarray:
-    """Set below-threshold contacted vertices to -1.0 (grey marker)."""
-    result = heatmap_val.copy()
-    # A vertex is "contacted" when it has a positive unique-touch count.
-    contacted = unique_touch_count > 0
-    below_threshold = contacted & (unique_touch_count < threshold)
-    result[below_threshold] = -1.0
-    return result
-
-
 def build_gesture_touch_indices(gesture_types: np.ndarray, gtype: str) -> np.ndarray:
     """Return touch indices where gesture_types == gtype."""
     return np.where(gesture_types == gtype)[0]
