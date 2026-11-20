@@ -73,3 +73,24 @@ def test_extraction_raises_on_a_frame_without_the_area_column():
     df = synthetic_series().drop(columns=["contact_area"])
     with pytest.raises(ValueError, match="contact_area"):
         _extract_statistical_batch(df, ["mean"], False, "s")
+
+
+def test_statistical_extractor_per_single_touch_path_equals_the_batch_path():
+    """StatisticalExtractor.extract (the per-single-touch loop path) uses contact rows for the same four means as the batch path, and all rows for the rest."""
+    from analysis.touch_analytics.representation.feature_characterization import StatisticalExtractor
+    df = synthetic_series()
+    batch = _extract_statistical_batch(df, ["mean", "max"], False, "s")
+    mean, mx = batch["mean"].set_index("single_touch_id"), batch["max"].set_index("single_touch_id")
+    for tid, g in df.groupby("single_touch_id"):
+        row = StatisticalExtractor().extract(g, {"aggregations": ["mean", "max"]})
+        for c in CR.CONTACT_ROW_MEAN_COLUMNS:
+            assert (np.isnan(row[f"{c}_mean"]) and np.isnan(mean.loc[tid, f"{c}_mean"])) or row[f"{c}_mean"] == pytest.approx(mean.loc[tid, f"{c}_mean"])
+        assert row["speed_mean"] == pytest.approx(mean.loc[tid, "speed_mean"]) and row["contact_detected_mean"] == pytest.approx(mean.loc[tid, "contact_detected_mean"])
+        assert row["contact_area_max"] == mx.loc[tid, "contact_area_max"]
+
+
+def test_statistical_extractor_raises_without_the_area_column():
+    from analysis.touch_analytics.representation.feature_characterization import StatisticalExtractor
+    g = synthetic_series().drop(columns=["contact_area"])
+    with pytest.raises(ValueError, match="contact_area"):
+        StatisticalExtractor().extract(g[g.single_touch_id == 1], {"aggregations": ["mean"]})

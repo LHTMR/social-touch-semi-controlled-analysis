@@ -133,7 +133,7 @@ def test_off_interpolates_linearly_and_leaves_twin_out_of_features():
     out = prepare_touch_columns(_session(), contact_from_1khz=False)
     np.testing.assert_allclose(out[NEW].to_numpy(), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0])
     row = StatisticalExtractor().extract(out, {"aggregations": ["mean"]})
-    assert row[f"{NEW}_mean"] == pytest.approx(6.0)
+    assert row[f"{NEW}_mean"] == pytest.approx(7.0)      # mean over the 6 contact rows (row 0 is a no-contact frame: contact_area 0), as in the batch path
     assert f"{TWIN}_mean" not in row
 
 
