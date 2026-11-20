@@ -1,0 +1,20 @@
+# Deterministic search for groups of 5 single touches (neuron x contact type), ported from the 2026-11-19 sandbox run.
+# Read only by src/analysis/receptive_field_mapping/groups/config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+
+group_size: 5
+spread_limits:                   # largest allowed max - min inside one group
+  velocity_mm_s: 50.0
+  depth_mm: 3.8
+  log10_area: 0.22
+search_steps: 50000              # fixed number of ruin-and-recreate steps (stops early when the upper bound is reached)
+seed_rule: sha256_first8_big_endian   # seed = int of the first 8 bytes of sha256("<neuron>|<contact type>"), big endian
+
+# Phase 1 only: the two frozen input tables of the 2026-11-19 run (removed when the repo builds the table, plan phase 6).
+inputs:
+  frozen_table_old: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/inputs/touch_table_depth_along_normal_7145.csv
+  frozen_table_st1801: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/port_reference_2026-11-19/inputs/touch_table_valid_ST18-01.csv
+  reprocessed_neuron: ST18-01      # taken from frozen_table_st1801; its rows in frozen_table_old are dropped
+  expected_valid_old_table: 7145
+  expected_valid_st1801: {tap: 548, stroke: 1285}
+  expected_units: 22
+  expected_valid_total: 7145
