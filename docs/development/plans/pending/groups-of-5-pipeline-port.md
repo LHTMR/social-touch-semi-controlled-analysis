@@ -276,7 +276,7 @@ The only numbers that move are the three mean-IFF zone outcomes, by float32 roun
 
 *6b code rules alone.* ST16-03 tap: 6 groups x 6 outline outcomes blank (36 values), raw maximum kept, 6 fits dropped. Everything else is neutral by test: raw maximum bit-identical; the phase-1 equivalence suite under the pinned legacy fixtures reproduces the 2026-11-19 groups, maps, outcomes (1365 groups through the chunked outcome stage, worst relative deviation 2.9e-16 in the last full run).
 
-**8. Tests.** Default `pytest tests`: 3100 passed, 51 skipped, 0 failed, 25 deselected (equivalence marker). Equivalence suite without the 2.5 h all-154 tests: see the line added below once it finished.
+**8. Tests.** Default `pytest tests`: 3100 passed, 51 skipped, 0 failed, 25 deselected (equivalence marker). Equivalence suite (GROUPS5_REFERENCE_DIR and GROUPS5_TOUCHLEVEL_CACHE_DIR set, one BLAS thread, the two all-154 tests deselected): 21 tests, all pass. First full run 16 passed; the failures it showed were test set-up, fixed in the tests: the global-RF test needs GROUPS5_TOUCHLEVEL_CACHE_DIR; the table equivalence now regenerates the 'mean' summaries into a temporary folder (the data root's summaries pre-date phase 3 until P7 runs the extraction); the outcome equivalence workers install the pinned legacy inputs (float32 single-touch maps) as well as the legacy start rule. Outcomes of all 1365 groups through the chunked stage reproduce the 2026-11-19 table (smoke units and all groups pass, 232 s).
 
 ##### P7 run plan (decided 2026-11-20; do not start before the gate below)
 

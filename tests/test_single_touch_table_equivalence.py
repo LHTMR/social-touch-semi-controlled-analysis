@@ -55,13 +55,28 @@ def reference_inputs() -> Path:
     return inputs
 
 
+def with_current_summaries(cfg, folder: Path):
+    """The data root's summaries may pre-date the contact-row means (the P7 upstream rerun has not run yet): regenerate the 'mean' summaries of every session with the
+    current extraction code into a temporary folder and point the config at it (an absolute summary_dir replaces the data-root-relative one)."""
+    from dataclasses import replace
+
+    from analysis.touch_analytics.extraction_pipeline import run_feature_extraction
+    root = resolve_data_root(cfg)
+    series_dir = root / cfg.series_dir
+    items = [(Path(p.name.replace("_series_augmented.csv", "_semicontrolled_aggregated_session.csv")), root) for p in sorted(series_dir.glob("*_series_augmented.csv"))]
+    assert len(items) == len(cfg.neurons)
+    run_feature_extraction(items, {"mean": {"enabled": True}}, folder, force=True, series_dir=series_dir)
+    return replace(cfg, summary_dir=str(folder / "mean"))
+
+
 @pytest.fixture(scope="session")
 def built(tmp_path_factory) -> Path:
     given = os.environ.get("SINGLE_TOUCH_BUILD_DIR")
     if given:
         return Path(given)
     out = tmp_path_factory.mktemp("single_touch_build")
-    build_tables(load_config(CONFIG_PATH), out, 6)
+    cfg = load_config(CONFIG_PATH)
+    build_tables(with_current_summaries(cfg, tmp_path_factory.mktemp("summaries")), out, 6)
     return out
 
 

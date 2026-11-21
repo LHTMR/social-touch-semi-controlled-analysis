@@ -75,6 +75,7 @@ def map_worker_init(memoise: bool) -> None:
 
 def outcome_worker_init() -> None:
     idle_priority()
+    legacy_coverage.install()             # pinned 2026-11-19 inputs (float32 single-touch basic maps), the zone firings were made on them
     legacy_unrestricted_start.install()   # 2026-11-19: ST16-03 tap (no small-contact outline) was grown from an unrestricted start; production blanks it (phase 6b)
 
 
