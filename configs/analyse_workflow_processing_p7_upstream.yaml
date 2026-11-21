@@ -2,8 +2,11 @@
 #   stimulus_extract_features          code changed 2026-11-20 (phase 3, contact-row means): the single-touch table raises on summaries written before it.
 #   spatial_extract_boundary__radial   code changed 2026-11-20 (phase 2, no coverage rule): the PCA alignment of the SLIM UV and the 150 x 150 grids that the chain reads
 #                                      from 2_spatial/50_extract_boundaries/iff_mean/<session>/radial/ move; outputs of 2026-11-04 / 2026-11-18 are out of date.
-# force_processing is true because the modification times of the old outputs are newer than their inputs, so the mtime caching would skip both nodes.
-# depends_on is empty on purpose: both nodes read only outputs that are not stale (series, single-touch stores, SLIM UV, response fields) and the tuner GUI must not open.
+# touch_prepare_sessions and touch_compute_series are providers only: they are enabled so that stimulus_extract_features resolves its series and prepared
+# input folders, and run with force_processing false, so should_process_task skips them when their outputs are newer than their inputs (it does not recompute).
+# stimulus_extract_features keeps force_processing true: its old summaries are newer than their inputs, so the mtime caching would skip it.
+# spatial_extract_boundary__radial was recomputed on 2026-11-21 (06:54-07:03) with the phase 2 code: force_processing false, it is skipped as up to date.
+# depends_on of the two analysis nodes holds no node that opens a GUI: both nodes read only outputs that are not stale (series, single-touch stores, SLIM UV, response fields) and the tuner GUI must not open.
 # Start: scripts/run_feature_outcomes_p7.py (never run these nodes by hand on the data root before the plan's P7 gate has passed).
 
 parameters:
@@ -35,6 +38,55 @@ parameters:
     blocks_stage_dir: blocks_contact_interpolated
 
 tasks:
+  touch_prepare_sessions:
+    category: foundation
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      preparation:
+        # true (default when absent): overwrite contact_area, contact_depth,
+        # contact_depth_along_normal and contact_location_{x,y,z} with their upstream
+        # <col>_1khz columns, drop the _1khz columns, and do NOT interpolate those six
+        # within touches (NaN stays NaN). Raises if any _1khz column is missing. false:
+        # keep the 30 Hz columns with per-touch linear interpolation (the _1khz columns
+        # are then excluded from feature extraction). This is the only key: any other
+        # raises.
+        contact_from_1khz: true
+    depends_on: []
+
+  touch_compute_series:
+    category: foundation
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      transforms:
+        hand_position:
+          enabled: true
+          drop_used_inputs: true
+        hand_velocity:
+          enabled: true
+          drop_used_inputs: false
+        hand_acceleration:
+          enabled: true
+          drop_used_inputs: false
+        pressure:
+          enabled: true
+          drop_used_inputs: false
+        mechanics_of_solids:
+          enabled: true
+          drop_used_inputs: false
+          youngs_modulus_kpa: 100.0
+          skin_thickness_mm: 1.5
+        hand_velocity_amplitude:
+          enabled: true
+          drop_used_inputs: false
+        hand_velocity_signed:
+          enabled: true
+          drop_used_inputs: false
+    depends_on: [touch_prepare_sessions]
+
   stimulus_extract_features:
     category: stimulus_sensitivity
     enabled: true
@@ -67,14 +119,14 @@ tasks:
           pre_iff_window_ms: 250
         spike_count:
           enabled: true
-    depends_on: []
+    depends_on: [touch_compute_series]
 
   spatial_extract_boundary__radial:
     category: spatial_sensitivity
     enabled: true
     bypass: false
     options:
-      force_processing: true
+      force_processing: false
       neuron_mode: iff
       iff_metric: mean
       median_filter_size:        # null = filter disabled; set a positive odd int to enable

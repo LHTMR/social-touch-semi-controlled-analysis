@@ -16,7 +16,7 @@ spec.loader.exec_module(P7)
 
 def test_dag_files_hold_exactly_the_planned_nodes():
     P7.check_dag_files(16)
-    assert len(P7.CHAIN_NODES) == 11 and len(P7.UPSTREAM_NODES) == 2
+    assert len(P7.CHAIN_NODES) == 11 and len(P7.UPSTREAM_NODES) == 4
 
 
 def test_chain_node_order_follows_the_dependencies():
@@ -51,4 +51,21 @@ def test_a_tampered_chain_dag_is_refused(tmp_path, monkeypatch):
     bad.write_text(text, encoding="utf-8")
     monkeypatch.setattr(P7, "CHAIN_DAG", bad)
     with pytest.raises(ValueError, match="workers"):
+        P7.check_dag_files(16)
+
+
+def test_upstream_feature_extraction_has_its_input_providers_without_forcing():
+    up = P7._tasks(P7.UPSTREAM_DAG)
+    assert list(up["stimulus_extract_features"]["depends_on"]) == ["touch_compute_series"]
+    assert list(up["touch_compute_series"]["depends_on"]) == ["touch_prepare_sessions"]
+    for name in ("touch_prepare_sessions", "touch_compute_series", "spatial_extract_boundary__radial"):
+        assert up[name]["options"]["force_processing"] is False
+    assert up["stimulus_extract_features"]["options"]["force_processing"] is True
+
+
+def test_upstream_provider_forced_is_refused(tmp_path, monkeypatch):
+    bad = tmp_path / "up.yaml"
+    bad.write_text(P7.UPSTREAM_DAG.read_text(encoding="utf-8").replace("force_processing: false", "force_processing: true", 1), encoding="utf-8")
+    monkeypatch.setattr(P7, "UPSTREAM_DAG", bad)
+    with pytest.raises(ValueError, match="force_processing"):
         P7.check_dag_files(16)

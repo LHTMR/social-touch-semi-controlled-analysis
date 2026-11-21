@@ -4,7 +4,7 @@
     python scripts/run_feature_outcomes_p7.py --phase all --log-dir <folder> --dry-run      # checks the gates, prints the node order, runs nothing
 
 Phases (the DAG runner scripts/analysis_workflow_processing.py is started once per phase, at Idle priority, with one BLAS thread per worker):
-  upstream  configs/analyse_workflow_processing_p7_upstream.yaml: stimulus_extract_features (phase 3 code), spatial_extract_boundary__radial (phase 2 code), both forced.
+  upstream  configs/analyse_workflow_processing_p7_upstream.yaml: touch_prepare_sessions + touch_compute_series (providers, mtime-skipped), stimulus_extract_features (phase 3 code, forced), spatial_extract_boundary__radial (phase 2 code, done 2026-11-21, skipped as up to date).
   chain     configs/analyse_workflow_processing_p7_chain.yaml: the 11 chain nodes of configs/feature_outcomes.yaml on all 22 units (stage skipping resumes an interrupted run).
   all       upstream, then chain; stops at the first failing phase.
 
@@ -33,7 +33,8 @@ IDLE_PRIORITY_CLASS = 0x40
 UPSTREAM_DAG = REPO_ROOT / "configs" / "analyse_workflow_processing_p7_upstream.yaml"
 CHAIN_DAG = REPO_ROOT / "configs" / "analyse_workflow_processing_p7_chain.yaml"
 RUN_CONFIG = REPO_ROOT / "configs" / "feature_outcomes.yaml"
-UPSTREAM_NODES = ("stimulus_extract_features", "spatial_extract_boundary__radial")
+UPSTREAM_NODES = ("touch_prepare_sessions", "touch_compute_series", "stimulus_extract_features", "spatial_extract_boundary__radial")
+UPSTREAM_FORCED = {"touch_prepare_sessions": False, "touch_compute_series": False, "stimulus_extract_features": True, "spatial_extract_boundary__radial": False}
 CHAIN_NODES = ("touch_build_touch_table", "spatial_build_global_rf", "cross_feature_outcomes_inputs", "cross_search_groups", "cross_build_group_maps",
                "cross_build_group_outcomes", "cross_fit_equations", "cross_test_chance", "cross_collect_feature_outcomes", "cross_verify_feature_outcomes",
                "cross_report_feature_outcomes")
@@ -59,11 +60,13 @@ def check_dag_files(max_workers: int) -> None:
     for name, node in {**up, **ch}.items():
         if node["enabled"] is not True or node["bypass"] is not False:
             raise ValueError(f"node {name} must be enabled and not bypassed")
-    for name in UPSTREAM_NODES:
-        if up[name]["options"]["force_processing"] is not True:
-            raise ValueError(f"upstream node {name} must run with force_processing true (the old outputs are newer than their inputs)")
-        if list(up[name]["depends_on"]):
-            raise ValueError(f"upstream node {name} must not depend on another node (the tuner GUI must not open)")
+    for name, forced in UPSTREAM_FORCED.items():
+        if up[name]["options"]["force_processing"] is not forced:
+            raise ValueError(f"upstream node {name} must have force_processing {forced} (providers and the finished radial node skip by mtime caching)")
+        if not set(up[name]["depends_on"]) <= set(UPSTREAM_NODES):
+            raise ValueError(f"upstream node {name} may depend only on upstream nodes (the tuner GUI must not open)")
+    if list(up["stimulus_extract_features"]["depends_on"]) != ["touch_compute_series"] or list(up["touch_compute_series"]["depends_on"]) != ["touch_prepare_sessions"]:
+        raise ValueError("stimulus_extract_features needs touch_compute_series, which needs touch_prepare_sessions, so that its series and prepared input folders resolve")
     for name in CHAIN_NODES:
         o = ch[name]["options"]
         if o["config_path"] != "configs/feature_outcomes.yaml":
