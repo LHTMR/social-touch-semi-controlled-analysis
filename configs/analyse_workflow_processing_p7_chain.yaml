@@ -3,6 +3,7 @@
 
 # Workers: 6 for the table and global RF stages, 4 for the group maps and group outcomes stages (each worker holds a session of single-touch matrices and the
 # memoised bending matrices, several GB: 12 and 6 workers ran out of memory in the 2026-11-20 smoke run on this 64 GB machine); 16 for the search, fits and chance test.
+# 2026-11-21: the full run was stopped by the memory guard at 07:11 in the global RF stage with 6 workers; now 3 for global RF, 2 for group maps and group outcomes.
 parameters:
   # List of directories containing Kinect session config files to scan.
   # Paths are relative to configs/kinect_configs/.
@@ -53,7 +54,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes.yaml
-      workers: 6
+      workers: 3
     depends_on: [touch_build_touch_table]
 
   # Inputs manifest of the chain: versions, git commit, SHA-256 of every input file, config snapshot, coverage record (no rule), worker cap.
@@ -89,7 +90,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes.yaml
-      workers: 4
+      workers: 2
     depends_on: [cross_search_groups]
 
   # Outlines grown inside the unit's small-contact foot, zone firing, raw maximum and zone areas of every group (7 outcomes).
@@ -101,7 +102,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes.yaml
-      workers: 4
+      workers: 2
     depends_on: [cross_build_group_maps, spatial_build_global_rf]
 
   # Equation search for every neuron x contact type x outcome (one JSON per fit; skipped grid points are counted into it).
