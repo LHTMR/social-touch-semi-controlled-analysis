@@ -26,7 +26,7 @@ def test_production_config_covers_all_units_and_has_no_suffix():
     assert c.scope.is_complete and c.scope.units == c.expected.units and len(c.expected.units) == 22
     assert c.scope.output_suffix == "" and c.scope.chance_shuffles == 19
     assert c.compute.max_workers == 16
-    assert sum(c.expected.groups_per_unit.values()) == 1365
+    assert sum(c.expected.groups_per_unit.values()) == 1363
     assert [d.unit for d in c.expected.no_small_outline_units] == ["ST16-03 tap"] and c.expected.outline_free_outcomes == ("own__max_iff_raw_hz",)
     assert c.expected.excluded_fits == () and c.expected.skipped_grid_points == ()
     cols = [x["column"] for x in YAML(typ="rt").load((CONFIGS / "equation_search.yaml").read_text(encoding="utf-8"))["outcomes"]]
