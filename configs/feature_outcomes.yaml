@@ -41,16 +41,18 @@ neuron_types:
 # What a complete run must contain. verify.json compares these with what is on disk, in both directions.
 expected:
   units: ["ST13-01 stroke", "ST13-01 tap", "ST13-02 stroke", "ST13-02 tap", "ST13-03 stroke", "ST13-03 tap", "ST14-01 stroke", "ST14-01 tap", "ST14-02 stroke", "ST14-02 tap", "ST14-04 stroke", "ST14-04 tap", "ST16-02 stroke", "ST16-02 tap", "ST16-03 stroke", "ST16-03 tap", "ST16-05 stroke", "ST16-05 tap", "ST18-01 stroke", "ST18-01 tap", "ST18-04 stroke", "ST18-04 tap"]
-  groups_per_unit:                 # 2026-11-19 run (deterministic search, 50,000 steps); a difference raises so that a human decides
-    "ST13-01 stroke": 51
-    "ST13-01 tap": 53
+  groups_per_unit:                 # P7 run 2026-11-21 (deterministic search, 50,000 steps); a difference raises so that a human decides.
+                                   # Differs from 2026-11-19 in 4 units (ST13-01 stroke 51->50, ST13-01 tap 53->52, ST14-02 stroke 102->101, ST16-05 tap 123->124):
+                                   # same valid single touches, depth and area now contact-only means (phase 3), so the group search sees other values.
+    "ST13-01 stroke": 50
+    "ST13-01 tap": 52
     "ST13-02 stroke": 35
     "ST13-02 tap": 14
     "ST13-03 stroke": 26
     "ST13-03 tap": 33
     "ST14-01 stroke": 15
     "ST14-01 tap": 27
-    "ST14-02 stroke": 102
+    "ST14-02 stroke": 101
     "ST14-02 tap": 36
     "ST14-04 stroke": 6
     "ST14-04 tap": 18
@@ -59,7 +61,7 @@ expected:
     "ST16-03 stroke": 10
     "ST16-03 tap": 6
     "ST16-05 stroke": 263
-    "ST16-05 tap": 123
+    "ST16-05 tap": 124
     "ST18-01 stroke": 256
     "ST18-01 tap": 106
     "ST18-04 stroke": 26
