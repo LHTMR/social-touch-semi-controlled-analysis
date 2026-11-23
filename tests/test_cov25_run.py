@@ -63,6 +63,18 @@ def test_cov25_chance_dags_run_chance_collect_verify_without_the_report_page():
     assert list(smoke) == ["cross_test_chance"] and smoke["cross_test_chance"]["options"]["config_path"] == "configs/feature_outcomes_smoke_cov25.yaml"
 
 
+def test_cov25_report_dag_is_the_chance_dag_plus_the_report_node():
+    y = YAML(typ="rt")
+    ch = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_chance.yaml").read_text(encoding="utf-8"))["tasks"]
+    rp = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_report.yaml").read_text(encoding="utf-8"))["tasks"]
+    assert list(rp) == list(ch) + ["cross_report_feature_outcomes"]
+    for name in ch:
+        assert rp[name]["options"] == ch[name]["options"] and list(rp[name]["depends_on"]) == list(ch[name]["depends_on"]) and rp[name]["enabled"] is True
+    r = rp["cross_report_feature_outcomes"]
+    assert list(r["depends_on"]) == ["cross_verify_feature_outcomes"] and r["enabled"] is True and r["options"]["force_processing"] is False
+    assert r["options"]["config_path"] == "configs/feature_outcomes_cov25.yaml" and r["options"]["workers"] <= 2
+
+
 def test_cov25_expected_groups_per_unit_are_the_measured_25_percent_counts():
     import json
     root = Path("4_analysed/4_cross/50_search_groups_cov25/stage_info.json")
