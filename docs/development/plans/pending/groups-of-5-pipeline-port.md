@@ -392,3 +392,8 @@ Total about 8 h at 16 / 6 / 4 workers (chance test about 4.5 h, outcomes about 2
 - Confirm the ST16-03 tap rule (section 7.1).
 - Baseline per-single-touch curves: retire or keep (decides whether config triplets are collapsed in Phase 5/6).
 - Whether to keep the plan folder name docs/development/plans/pending/ (repo convention found; docs/plans does not exist).
+
+## Decision 2026-11-23: coverage rule reinstated (reverses Phase 2)
+
+**Why:** without the rule, the neuron's small-contact outline started at the highest point of its map even when only about 2 single touches pressed that point (ST16-05 stroke: 2 of 677, 33 mm from the well-pressed area), so 288 groups in 4 neuron × contact types had no point inside the foot and came out blank; with the 25 % rule all 288 get an outline. Evidence: [blank groups with and without the 25 % rule](<figure-review folder>/groups_of_5_port_vs_2026-11-19/blank_groups_with_without_25pct.html) (builder `scripts/build_blank_groups_with_without_25pct_page.py`).
+The researcher chose 25 %. Open: scope (neuron small-contact map only / small and large / also group maps) and whether 10 % gives the same result ([10 % vs 25 % comparison](<figure-review folder>/groups_of_5_port_vs_2026-11-19/coverage_10_vs_25.html), being built).
