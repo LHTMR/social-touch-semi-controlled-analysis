@@ -8,7 +8,7 @@ split:
 # Vertex-coverage rule of the neuron-level small- and large-contact maps (reinstated 2026-11-23, reverses plan phase 2; group-of-5 maps stay without any rule).
 # A pressed vertex of a half with n single touches is blanked when fewer than max(1, round(half_share_pct / 100 * n)) of them pressed it (Python round, half to even).
 # Why (the researcher, 2026-11-23): without the rule the neuron's small-contact outline started at the highest point of its map even when only about 2 single touches pressed it (ST16-05 stroke: 2 of 677, 33 mm from the well-pressed area), so 288 groups in 4 neuron x contact types had no point inside the foot and came out blank; with the 25 % rule all 288 get an outline; 10 % was tested and is not enough (ST14-02 stroke keeps 56 of 101 blank groups, ST13-02 tap 10 of 14).
-# Evidence: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/blank_groups_with_without_25pct.html and ../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/coverage_10_vs_25.html
+# Evidence: pages blank_groups_with_without_25pct.html and coverage_10_vs_25.html (full links in docs/development/plans/pending/groups-of-5-pipeline-port.md, section Decision 2026-11-23; sandbox paths must not appear in src/ or configs/).
 coverage:
   half_share_pct: 25          # integer 1..100
 

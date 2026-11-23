@@ -61,7 +61,7 @@ def build_half_map(session: Mapping[str, Any], touch_data: Mapping[str, Any], me
     """Map of the single touches 'members' (indices into the neuron's single-touch matrices) under the neuron-level coverage rule.
 
     Why (the researcher, 2026-11-23): without the rule the neuron's small-contact outline started at the highest point of its map even when only about 2 single touches pressed it (ST16-05 stroke: 2 of 677, 33 mm from the well-pressed area), so 288 groups in 4 neuron x contact types had no point inside the foot and came out blank; with the 25 % rule all 288 get an outline; 10 % was tested and is not enough (ST14-02 stroke keeps 56 of 101 blank groups, ST13-02 tap 10 of 14).
-    Pages: ../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/blank_groups_with_without_25pct.html and ../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/coverage_10_vs_25.html
+    Pages: pages blank_groups_with_without_25pct.html and coverage_10_vs_25.html (full links in docs/development/plans/pending/groups-of-5-pipeline-port.md, section Decision 2026-11-23; sandbox paths must not appear in src/ or configs/).
     A pressed vertex pressed by fewer than half_threshold(len(members), share_pct) single touches is blanked. Group-of-5 maps do NOT use this rule.
     """
     members = check_members(touch_data, session["gesture"], members)
