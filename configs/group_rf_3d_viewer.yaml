@@ -6,9 +6,6 @@
 feature_outcomes_config: feature_outcomes.yaml
 data_root: auto
 
-# Where the viewer keeps what it precomputes (one file per neuron x contact type). Outside the repository.
-cache_dir: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/viewer_cache"
-
 # Folder of tests/legacy_coverage.py (the pinned old coverage rule, used to build the 25 % variant and the 2-of-5 preview).
 legacy_coverage_dir: ../tests
 

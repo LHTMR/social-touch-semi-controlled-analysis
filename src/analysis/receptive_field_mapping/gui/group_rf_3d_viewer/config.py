@@ -13,7 +13,7 @@ SOURCE_COMPUTED = "computed"
 SOURCE_RUN_FOLDER = "run_folder"
 ZONES = ("core", "mid", "foot")
 
-_TOP_KEYS = {"feature_outcomes_config", "data_root", "cache_dir", "legacy_coverage_dir", "preview_coverage_percent", "source_25", "run_folder",
+_TOP_KEYS = {"feature_outcomes_config", "data_root", "legacy_coverage_dir", "preview_coverage_percent", "source_25", "run_folder",
              "zone_firing_columns", "compute", "cpu_affinity_mask", "drawing"}
 _DRAWING_KEYS = {"line_offset_mm", "line_width_px", "colormap", "nan_colour", "colour_0", "colour_25", "colour_pressed", "colour_reference_foot", "background"}
 
@@ -56,7 +56,8 @@ def _exact(mapping: Any, keys: set[str], where: str) -> Mapping[str, Any]:
     return mapping
 
 
-def load_viewer_config(path: str | Path) -> ViewerConfig:
+def load_viewer_config(path: str | Path, cache_dir: str | Path) -> ViewerConfig:
+    """cache_dir (where the per-unit precomputation is kept, outside the repository) is an argument, not a config key: the committed config names no such folder."""
     p = Path(path).resolve()
     if not p.is_file():
         raise FileNotFoundError(p)
@@ -92,6 +93,6 @@ def load_viewer_config(path: str | Path) -> ViewerConfig:
                       colour_0=str(d["colour_0"]), colour_25=str(d["colour_25"]), colour_pressed=str(d["colour_pressed"]),
                       colour_reference_foot=str(d["colour_reference_foot"]), background=str(d["background"]))
     return ViewerConfig(feature_outcomes_config=rel(raw["feature_outcomes_config"], "feature_outcomes_config"), data_root=Path(str(raw["data_root"])),
-                        cache_dir=Path(str(raw["cache_dir"])), legacy_coverage_dir=rel(raw["legacy_coverage_dir"], "legacy_coverage_dir"),
+                        cache_dir=Path(cache_dir), legacy_coverage_dir=rel(raw["legacy_coverage_dir"], "legacy_coverage_dir"),
                         coverage_percent=int(pct), source_25=source, global_rf_suffix=rf["global_rf_suffix"], outcomes_suffix=rf["outcomes_suffix"],
                         zone_firing_columns={z: str(zc[z]) for z in ZONES}, compute=limits_from_mapping(raw["compute"]), cpu_affinity_mask=int(mask), drawing=drawing)

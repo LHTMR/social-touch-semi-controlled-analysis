@@ -24,11 +24,12 @@ from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.window import Group
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "group_rf_3d_viewer.yaml"
 UNIT = "ST16-05 stroke"
+CACHE = Path("../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/viewer_cache")
 
 
 @pytest.fixture(scope="module")
 def cfg():
-    return load_viewer_config(CONFIG)
+    return load_viewer_config(CONFIG, CACHE)
 
 
 @pytest.fixture(scope="module")
@@ -74,9 +75,9 @@ def test_config_loads(cfg):
 
 def test_config_rejects_unknown_key_and_bad_source(tmp_path):
     with pytest.raises(ValueError, match="unknown keys"):
-        load_viewer_config(_write_variant(tmp_path, lambda r: r.update({"surprise": 1})))
+        load_viewer_config(_write_variant(tmp_path, lambda r: r.update({"surprise": 1})), CACHE)
     with pytest.raises(ValueError, match="source_25"):
-        load_viewer_config(_write_variant(tmp_path, lambda r: r.update({"source_25": "guess"})))
+        load_viewer_config(_write_variant(tmp_path, lambda r: r.update({"source_25": "guess"})), CACHE)
 
 
 def test_run_folder_source_raises_when_folder_missing(tmp_path):
@@ -85,7 +86,7 @@ def test_run_folder_source_raises_when_folder_missing(tmp_path):
         r["run_folder"]["global_rf_suffix"] = "_no_such_run"
         r["run_folder"]["outcomes_suffix"] = "_no_such_run"
     with pytest.raises(FileNotFoundError, match="25 %"):
-        ViewerStore(load_viewer_config(_write_variant(tmp_path, edit)))
+        ViewerStore(load_viewer_config(_write_variant(tmp_path, edit), CACHE))
 
 
 # ------------------------------------------------------------------ data
@@ -264,3 +265,10 @@ def test_key_shortcuts_step(window, bundle):
     assert window.current_group_id() == bundle.groups[1].group_id
     QTest.keyClick(window, Qt.Key_Up)
     assert window.current_group_id() == bundle.groups[0].group_id
+
+
+def test_launcher_requires_the_cache_folder():
+    import subprocess, sys
+    root = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, str(root / "scripts" / "launch_group_rf_3d_viewer.py")], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(root / "src")})
+    assert r.returncode != 0 and "--cache-dir" in r.stderr

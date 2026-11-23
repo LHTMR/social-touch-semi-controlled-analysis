@@ -2,7 +2,7 @@
 
 Launch from the repository root::
 
-    python scripts/launch_group_rf_3d_viewer.py [--config configs/group_rf_3d_viewer.yaml]
+    python scripts/launch_group_rf_3d_viewer.py --cache-dir <folder> [--config configs/group_rf_3d_viewer.yaml]
 
 The process is limited to the cores and the Idle priority named in the config before anything heavy runs.
 """
@@ -38,8 +38,9 @@ def _show_exceptions() -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "group_rf_3d_viewer.yaml")
+    ap.add_argument("--cache-dir", type=Path, required=True, help="folder where the per-unit precomputation is kept (outside the repository); created if missing")
     a = ap.parse_args()
-    cfg = load_viewer_config(a.config)
+    cfg = load_viewer_config(a.config, a.cache_dir)
     limit_process(cfg)
     store = ViewerStore(cfg)
     app = QApplication(sys.argv)
