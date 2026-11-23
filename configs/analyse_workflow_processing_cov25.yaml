@@ -1,8 +1,8 @@
 # 25 % coverage run (decision 2026-11-23): single-touch table, global RF (25 % rule), inputs manifest, group search, group maps and group outcomes, on all 22 units, folders suffixed _cov25 (configs/feature_outcomes_cov25.yaml). Equation fits, chance test, collect, verify and report are NOT in this DAG.
 # Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25.yaml
 
-# Workers (decision 2026-11-23, 4 cores at Idle priority): 4 for the table, inputs and search stages, 3 for global RF, 2 for group maps and group outcomes (each worker holds a session of single-touch matrices and
-# the memoised bending matrices, several GB; the 2026-11-21 full run was stopped by the memory guard with 6 workers in the global RF stage).
+# Workers (decision 2026-11-23, 10 cores at Idle priority, 40 GB free RAM): measured in the 3-unit smoke run, one worker of the group maps and group outcomes stages peaks at about 7.3 GB
+# (working set; private memory up to 6.8 GB), so 4 workers need about 29 GB and 8 would need about 58 GB, which the low-memory guard would kill (it killed the 2026-11-21 run). Global RF 4, search 8.
 parameters:
   # List of directories containing Kinect session config files to scan.
   # Paths are relative to configs/kinect_configs/.
@@ -53,7 +53,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes_cov25.yaml
-      workers: 3
+      workers: 4
     depends_on: [touch_build_touch_table]
 
   # Inputs manifest of the chain: versions, git commit, SHA-256 of every input file, config snapshot, coverage record (no rule), worker cap.
@@ -77,7 +77,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes_cov25.yaml
-      workers: 4
+      workers: 8
     depends_on: [cross_feature_outcomes_inputs]
 
   # Map and area-curve outline of every group of 5 single touches.
@@ -89,7 +89,7 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes_cov25.yaml
-      workers: 2
+      workers: 4
     depends_on: [cross_search_groups]
 
   # Outlines grown inside the unit's small-contact foot, zone firing, raw maximum and zone areas of every group (7 outcomes).
@@ -101,5 +101,5 @@ tasks:
     options:
       force_processing: false
       config_path: configs/feature_outcomes_cov25.yaml
-      workers: 2
+      workers: 4
     depends_on: [cross_build_group_maps, spatial_build_global_rf]

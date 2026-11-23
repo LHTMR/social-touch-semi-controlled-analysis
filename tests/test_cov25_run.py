@@ -19,7 +19,7 @@ def test_cov25_config_equals_production_config_except_suffix_and_worker_cap():
     prod = FC.load_config(ROOT / "configs" / "feature_outcomes.yaml")
     c = FC.load_config(ROOT / "configs" / "feature_outcomes_cov25.yaml")
     assert c.scope.is_complete and c.scope.units == prod.scope.units and c.scope.output_suffix == "_cov25" and prod.scope.output_suffix == ""
-    assert c.expected == prod.expected and c.compute.max_workers == 4 and c.compute.idle_priority
+    assert c.expected == prod.expected and c.compute.max_workers == 8 and c.compute.idle_priority
     assert c.sub_config_paths == prod.sub_config_paths
 
 
@@ -29,7 +29,7 @@ def test_cov25_dag_runs_only_the_stages_up_to_the_group_outcomes():
                            "cross_build_group_outcomes"]
     for t in tasks.values():
         assert t["enabled"] is True and t["options"]["config_path"] == "configs/feature_outcomes_cov25.yaml" and t["options"]["force_processing"] is False
-        assert t["options"]["workers"] <= 4
+        assert t["options"]["workers"] <= 8
 
 
 def _frames(status_new):

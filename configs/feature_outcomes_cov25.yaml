@@ -24,7 +24,7 @@ scope:
 
 # Worker cap and priority (src/analysis/pipeline/compute_limits.py). The cap is this value (16 = the 16 cores of the analysis machine, decision 2026-11-20); a stage asked for more raises.
 compute:
-  max_workers: 4
+  max_workers: 8
   idle_priority: true
 
 # Neuron type of every neuron (display only: colours and order on the results page).
