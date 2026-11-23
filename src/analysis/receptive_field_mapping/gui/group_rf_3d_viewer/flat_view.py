@@ -31,13 +31,14 @@ class FlatLayer:
     colour: str
 
 
-def layers_for(bundle: UnitBundle, g: GroupRec | None, d: Drawing) -> dict[str, FlatLayer]:
+def layers_for(bundle: UnitBundle, g: GroupRec | None, d: Drawing, preview: np.ndarray | None = None) -> dict[str, FlatLayer]:
     out: dict[str, FlatLayer] = {}
     if g is not None:
         out["Group map, outline at 0 %"] = FlatLayer("Group map, outline at 0 %", g.z, g.out0.masks, g.out0.seed, d.colour_0)
         out["Group map, outline at 25 %"] = FlatLayer("Group map, outline at 25 %", g.z, g.out25.masks, g.out25.seed, d.colour_25)
-        out["Group map with the 2-of-5 rule (preview, not in the pipeline), outline at 25 %"] = FlatLayer(
-            "Group map with the 2-of-5 rule (preview, not in the pipeline), outline at 25 %", g.z_two_of_five, g.out25.masks, g.out25.seed, d.colour_25)
+        if preview is not None:      # listed once the preview of this group exists (switch the 2-of-5 layer on in the 3-D tab to compute it)
+            out["Group map with the 2-of-5 rule (preview, not in the pipeline), outline at 25 %"] = FlatLayer(
+                "Group map with the 2-of-5 rule (preview, not in the pipeline), outline at 25 %", preview, g.out25.masks, g.out25.seed, d.colour_25)
     for half in ("small", "large"):
         for tag, ref, colour in (("0", bundle.ref0, d.colour_0), ("25", bundle.ref25, d.colour_25)):
             h = ref.half(half)
@@ -75,10 +76,10 @@ class FlatSwipe(QWidget):
         self.slider.valueChanged.connect(self.redraw)
         self.n_artists = 0
 
-    def set_data(self, bundle: UnitBundle, g: GroupRec | None) -> None:
+    def set_data(self, bundle: UnitBundle, g: GroupRec | None, preview: np.ndarray | None = None) -> None:
         keep = (self.left.currentText(), self.right.currentText())
         self.bundle, self.group = bundle, g
-        self.layers = layers_for(bundle, g, self.drawing)
+        self.layers = layers_for(bundle, g, self.drawing, preview)
         for w, k in zip((self.left, self.right), keep):
             w.blockSignals(True)
             w.clear()

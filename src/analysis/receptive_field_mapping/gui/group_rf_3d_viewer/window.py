@@ -7,6 +7,7 @@ The plotter comes from a factory so that tests can use an off-screen plotter wit
 from __future__ import annotations
 
 import html
+import logging
 import traceback
 from dataclasses import dataclass
 from typing import Callable
@@ -21,6 +22,8 @@ from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.config import ZONES
 from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.data import (HALF_STATUS_WORDS, STATUS_OK, GroupRec, UnitBundle, ViewerStore, status_words)
 from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.flat_view import FlatSwipe
 from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.scene import (MAP_GROUP_0, MAP_GROUP_25, MAP_TWO_OF_FIVE, GroupScene, ReferenceScene)
+
+log = logging.getLogger(__name__)
 
 FILTERS = ("all groups", "changed between 0 % and 25 %", "blank at 0 %", "blank at 25 %")
 COLUMNS = ("group", "small-contact single touches", "velocity (mm/s)", "depth (mm)", "area (mm²)", "status at 0 %", "status at 25 %", "changed")
@@ -60,18 +63,19 @@ class OffscreenHost(PlotterHost):
         return None
 
 
-class BuildWorker(QThread):
+class JobWorker(QThread):
+    """Runs one job (a unit build or a preview) off the GUI thread; the result or the full traceback comes back as a signal."""
     progressed = pyqtSignal(int, int, str)
     done = pyqtSignal(object)
     crashed = pyqtSignal(str)
 
-    def __init__(self, store: ViewerStore, unit: str, parent=None) -> None:
+    def __init__(self, fn: Callable[[Callable[[int, int, str], None]], object], parent=None) -> None:
         super().__init__(parent)
-        self.store, self.unit = store, unit
+        self.fn = fn
 
     def run(self) -> None:
         try:
-            self.done.emit(self.store.get(self.unit, lambda d, n, t: self.progressed.emit(d, n, t)))
+            self.done.emit(self.fn(lambda d, n, t: self.progressed.emit(d, n, t)))
         except Exception:
             self.crashed.emit(traceback.format_exc())
 
@@ -86,13 +90,18 @@ class GroupRf3DWindow(QMainWindow):
         self.store, self.cfg = store, store.cfg
         self.setWindowTitle("Groups of 5 single touches: receptive field without (0 %) and with (25 %) the coverage rule")
         self.bundle: UnitBundle | None = None
-        self.worker: BuildWorker | None = None
+        self.worker: JobWorker | None = None       # the running job (None: idle)
+        self.job: tuple | None = None               # ('unit', unit) or ('preview', unit, group_id)
+        self._queued_unit: str | None = None        # the latest unit asked for while a job runs
+        self._queued_preview: tuple[str, int] | None = None
+        self._progress_text = ""
         self._rows: list[int] = []
 
         # left
         self.unit_combo = QComboBox()
         self.unit_combo.addItem("choose a neuron × contact type")
-        self.unit_combo.addItems(list(store.units))
+        for u in store.units:
+            self.unit_combo.addItem(u, u)
         self.filter_combo = QComboBox()
         self.filter_combo.addItems(list(FILTERS))
         self.table = QTableWidget(0, len(COLUMNS))
@@ -177,6 +186,7 @@ class GroupRf3DWindow(QMainWindow):
         self.centre_host.on_interaction(self.ref_scene.render)
         self.ref_host.on_interaction(self.group_scene.render)
 
+        self.refresh_unit_marks()
         self.unit_combo.currentIndexChanged.connect(self._unit_chosen)
         self.filter_combo.currentIndexChanged.connect(self.apply_filter)
         self.table.itemSelectionChanged.connect(self._row_selected)
@@ -193,27 +203,125 @@ class GroupRf3DWindow(QMainWindow):
 
     # -- unit
     def _unit_chosen(self, index: int) -> None:
-        if index > 0:
-            self.load_unit(self.unit_combo.itemText(index), background=True)
+        unit = self.unit_combo.itemData(index)
+        if unit is not None:
+            self.load_unit(unit, background=True)
+
+    def refresh_unit_marks(self) -> None:
+        """Mark every unit in the selector: ready (cached), not built, building, queued."""
+        running = self.job[1] if self.job is not None and self.job[0] == "unit" else None
+        for i in range(1, self.unit_combo.count()):
+            u = self.unit_combo.itemData(i)
+            mark = "building" if u == running else "queued" if u == self._queued_unit else "ready" if self.store.is_cached(u) else "not built"
+            self.unit_combo.setItemText(i, f"{u}   [{mark}]")
 
     def load_unit(self, unit: str, background: bool) -> None:
         if unit not in self.store.units:
             raise ValueError(f"unknown unit {unit!r}")
-        if background:
-            if self.worker is not None and self.worker.isRunning():
-                raise RuntimeError("a neuron × contact type is still being built")
-            self.worker = BuildWorker(self.store, unit, self)
-            self.worker.progressed.connect(lambda d, n, t: self.status_label.setText(f"{t}"))
-            self.worker.done.connect(self.set_bundle)
-            self.worker.crashed.connect(self._crashed)
-            self.worker.start()
-        else:
+        if not background:
             self.set_bundle(self.store.get(unit))
+            return
+        if self.worker is not None:
+            self._queued_unit = unit                 # latest request wins; it starts when the running job ends
+            self._show_state()
+            self.refresh_unit_marks()
+            return
+        self._start(("unit", unit), lambda progress: self.store.get(unit, progress))
 
-    def _crashed(self, text: str) -> None:
-        self.status_label.setText("Error: " + text.strip().splitlines()[-1])
-        self.numbers.setPlainText(text)
-        raise RuntimeError(text)
+    # -- jobs
+    def _start(self, job: tuple, fn) -> None:
+        self.job = job
+        self._progress_text = ""
+        self.worker = JobWorker(fn, self)
+        self.worker.progressed.connect(self._progress)
+        self.worker.done.connect(self._job_done)
+        self.worker.crashed.connect(self._job_crashed)
+        self.worker.start()
+        self._show_state()
+        self.refresh_unit_marks()
+
+    def _progress(self, done: int, total: int, text: str) -> None:
+        job = self.job
+        self._progress_text = f"building {job[1]}: {done} of {total} groups" if job is not None and job[0] == "unit" and total > 1 else text
+        self._show_state()
+
+    def _show_state(self) -> None:
+        if self.worker is None:
+            return
+        job = self.job
+        head = self._progress_text or (f"building {job[1]} ..." if job[0] == "unit" else f"computing the 2-of-5 preview of group {job[2]} ...")
+        queued = [f"unit {self._queued_unit}"] if self._queued_unit else []
+        if self._queued_preview:
+            queued.append(f"2-of-5 preview of group {self._queued_preview[1]}")
+        self.status_label.setText(head + (f"   |   queued: {', '.join(queued)}" if queued else ""))
+
+    def _finish_job(self) -> tuple | None:
+        job, w = self.job, self.worker
+        self.worker, self.job = None, None
+        if w is not None:
+            w.wait()
+        return job
+
+    def _job_done(self, result) -> None:
+        job = self._finish_job()
+        if job[0] == "unit":
+            if self._queued_unit is None or self._queued_unit == job[1]:
+                self._queued_unit = None
+                self.set_bundle(result)
+        else:
+            self._preview_ready(job[1], job[2], result)
+        self.refresh_unit_marks()
+        self._next_job()
+
+    def _job_crashed(self, text: str) -> None:
+        job = self._finish_job()
+        log.error("job %s failed:\n%s", job, text)
+        what = f"building {job[1]}" if job[0] == "unit" else f"the 2-of-5 preview of group {job[2]}"
+        self.status_label.setText(f"ERROR while {what}: {text.strip().splitlines()[-1]}")
+        self.numbers.setPlainText(f"ERROR while {what}\n\n{text}")
+        self.refresh_unit_marks()
+        self._next_job()
+
+    def _next_job(self) -> None:
+        if self._queued_unit is not None:
+            unit, self._queued_unit = self._queued_unit, None
+            self._start(("unit", unit), lambda progress: self.store.get(unit, progress))
+        elif self._queued_preview is not None:
+            unit, gid = self._queued_preview
+            self._queued_preview = None
+            if self.bundle is not None and self.bundle.unit == unit:
+                self.ensure_preview()
+
+    # -- the 2-of-5 preview, computed lazily per group
+    def ensure_preview(self) -> None:
+        if self.bundle is None or self.group_scene.map_choice != MAP_TWO_OF_FIVE:
+            return
+        gid = self.current_group_id()
+        if gid is None:
+            return
+        g = self.bundle.group(gid)
+        hit = self.store.cached_preview(self.bundle.unit, g)
+        if hit is not None:
+            self._preview_ready(self.bundle.unit, gid, hit)
+        elif self.worker is not None:
+            self._queued_preview = (self.bundle.unit, gid)
+            self._show_state()
+        else:
+            unit = self.bundle.unit
+            self._start(("preview", unit, gid), lambda progress: self.store.two_of_five(unit, g))
+
+    def compute_preview_now(self, group_id: int) -> None:
+        """Synchronous variant for tests and scripts."""
+        g = self.bundle.group(group_id)
+        self._preview_ready(self.bundle.unit, group_id, self.store.two_of_five(self.bundle.unit, g))
+
+    def _preview_ready(self, unit: str, group_id: int, preview: np.ndarray) -> None:
+        if self.bundle is None or self.bundle.unit != unit or self.current_group_id() != group_id:
+            return
+        self.group_scene.set_preview(group_id, preview)
+        self.group_scene.render()
+        self.flat.set_data(self.bundle, self.bundle.group(group_id), preview)
+        self.status_label.setText(f"{unit}: 2-of-5 preview of group {group_id} ready.")
 
     def set_bundle(self, bundle: UnitBundle) -> None:
         self.bundle = bundle
@@ -224,6 +332,7 @@ class GroupRf3DWindow(QMainWindow):
         self.status_label.setText(f"{bundle.unit}: {len(bundle.groups)} groups; 25 % source: {bundle.source_25}. Up/Down arrow keys step through the groups.")
         self._ref_text()
         self.apply_filter()
+        self.refresh_unit_marks()
         if bundle.groups:
             self.select_group(bundle.groups[0].group_id)
 
@@ -316,8 +425,9 @@ class GroupRf3DWindow(QMainWindow):
         g = self.bundle.group(gid)
         self.group_scene.show_group(gid)
         self.group_scene.render()
-        self.flat.set_data(self.bundle, g)
+        self.flat.set_data(self.bundle, g, self.store.cached_preview(self.bundle.unit, g))
         self.numbers.setHtml(self._numbers_html(g))
+        self.ensure_preview()
 
     # -- controls
     def set_layer(self, layer: str, on: bool) -> None:
@@ -327,6 +437,7 @@ class GroupRf3DWindow(QMainWindow):
     def set_map_choice(self, choice: str) -> None:
         self.group_scene.set_map_choice(choice)
         self.group_scene.render()
+        self.ensure_preview()
 
     def _ref_changed(self, *_) -> None:
         if self.bundle is None:

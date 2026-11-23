@@ -110,7 +110,6 @@ class GroupRec:
     depth_mm: float
     area_mm2: float
     z: np.ndarray                                   # (150, 150) float32 group map (same at 0 % and 25 %)
-    z_two_of_five: np.ndarray                       # (150, 150) float32 preview map with the 2-of-5 rule (not in the pipeline)
     out0: OutlineView
     out25: OutlineView
     zone0: Mapping[str, float] | None               # mean firing per zone from the 0 % run
@@ -212,6 +211,7 @@ class ViewerStore:
                     raise FileNotFoundError(f"source_25 is 'run_folder' but the 25 % {what} folder does not exist: {p}")
         self.units: tuple[str, ...] = tuple(self.fo_cfg.scope.units)
         self._bundles: dict[str, UnitBundle] = {}
+        self._raw: tuple[str, dict, dict | None] | None = None      # session and single-touch data of the last unit that needed them
 
     # -- paths
     def cache_file(self, unit: str) -> Path:
@@ -230,6 +230,50 @@ class ViewerStore:
     def fingerprint(self, unit: str) -> dict[str, Any]:
         return {"version": CODE_VERSION, "source_25": self.cfg.source_25, "coverage_percent": self.cfg.coverage_percent,
                 "files": {k: _stamp(p) for k, p in self._inputs_of(unit).items()}}
+
+    # -- readiness and the lazy 2-of-5 preview
+    def is_cached(self, unit: str) -> bool:
+        """True when a cache file of this unit exists and matches the current inputs."""
+        path = self.cache_file(unit)
+        if not path.is_file():
+            return False
+        side = path.with_name(path.name + ".fp")
+        if not side.is_file():                      # cache written before the sidecar existed: read its fingerprint once and write the sidecar
+            with open(path, "rb") as f:
+                self._write_sidecar(side, pickle.load(f)["fingerprint"])
+        with open(side, "rb") as f:
+            return pickle.load(f) == self.fingerprint(unit)
+
+    @staticmethod
+    def _write_sidecar(side: Path, fp: dict) -> None:
+        with open(side, "wb") as f:
+            pickle.dump(fp, f)
+
+    def preview_file(self, unit: str, g: GroupRec) -> Path:
+        return self.cfg.cache_dir / "two_of_five" / f"{unit.replace(' ', '_')}__{self.cfg.coverage_percent}" / f"{g.group_key}.npy"
+
+    def cached_preview(self, unit: str, g: GroupRec) -> np.ndarray | None:
+        p = self.preview_file(unit, g)
+        return np.load(p) if p.is_file() else None
+
+    def two_of_five(self, unit: str, g: GroupRec) -> np.ndarray:
+        """Group map with the 2-of-5 rule (preview, not in the pipeline): from the per-group disk cache, else computed now (loads the unit's single-touch data once)."""
+        hit = self.cached_preview(unit, g)
+        if hit is not None:
+            return hit
+        neuron, contact = split_unit(unit)
+        if self._raw is None or self._raw[0] != unit or self._raw[2] is None:
+            inp = self.steps.global_rf.maps.inputs
+            self._raw = (unit, SI.load_session(inp, neuron, contact), SI.load_touch_data(inp, neuron))
+        LC = _import_legacy(self.cfg)
+        GM.install_interpolation_memo()
+        z = np.asarray(LC.legacy_group_map(self._raw[1], self._raw[2], np.asarray(g.touches, np.int64), self.cfg.coverage_percent).z, np.float32)
+        p = self.preview_file(unit, g)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp.npy")
+        np.save(tmp, z)
+        tmp.replace(p)
+        return z
 
     # -- bundle
     def get(self, unit: str, progress: Callable[[int, int, str], None] | None = None) -> UnitBundle:
@@ -253,6 +297,7 @@ class ViewerStore:
             with open(tmp, "wb") as f:
                 pickle.dump({"fingerprint": fp, "bundle": bundle}, f, protocol=pickle.HIGHEST_PROTOCOL)
             tmp.replace(path)
+            self._write_sidecar(path.with_name(path.name + ".fp"), fp)
         self._bundles[unit] = bundle
         return bundle
 
@@ -276,8 +321,11 @@ class ViewerStore:
         cell = (float(sess["cell_mm"][0]), float(sess["cell_mm"][1]))
         if tuple(map(float, ur0.cell_mm)) != cell:
             raise ValueError(f"{unit}: cell size {ur0.cell_mm} of the stored reference differs from the session {cell}")
-        say(0, 1, f"{unit}: loading the single-touch data (slow, once per unit)")
-        td = SI.load_touch_data(inp, neuron)
+        td = None
+        if cfg.source_25 == SOURCE_COMPUTED:
+            say(0, 1, f"{unit}: loading the single-touch data (slow, once per unit)")
+            td = SI.load_touch_data(inp, neuron)
+        self._raw = (unit, sess, td)
         vx = sess["vertex"]
         mesh = MeshData(np.asarray(vx["V"], float), np.asarray(vx["faces"], np.int64), np.asarray(vx["uv"], float), np.asarray(sess["grid_u"][:, 0], float),
                         np.asarray(sess["grid_v"][0, :], float), float(sess["uv_to_mm"]))
@@ -338,10 +386,8 @@ class ViewerStore:
             o25 = _outline_view(z, cell, params, ref25.small)
             if status25 is not None and o25.status != status25.loc[gid, "status"]:
                 raise ValueError(f"{unit} group {gid}: stored 25 % status {status25.loc[gid, 'status']!r} but regrowth gives {o25.status!r}")
-            members = np.asarray(tids, np.int64)
-            two = LC.legacy_group_map(sess, td, members, cfg.coverage_percent).z
             recs.append(GroupRec(gid, key, tids, sum(t in small_set for t in tids), float(r.mean_velocity_mm_s), float(r.mean_depth_mm), float(r.geomean_area_mm2),
-                                 z, np.asarray(two, np.float32), o0, o25, self._zones(out0, gid, key), None if out25 is None else self._zones(out25, gid, key)))
+                                 z, o0, o25, self._zones(out0, gid, key), None if out25 is None else self._zones(out25, gid, key)))
         say(total, total, f"{unit}: done")
         return UnitBundle(unit, cell, np.asarray(ur0.u_mm), np.asarray(ur0.v_mm), mesh, ref0, ref25, tuple(recs), cfg.source_25, cfg.coverage_percent)
 

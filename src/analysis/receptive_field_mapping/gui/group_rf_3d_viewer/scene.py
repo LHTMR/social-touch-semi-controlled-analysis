@@ -120,9 +120,10 @@ class GroupScene(_SceneBase):
         self.layers = {k: True for k in LAYERS}
         self.layers["ref_foot0"] = self.layers["ref_foot25"] = False
         self.group: GroupRec | None = None
+        self.preview: np.ndarray | None = None          # 2-of-5 map of the current group; None until it is computed or read from the cache
 
     def set_unit(self, bundle: UnitBundle, clim: ColourRange | None = None) -> None:
-        rng = clim or _range([g.z for g in bundle.groups] + [g.z_two_of_five for g in bundle.groups], f"{bundle.unit} group maps")
+        rng = clim or _range([g.z for g in bundle.groups], f"{bundle.unit} group maps")
         super().set_unit(bundle, rng)
         self.group = None
         self._put_reference_feet()
@@ -137,6 +138,7 @@ class GroupScene(_SceneBase):
             raise RuntimeError("no unit is loaded")
         g = self.bundle.group(group_id)
         self.group = g
+        self.preview = None
         self._paint_choice()
         for tag, out, colour in (("0", g.out0, self.drawing.colour_0), ("25", g.out25, self.drawing.colour_25)):
             for z in ZONES:
@@ -148,7 +150,16 @@ class GroupScene(_SceneBase):
         g = self.group
         if g is None:
             return
-        self.paint(g.z_two_of_five if self.map_choice == MAP_TWO_OF_FIVE else g.z)
+        if self.map_choice == MAP_TWO_OF_FIVE:
+            self.paint(self.preview)                    # None: no value shown until the preview is ready
+        else:
+            self.paint(g.z)
+
+    def set_preview(self, group_id: int, preview: np.ndarray) -> None:
+        if self.group is None or self.group.group_id != group_id:
+            return                                      # the user already stepped on
+        self.preview = preview
+        self._paint_choice()
 
     def set_map_choice(self, choice: str) -> None:
         if choice not in MAP_CHOICES:

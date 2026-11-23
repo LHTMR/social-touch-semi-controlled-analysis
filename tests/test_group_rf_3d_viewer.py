@@ -115,9 +115,14 @@ def test_zone_firing_and_areas_of_an_ok_group(store, bundle):
     assert areas["foot"] == pytest.approx(row.area_foot_new) and areas["core"] == pytest.approx(row.area_core_new)
 
 
-def test_group_map_is_the_same_at_both_settings_and_2_of_5_differs(bundle):
-    assert any(not np.array_equal(g.z, g.z_two_of_five, equal_nan=True) for g in bundle.groups)
-    assert all(np.isfinite(g.z).any() for g in bundle.groups)
+def test_2_of_5_preview_is_lazy_cached_per_group_and_differs(store, bundle):
+    g = bundle.group(252)
+    z = store.two_of_five(UNIT, g)                     # computed now, or read from the per-group cache
+    assert store.preview_file(UNIT, g).is_file()
+    assert np.array_equal(store.cached_preview(UNIT, g), z, equal_nan=True)
+    assert z.shape == (150, 150) and np.isfinite(z).any()
+    assert np.isfinite(z).sum() <= np.isfinite(g.z).sum()                      # the rule only removes values
+    assert not np.array_equal(z, g.z, equal_nan=True)
 
 
 def test_reference_at_0_matches_stored_and_25_differs(bundle):
@@ -213,7 +218,8 @@ def test_layer_toggles_change_visibility(window, bundle):
     window.layer_boxes["out25"].setChecked(True)
 
 
-def test_map_choices(window, bundle):
+def test_map_choices(window, bundle, store):
+    store.two_of_five(UNIT, bundle.group(252))        # cached on disk, so the window reads it without a background job
     window.select_group(252)
     gs = window.group_scene
     v = lambda: np.array(gs._surface.point_data["value"])
@@ -224,8 +230,7 @@ def test_map_choices(window, bundle):
     assert np.array_equal(a, b, equal_nan=True) and np.isfinite(a).any()      # identical in the pipeline
     window.map_radios[MAP_TWO_OF_FIVE].setChecked(True)
     c = v()
-    g = bundle.group(252)
-    assert np.array_equal(c, gs.mapper.paint(g.z_two_of_five), equal_nan=True)
+    assert np.array_equal(c, gs.mapper.paint(store.two_of_five(UNIT, bundle.group(252))), equal_nan=True)
     window.map_radios[MAP_GROUP_0].setChecked(True)
 
 
@@ -272,3 +277,49 @@ def test_launcher_requires_the_cache_folder():
     root = Path(__file__).resolve().parents[1]
     r = subprocess.run([sys.executable, str(root / "scripts" / "launch_group_rf_3d_viewer.py")], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(root / "src")})
     assert r.returncode != 0 and "--cache-dir" in r.stderr
+
+
+def test_selecting_units_while_a_job_runs_queues_the_latest_without_raising(window):
+    window.worker, window.job = object(), ("unit", "ST14-02 stroke")      # pretend a build is running
+    try:
+        window.load_unit("ST13-01 tap", background=True)
+        window.load_unit("ST16-05 tap", background=True)
+        assert window._queued_unit == "ST16-05 tap"                       # the latest request wins
+        assert "building ST14-02 stroke" in window.status_label.text() and "queued: unit ST16-05 tap" in window.status_label.text()
+        texts = [window.unit_combo.itemText(i) for i in range(1, window.unit_combo.count())]
+        assert "ST16-05 tap   [queued]" in texts and "ST14-02 stroke   [building]" in texts
+    finally:
+        window.worker, window.job, window._queued_unit = None, None, None
+        window.refresh_unit_marks()
+
+
+def test_unit_marks_show_ready_and_not_built(window, store):
+    texts = {window.unit_combo.itemData(i): window.unit_combo.itemText(i) for i in range(1, window.unit_combo.count())}
+    assert texts[UNIT] == f"{UNIT}   [ready]"
+    assert all(texts[u].endswith("[ready]") == store.is_cached(u) for u in store.units)
+
+
+def test_a_failed_job_is_shown_in_the_window_not_raised(window):
+    window.worker, window.job = None, ("unit", "ST14-02 stroke")
+    window._job_crashed("Traceback (most recent call last):\nValueError: boom")
+    assert "ERROR while building ST14-02 stroke: ValueError: boom" in window.status_label.text()
+    assert "boom" in window.numbers.toPlainText()
+    assert window.worker is None and window.job is None
+
+
+def test_prebuild_reports_cached_unit_and_checks_arguments():
+    from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.prebuild import prebuild
+    lines = prebuild(CONFIG, CACHE, [UNIT], 1, lambda s: None)
+    assert lines == [f"{UNIT}: already cached"]
+    with pytest.raises(ValueError, match="unknown units"):
+        prebuild(CONFIG, CACHE, ["ST99-99 tap"], 1, lambda s: None)
+    with pytest.raises(ValueError, match="workers"):
+        prebuild(CONFIG, CACHE, [UNIT], 3, lambda s: None)
+
+
+def test_launcher_prebuild_needs_workers():
+    import subprocess, sys
+    root = Path(__file__).resolve().parents[1]
+    r = subprocess.run([sys.executable, str(root / "scripts" / "launch_group_rf_3d_viewer.py"), "--cache-dir", str(CACHE), "--prebuild", "all"], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(root / "src")})
+    assert r.returncode != 0 and "--workers" in r.stderr
