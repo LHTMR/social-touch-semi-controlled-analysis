@@ -22,12 +22,13 @@ from analysis.pipeline import stage_state as SS
 from analysis.receptive_field_mapping.rendering.neuron_type_colors import NEURON_TYPE_COLORS, NEURON_TYPE_ORDER
 
 TEMPLATE = Path(__file__).resolve().parent / "templates" / "rf_outcomes_vs_features.template.tpl"
-PLACEHOLDERS = ("__TITLE__", "__PLOTLY__", "__HEAD__", "__PAYLOAD__", "__NRF__", "__SRC__")
+PLACEHOLDERS = ("__TITLE__", "__PLOTLY__", "__HEAD__", "__PAYLOAD__", "__NRF__", "__SRC__", "__NSHUF__", "__NUNITS__", "__PMIN__")
 SHORT = {"flat": "no effect", "linear": "straight", "log": "log", "quadratic": "quadratic", "quadratic_log": "quadratic in log", "power": "power", "bell": "bell",
          "bell_log": "bell in log", "sigmoid": "sigmoid", "sigmoid_log": "sigmoid in log"}
 
 
 def head_html(cfg: FeatureOutcomesConfig, steps, n_rf: int, n_units: int, run_box: str) -> str:
+    parts, repeats = steps.equation.cv.parts, steps.equation.cv.repeats
     lim = steps.search
     half_v, half_d, half_a = lim.spread_velocity_mm_s / 2, lim.spread_depth_mm / 2, lim.spread_log10_area / 2
     shapes = ", ".join(SHORT[s] for s in steps.equation.shapes if s != "flat")
@@ -42,9 +43,16 @@ def head_html(cfg: FeatureOutcomesConfig, steps, n_rf: int, n_units: int, run_bo
 <li><b>Depth</b> (mm): mean of the single touches' along-normal press depth. Example: 2.0, 2.4, 2.2, 2.6, 2.3 mm give 2.3 mm.</li>
 <li><b>Area</b> (mm², log axis): geometric mean of the single touches' contact area, i.e. the mean on a log10 scale. Example: 100, 120, 80, 110, 90 mm² give about 97.7 mm² (the plain mean is 100). The area axis is logarithmic everywhere, so equal distances are equal ratios.</li>
 <li><b>Core, mid, foot</b>: three nested outlines of the RF map, core the smallest and foot the largest. <b>Core / mid / foot area</b> (mm²) is the size of each outline. Each outline starts at the highest point of the RF map inside the foot outline of the neuron × contact type's small-contact single touches (contact area under {small:g} mm²). An RF with no point of that kind has no outline and no area values. The firing outcomes are <b>core</b> (inside the core outline), <b>mid-band</b> (between the core outline and the mid outline) and <b>outer-band</b> (between the mid outline and the foot outline).</li>
-<li><b>Firing</b> (Hz) is the neuron's instantaneous firing rate during a single touch, read inside the outlines of that RF itself. <b>Mean firing</b> ("mean core firing" and so on) = average over the part of the single touch that presses into that zone. The RF's value is the mean over those of its single touches that pressed into the zone. Example: single touches giving 40, 50, 60, 45, 55 Hz give 50 Hz.</li>
-<li><b>Max raw IFF</b> (Hz): highest firing of a single touch anywhere on the skin, independent of any outline, averaged over the RF's single touches; every RF has one.</li>
+<li><b>Firing</b> (Hz) is the neuron's instantaneous firing frequency (IFF, in Hz, the firing rate read from the interval between successive spikes) during a single touch, read inside the outlines of that RF itself. <b>Mean firing</b> ("mean core firing" and so on) = average over the part of the single touch that presses into that zone. The RF's value is the mean over those of its single touches that pressed into the zone. Example: single touches giving 40, 50, 60, 45, 55 Hz give 50 Hz.</li>
+<li><b>Max raw IFF</b> (instantaneous firing frequency, Hz): highest firing of a single touch anywhere on the skin, independent of any outline, averaged over the RF's single touches; every RF has one.</li>
 <li><b>Missing value</b>: if none of the single touches pressed into a zone (for example none in the core), the RF has no value for that firing outcome. It is not plotted, and every panel says how many RFs lack a value.</li>
+<li><b>Held-out score (R²)</b>: how well an equation predicts RFs it was not fitted on, which is what shows it is more than a description of the RFs already seen. Example: R² = 0.50 means the equation removes half of the miss that the neuron × contact type's own average would make on unseen RFs; 0 = no better than that average, below 0 = worse.</li>
+<li><b>Selection redone in each fold</b>: the RFs of a neuron × contact type are split into {parts} parts; the shapes are chosen on {parts - 1} parts and scored on the part left out, for every part, and all of it is repeated {repeats} times with different splits. Purpose: the score must not be flattered by choosing the shapes on the same RFs that score them. Example: with 100 RFs, shapes are chosen on 90 RFs and scored on the other 10.</li>
+<li><b>Log-link Gamma model</b>: the kind of model every equation is. Purpose: outcomes (firing in Hz, areas in mm²) are always positive and vary more when they are larger, and this model keeps every prediction positive and lets the spread grow with the size. Example: a predicted 20 Hz can never become −3 Hz.</li>
+<li><b>One-standard-error rule (corrected)</b>: among the candidate shapes, the simplest one whose held-out score is within one standard error of the best one is kept. Purpose: avoid a complicated equation that is better only by luck. Example: if the best shape scores 0.50 with a standard error of 0.04, a straight line scoring 0.47 is kept. "Corrected" means the standard error is widened because the {parts} parts and {repeats} repeats reuse the same RFs, so the plain value would be too small.</li>
+<li><b>Pair term</b>: one extra term, at most one per equation, that lets two features act together. Purpose: to see whether the effect of one feature depends on another. Example: depth matters more at high velocity than at low velocity. It is kept only when it improves the held-out score.</li>
+<li><b>Gaussian-process reference score</b>: the held-out score of a flexible smooth surface with no fixed shape, fitted to the same RFs and scored on the same folds. Purpose: a yardstick for what the equation might be missing. Example: equation 0.45 against reference 0.60 means the equation misses shape that exists in the RFs.</li>
+<li><b>z and u</b> (inside the equations): the features rewritten on a common scale so that their coefficients can be compared. z = (value − mean) / standard deviation, within one neuron × contact type; example: a velocity of 130 mm/s with mean 100 and standard deviation 30 mm/s gives z = 1. u = the value rescaled so that the smallest RF is 1 and the largest is 10; example: a value halfway between them gives u = 5.5.</li>
 <li><b>Spearman rank correlation</b> (only in the overview table; a plain descriptive number, not a fit): +1 means the outcome always rises when the feature rises, −1 always falls, 0 no consistent direction. Example: outcomes 10, 20, 30 for velocities 50, 100, 150 give +1. With few RFs it swings widely, so cells with fewer than {few} RFs are shown in italics.</li>
 </ul>
 <p>Source of every figure: <code>__SRC__/groups.csv</code> joined with <code>group_outcomes.csv</code> on neuron × contact type + group number (__NRF__ rows each).</p>"""
@@ -162,11 +170,16 @@ def run_report(cfg_path: str | Path, database_path: Path, workers: int, force: b
     fits = json.loads((folders.collect / "tables" / "page_fits.json").read_text(encoding="utf-8"))
     payload = build_payload(cfg, steps, groups, out, fits)
     infos = {"chance": SS.read_info(folders.chance), "collect_dir": str(folders.collect)}
+    n_shuf = steps.equation.chance_test.n_shuffles
+    n_units = len(payload["units"])
+    if n_units != len(cfg.scope.units) or n_shuf < 1 or verify["scope"]["chance_shuffles_complete_run"] != n_shuf:
+        raise ValueError(f"page counts disagree: {n_units} neuron × contact types in the payload against {len(cfg.scope.units)} in scope; {n_shuf} shuffles against verify.json {verify['scope']['chance_shuffles_complete_run']}")
     box = run_box(cfg, steps, verify, infos)
     head = head_html(cfg, steps, len(groups), groups.unit.nunique(), box)
     page = (TEMPLATE.read_text(encoding="utf-8").replace("__HEAD__", head).replace("__TITLE__", html.escape(cfg.page.title))
             .replace("__PLOTLY__", plotly.offline.get_plotlyjs()).replace("__PAYLOAD__", json.dumps(payload, separators=(",", ":")))
-            .replace("__SRC__", str(folders.search).replace("\\", "/")).replace("__NRF__", str(len(groups))))
+            .replace("__SRC__", str(folders.search).replace("\\", "/")).replace("__NRF__", str(len(groups)))
+            .replace("__NSHUF__", str(n_shuf)).replace("__NUNITS__", str(n_units)).replace("__PMIN__", f"{1 / (n_shuf + 1):.2f}"))
     check_page_text(page, cfg.page.forbidden_visible_words, [u["label"] for u in payload["units"]])
     target = folders.report / "rf_outcomes_vs_features.html"
     target.write_text(page, encoding="utf-8")

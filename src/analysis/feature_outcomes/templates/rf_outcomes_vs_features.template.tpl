@@ -33,7 +33,7 @@ __HEAD__
 <div id="split">
 <div id="left">
 <h3>Overview: which outcomes move with which feature, per neuron × contact type</h3>
-<div class="box"><p>Each cell shows the quantity chosen in the dropdown above the plots, by default the <b>fit score</b>: how well the chosen equation predicts RFs it has not seen (held-out R², with the whole choice of shapes redone inside each fold; 1 = perfect, 0 = no better than that unit's own average, negative = worse; italic cells are units with fewer than 20 RFs, where only the best single-input score is given as a description). The other options show the equation minus a straight line, the Gaussian process minus the equation, or the plain rank correlation with one feature (blue = falls as the feature rises, red = rises, white = none; only a pointer to where to look). Click a cell and the graphs on the right show its raw datapoints. The number under the value is the count of RFs with a value; the number after each row label is that neuron × contact type's total RFs. Rows are grouped by neuron type, in the same order and with the same type labels and colours as the equations-vs-spline page. Stroke and tap are two separate tables; every row is its own analysis, nothing is pooled.</p></div>
+<div class="box"><p>Each square shows the quantity chosen in the dropdown above the plots, by default the <b>fit score</b>: how well the chosen equation predicts RFs it has not seen (held-out R², with the whole choice of shapes redone inside each fold; 1 = perfect, 0 = no better than that neuron × contact type's own average, negative = worse; italic squares are neuron × contact types with fewer than 20 RFs, where only the best single-input score is given as a description). The other options show the equation minus a straight line, the flexible reference curve (Gaussian process) minus the equation, or the plain rank correlation with one feature (blue = falls as the feature rises, red = rises, white = none; only a pointer to where to look). Click a square and the graphs on the right show its raw datapoints. The number under the value is the count of RFs with a value; the number after each row label is that neuron × contact type's total RFs. Rows are grouped by neuron type, each type with its own colour. Stroke and tap are two separate tables; every row is its own analysis, nothing is pooled.</p></div>
 <div class="box" id="counter" style="font-size:12px"></div>
 <div id="legend"></div>
 <div id="tblwrap"><div id="tbl"></div></div>
@@ -46,10 +46,10 @@ __HEAD__
 <label><input type="checkbox" id="y0" checked> vertical axis starts at 0 (upper limit stays global)</label>
 <label>minimum held-out R² to show a fit (<i>minimum effect only, not evidence</i>) <input type="range" id="thr" min="-0.5" max="1" step="0.01" value="0.10" style="vertical-align:middle;width:170px"> <b id="thrv" style="display:inline-block;min-width:38px">0.10</b></label>
 <b id="sel" style="font-size:14px"></b>
-<div style="flex-basis:100%;font-size:11px;color:#333">Held-out R² = how well the equation predicts receptive fields it never saw (1 = perfect, 0 = no better than the unit's own average, below 0 = worse). Fits below the minimum are hidden in the plots and dimmed in the table. The slider is an exploration aid: whether a fit beats chance is the separate chance test (95th percentile of 19 runs with the outcome shuffled among the unit's RFs).</div>
+<div style="flex-basis:100%;font-size:11px;color:#333">Held-out R² = how well the equation predicts receptive fields it never saw (1 = perfect, 0 = no better than the neuron × contact type's own average, below 0 = worse). Fits below the minimum are hidden in the plots and dimmed in the table. The slider is an exploration aid: whether a fit beats chance is the separate chance test (95th percentile of __NSHUF__ runs with the outcome shuffled among the neuron × contact type's RFs).</div>
 </div>
 <div class="box" style="margin:4px 0"><p id="miss"></p></div>
-<div class="src"><b>Axes shared by all 22 neuron × contact types</b>; switching neuron × contact type or outcome does not rescale them. Top row: one feature at a time. Bottom row: two features at once, colour = outcome (RFs without a value are not drawn).</div>
+<div class="src"><b>Axes shared by all __NUNITS__ neuron × contact types</b>; switching neuron × contact type or outcome does not rescale them. Top row: one feature at a time. Bottom row: two features at once, colour = outcome (RFs without a value are not drawn).</div>
 <div id="grid"><div class="rowlab">One feature: the outcome against velocity, depth and area</div><div class="gcol" id="r1"></div><div class="rowlab">Two features: velocity × depth, velocity × area, depth × area, colour = outcome</div><div class="gcol" id="r2"></div></div>
 <div class="src" id="src1"></div>
 <div class="src" id="src2"></div>
@@ -96,11 +96,11 @@ function addContour(k,tr){const F=fitOf();if(!F||!F.pairs.length||F.tier==='A')r
 function fitText(){const F=fitOf();const s=F?scoreOf(sel.unit,sel.outcome):null;const inner=fitText0();
  if(F&&s!==null&&s<THR())return '<div style="color:#999">'+inner+'</div><b style="color:#a00">'+hmsg(s)+'</b>';return inner}
 function chanceText(F){if(F.tier==='A')return '';if(F.null_p95===null||F.null_p95===undefined)return '<b>Chance test: PENDING (the permutation runs are not finished yet; this is not a fail).</b> ';
- return '<b>Chance test: threshold (95th percentile of 19 runs with the outcome shuffled) '+F.null_p95.toFixed(2)+'; real score '+F.cv_nested.toFixed(2)+' - '+(F.perm_pass?'PASSES':'does not pass')+' (permutation p = '+F.perm_p.toFixed(2)+').</b> '}
+ return '<b>Chance test: threshold (95th percentile of __NSHUF__ runs with the outcome shuffled) '+F.null_p95.toFixed(2)+'; real score '+F.cv_nested.toFixed(2)+' - '+(F.perm_pass?'PASSES':'does not pass')+' (permutation p = '+F.perm_p.toFixed(2)+').</b> '}
 function fitText0(){const F=fitOf();if(!F)return 'no fit';
  if(F.tier==='A')return '<b>Fit (n='+F.n+', fewer than 20 RFs):</b> '+F.equation+'. Red dashed curves: each input on its own (two parameters), other inputs ignored; no contours because no joint equation is fitted. Leave-one-out R² per input (velocity, depth, area): '+F.singles_cv.map(v=>v.toFixed(2)).join(', ')+'.';
  const f=v=>(v===null||v===undefined)?'n/a':v.toFixed(2);
- return '<b>Fit (n='+F.n+'):</b> <code>'+F.equation+'</code>. <b>Held-out R² (selection redone in each fold, same outer folds for all three): equation '+f(F.cv_nested)+'</b>; all-linear '+f(F.cv_linear_nested)+'; flexible reference (Gaussian process, same folds): on the log outcome '+f(F.cv_gp_log_nested)+', on the raw outcome '+(F.cv_gp_raw_nested===null||F.cv_gp_raw_nested===undefined?'n/a (it predicted non-positive means in some folds, where a Gamma deviance is undefined)':f(F.cv_gp_raw_nested))+'; the better of the two is the reference (table cells use it). '+chanceText(F)+' Equation score with its shapes picked on all RFs (optimistic, shown only for reference): '+f(F.cv_equation)+'; pair term chosen: '+F.interaction+'. z = input in SDs of this unit, u = input rescaled to 1..10 over its range in this unit. Red curves: the equation with the other inputs at this unit\'s median; contours: the equation with the third input at its median.'}
+ return '<b>Fit (n='+F.n+'):</b> <code>'+F.equation+'</code>. <b>Held-out R² (selection redone in each fold, same outer folds for all three): equation '+f(F.cv_nested)+'</b>; all-linear '+f(F.cv_linear_nested)+'; flexible reference (Gaussian process, same folds; explained at the top of the page): on the log outcome '+f(F.cv_gp_log_nested)+', on the raw outcome '+(F.cv_gp_raw_nested===null||F.cv_gp_raw_nested===undefined?'n/a (it predicted non-positive means in some folds, where a Gamma deviance is undefined)':f(F.cv_gp_raw_nested))+'; the better of the two is the reference (the table squares use it). '+chanceText(F)+' Equation score with its shapes picked on all RFs (optimistic, shown only for reference): '+f(F.cv_equation)+'; pair term chosen (an extra term letting two features act together, explained at the top of the page): '+F.interaction+'. z = input in standard deviations from this neuron × contact type\'s mean, u = input rescaled to run from 1 to 10 over its range in this neuron × contact type (both explained at the top of the page). Red curves: the equation with the other inputs at this neuron × contact type\'s median; contours: the equation with the third input at its median.'}
 const $=id=>document.getElementById(id);
 function fail(m){$('err').textContent=m;throw new Error(m)}
 if(!window.Plotly)fail('Plotly missing');
@@ -117,7 +117,7 @@ PAY.outcomes.forEach(o=>$('so').add(new Option(o.name+' ('+o.unit+')',o.key)));
 let sel={unit:PAY.units[0].label,outcome:PAY.outcomes[0].key};
 if(location.hash.length>1){const q=new URLSearchParams(location.hash.slice(1));
  for(const k of q.keys())if(!['unit','outcome','feat','thr'].includes(k))fail('Bad hash key '+k);
- if(q.has('unit')){if(!U[q.get('unit')])fail('Bad unit '+q.get('unit'));sel.unit=q.get('unit')}
+ if(q.has('unit')){if(!U[q.get('unit')])fail('Unknown neuron × contact type '+q.get('unit'));sel.unit=q.get('unit')}
  if(q.has('outcome')){if(!OUT[q.get('outcome')])fail('Bad outcome '+q.get('outcome'));sel.outcome=q.get('outcome')}
  if(q.has('thr')){const v=parseFloat(q.get('thr'));if(!(v>=-0.5&&v<=1))fail('Bad thr');$('thr').value=v;$('thrv').textContent=v.toFixed(2)}
  if(q.has('feat')){if(!FN.includes(q.get('feat'))&&!q.get('feat').startsWith('m:'))fail('Bad feat');$('tf').value=q.get('feat')}}
@@ -140,21 +140,21 @@ function colourMode(v,mode){if(v===null)return '#bdbdbd';const t=Math.min(1,Math
 function passCell(u,o){const F=FITS[u.label+'||'+o.key];if(!F)return {v:null,txt:'-',tip:'no fit'};
  if(F.tier==='A')return {v:null,txt:'-',tip:'fewer than 20 RFs: no equation, no chance test'};
  if(F.perm_pass===null||F.perm_pass===undefined)return {v:null,txt:'pending',tip:'chance test pending (permutation runs not finished), not a fail'};
- return {v:F.perm_pass?1:0,txt:F.perm_pass?'pass':'fail',tip:'real held-out R² '+F.cv_nested.toFixed(3)+' vs chance threshold (95th percentile of 19 shuffles) '+F.null_p95.toFixed(3)+'; permutation p = '+F.perm_p.toFixed(2)}}
+ return {v:F.perm_pass?1:0,txt:F.perm_pass?'pass':'fail',tip:'real held-out R² '+F.cv_nested.toFixed(3)+' vs chance threshold (95th percentile of __NSHUF__ shuffles) '+F.null_p95.toFixed(3)+'; permutation p = '+F.perm_p.toFixed(2)}}
 function modeCell(u,o,mode){const F=FITS[u.label+'||'+o.key];if(!F)return {v:null,tip:'no fit'};
  const A=F.tier==='A';
  if(mode==='fit'){if(A){const s=F.singles_cv.filter((v,i)=>F.single[i]!==null);const v=s.length?Math.max(...s):null;return {v:v,italic:true,tip:'fewer than 20 RFs, description only: best single-input leave-one-out R²'}}
-  return {v:F.cv_nested===undefined?null:F.cv_nested,tip:'equation, held-out, selection redone in each fold'+((F.null_p95===null||F.null_p95===undefined)?'; chance test PENDING (not a fail)':'; chance threshold (95th percentile of 19 shuffles) '+F.null_p95.toFixed(3)+(F.perm_pass?', PASSES':', does not pass'))}}
+  return {v:F.cv_nested===undefined?null:F.cv_nested,tip:'equation, held-out, selection redone in each fold'+((F.null_p95===null||F.null_p95===undefined)?'; chance test PENDING (not a fail)':'; chance threshold (95th percentile of __NSHUF__ shuffles) '+F.null_p95.toFixed(3)+(F.perm_pass?', PASSES':', does not pass'))}}
  if(A)return {v:null,tip:'fewer than 20 RFs: no joint equation'};
  if(mode==='gain')return {v:(F.cv_nested===null||F.cv_linear_nested===null)?null:F.cv_nested-F.cv_linear_nested,tip:'nested equation R² minus all-linear R² (same folds)'};
  return {v:(F.cv_gp_nested===null||F.cv_nested===null)?null:F.cv_gp_nested-F.cv_nested,tip:'Gaussian process R² minus nested equation R² (same folds)'}}
-function buildLegend(){const f0=$('tf').value;if(f0==='m:pass'){$('legend').innerHTML='passes chance test: <span class="sw" style="background:#2e8b57"></span>pass <span class="sw" style="background:#f0d9d9"></span>fail <span class="sw" style="background:#bdbdbd"></span>no equation (fewer than 20 RFs) or chance test pending<br>Pass = the real held-out R² (selection redone in each fold) is above all 19 runs in which the unit\'s outcome was shuffled among its RFs and the whole pipeline was repeated; with 19 shuffles the smallest possible permutation p is 0.05. A pass says the score is unlikely to be chance; it does not say the equation is right.<br><b>Neuron type (row label colour):</b>'+PAY.typesPresent.map(t=>'<span class="sw" style="background:'+PAY.palette[t]+'"></span>'+t).join('');return}
+function buildLegend(){const f0=$('tf').value;if(f0==='m:pass'){$('legend').innerHTML='passes chance test: <span class="sw" style="background:#2e8b57"></span>pass <span class="sw" style="background:#f0d9d9"></span>fail <span class="sw" style="background:#bdbdbd"></span>no equation (fewer than 20 RFs) or chance test pending<br>Pass = the real held-out R² (selection redone in each fold) is above all __NSHUF__ runs in which this neuron × contact type\'s outcome was shuffled among its RFs and the whole pipeline was repeated; with __NSHUF__ shuffles the smallest possible permutation p is __PMIN__. A pass says the score is unlikely to be chance; it does not say the equation is right.<br><b>Neuron type (row label colour):</b>'+PAY.typesPresent.map(t=>'<span class="sw" style="background:'+PAY.palette[t]+'"></span>'+t).join('');return}
  if(f0.startsWith('m:')){const m=f0.slice(2);const sc=m==='fit'?[-1,-0.5,0,0.5,1]:[-0.5,-0.25,0,0.25,0.5];
  let h=MODES[m]+': ';for(const r of sc)h+='<span class="sw" style="background:'+colourMode(m==='fit'?r:2*r,m)+'"></span>'+r;
  h+='<span class="sw" style="background:#bdbdbd"></span>not available (fewer than 20 RFs have no joint equation, or no value)<br>'+
-  (m==='fit'?'R² = 1 minus the held-out deviance of the equation over that of the unit\'s own average: 1 = perfect, 0 = no better than the average, negative = worse (colour clipped at −1, true value in the tooltip). Italic cells = fewer than 20 RFs: description only, the best single-input leave-one-out score.'
+  (m==='fit'?'R² = 1 minus the held-out deviance of the equation over that of the neuron × contact type\'s own average: 1 = perfect, 0 = no better than the average, negative = worse (colour clipped at −1, true value in the tooltip). Italic squares = fewer than 20 RFs: description only, the best single-input leave-one-out score.'
   :m==='gain'?'Positive (green-teal) = the chosen equation predicts better than a straight line in all three inputs; negative (orange) = worse. Colour clipped at ±0.5; true value in the tooltip.'
-  :'Positive (orange) = the flexible Gaussian process predicts better than the equation, i.e. structure the equation misses; negative (teal) = the equation is better. Colour clipped at ±0.5; true value in the tooltip.');
+  :'Positive (orange) = the flexible reference curve (Gaussian process) predicts better than the equation, i.e. structure the equation misses; negative (teal) = the equation is better. Colour clipped at ±0.5; true value in the tooltip.');
  $('legend').innerHTML=h+'<br><b>Neuron type (row label colour):</b>'+PAY.typesPresent.map(t=>'<span class="sw" style="background:'+PAY.palette[t]+'"></span>'+t).join('');return}
  let h='correlation: ';for(const r of [-1,-0.5,0,0.5,1])h+='<span class="sw" style="background:'+colour(r)+'"></span>'+r;
  h+='<span class="sw" style="background:#bdbdbd"></span>too few RFs or no variation (fewer than 5 values); italics = fewer than 20 RFs';$('legend').innerHTML=h+'<br><b>Neuron type (row label colour):</b>'+PAY.typesPresent.map(t=>'<span class="sw" style="background:'+PAY.palette[t]+'"></span>'+t).join('')}
@@ -177,12 +177,12 @@ function rowsFor(contact,f){let h='';
  return h}
 function buildTable(){const f=$('tf').value;buildLegend();$('counter').innerHTML=counterHtml();
  const nS=PAY.units.filter(u=>u.contact==='stroke').length,nT=PAY.units.filter(u=>u.contact==='tap').length;
- if(nS!==11||nT!==11)fail('expected 11 stroke and 11 tap units, got '+nS+' and '+nT);
+ if(nS+nT!==__NUNITS__)fail('expected __NUNITS__ neuron × contact types, got '+(nS+nT));
  const nc=PAY.outcomes.length+1;
  let h='<table id="mt"><colgroup><col style="width:175px">'+PAY.outcomes.map(()=>'<col>').join('')+'</colgroup><tr><th></th>';
  PAY.outcomes.forEach(o=>h+='<th class="col" title="'+o.name+' ('+o.unit+')"><div>'+o.name+' ('+o.unit+')</div></th>');h+='</tr>';
- h+='<tr class="blk"><td colspan="'+nc+'">Stroke: 11 neurons</td></tr>'+rowsFor('stroke',f);
- h+='<tr class="blk"><td colspan="'+nc+'">Tap: 11 neurons (same columns as above)</td></tr>'+rowsFor('tap',f);
+ h+='<tr class="blk"><td colspan="'+nc+'">Stroke: '+nS+' neurons</td></tr>'+rowsFor('stroke',f);
+ h+='<tr class="blk"><td colspan="'+nc+'">Tap: '+nT+' neurons (same columns as above)</td></tr>'+rowsFor('tap',f);
  $('tbl').innerHTML=h+'</table>';
  $('tbl').querySelectorAll('td.c').forEach(td=>td.onclick=()=>{sel={unit:td.dataset.u,outcome:td.dataset.o};draw()})}
 const LAY0={margin:{l:50,r:6,t:4,b:38},paper_bgcolor:'#fff',plot_bgcolor:'#fff',font:{size:11,color:'#222'}};
@@ -206,7 +206,7 @@ function draw(){
   Plotly.react('p1_'+j,addLine1(j,[{x,y:yv,mode:'markers',type:'scatter',marker:{size:6,color:'#1f4e9c',opacity:0.65,line:{width:0.5,color:'#fff'}},
     hovertemplate:f+' %{x:.3g}<br>'+o.name+' %{y:.4g} '+o.unit+'<extra></extra>'}]),
    Object.assign({},LAY0,{xaxis:AX(FL[f],f==='area',GX[f]),yaxis:AX(ytitle,false,yr),showlegend:false,annotations:note1(j)}),{displaylogo:false,responsive:true})});
- $('src1').innerHTML='<span class="real">real data</span>'+u.label+', '+idx.length+' of '+u.n+' RFs plotted (one point = one RF at its mean features). Axes shared by all 22 neuron × contact types (limits = min and max over all __NRF__ RFs, plus a small pad). Source: __SRC__/groups.csv + group_outcomes.csv.';
+ $('src1').innerHTML='<span class="real">real data</span>'+u.label+', '+idx.length+' of '+u.n+' RFs plotted (one point = one RF at its mean features). Axes shared by all __NUNITS__ neuron × contact types (limits = min and max over all __NRF__ RFs, plus a small pad). Source: __SRC__/groups.csv + group_outcomes.csv.';
  $('r2').innerHTML='';
  const pairs=[[0,1],[0,2],[1,2]];
  pairs.forEach((p,k)=>mkdiv('p2_',k,'colour = '+o.name+', '+FN[p[0]]+' × '+FN[p[1]]));
@@ -217,7 +217,7 @@ function draw(){
     marker:{size:7,color:cv,colorscale:INFERNO,cmin:cmin,cmax:cmax,line:{width:0.7,color:'#222'},colorbar:Object.assign({title:{text:o.unit+(LG?'<br>colour on log scale':'')+'<br>1st-99.5th pct;<br>beyond = end colour',side:'right'},thickness:8,len:0.9,tickfont:{size:9}},LG?{tickvals:tv,ticktext:tt}:{})},customdata:yv,
     hovertemplate:a+' %{x:.3g}<br>'+b+' %{y:.3g}<br>'+o.name+' %{customdata:.4g} '+o.unit+'<extra></extra>'}]),
    Object.assign({},LAY0,{xaxis:AX(FL[a],a==='area',GX[a]),yaxis:AX(FL[b],b==='area',GX[b]),showlegend:false,plot_bgcolor:'#f3ecdf',annotations:note2(k)}),{displaylogo:false,responsive:true})});
- $('src2').innerHTML='<span class="real">real data</span>'+u.label+', '+idx.length+' of '+u.n+' RFs coloured by '+o.name+' ('+o.unit+'); '+nmiss+' without a value not drawn. Axes and colour scale shared by all 22 neuron × contact types. Source: same tables.';
+ $('src2').innerHTML='<span class="real">real data</span>'+u.label+', '+idx.length+' of '+u.n+' RFs coloured by '+o.name+' ('+o.unit+'); '+nmiss+' without a value not drawn. Axes and colour scale shared by all __NUNITS__ neuron × contact types. Source: same tables.';
  $('fitline').innerHTML=fitText();
  buildTable();
  try{history.replaceState(null,'','#'+new URLSearchParams({unit:sel.unit,outcome:sel.outcome,feat:$('tf').value,thr:$('thr').value}))}catch(e){}

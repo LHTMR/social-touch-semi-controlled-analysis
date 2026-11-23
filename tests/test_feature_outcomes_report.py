@@ -74,3 +74,41 @@ def test_p_value_exists_only_for_a_complete_chance_test(tmp_path):
     partial = CO.page_fits(fits, part, n)["ST13-01 tap||area_core_mm2"]
     assert full["perm_pass"] is True and full["perm_p"] == pytest.approx(1 / (n + 1))
     assert partial["perm_pass"] is None and partial["perm_p"] is None and partial["null_p95"] is None
+
+
+# ---------------------------------------------------------------- wording of the page (2026-11-23): neuron x contact type, squares, IFF, explained terms, counts from the run
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from analysis.equation_search.config import load_config as load_equation_config  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+OLD_PHRASES = ("this unit", "unit's", "unit\'s", "Click a cell", "Italic cells", "italic cells", "table cells", "Bad unit", "equations-vs-spline", "11 neurons", "expected 11 stroke")
+
+
+def _head():
+    eq = load_equation_config(REPO / "configs" / "equation_search.yaml")
+    steps = SimpleNamespace(equation=eq, global_rf=SimpleNamespace(split_threshold_mm2=350.0),
+                            search=SimpleNamespace(group_size=5, spread_velocity_mm_s=50.0, spread_depth_mm=1.0, spread_log10_area=0.5, search_steps=50000))
+    return RP.head_html(None, steps, 1363, 22, "<div>box</div>"), eq
+
+
+def test_template_has_none_of_the_old_phrasings_and_no_hard_coded_run_counts():
+    text = RP.TEMPLATE.read_text(encoding="utf-8")
+    for phrase in OLD_PHRASES:
+        assert phrase not in text, phrase
+    for hard in ("95th percentile of 19", "all 22 neuron", "all 19 runs", "with 19 shuffles", "p is 0.05"):
+        assert hard not in text, hard
+    for ph in ("__NSHUF__", "__NUNITS__", "__PMIN__"):
+        assert ph in text, ph
+
+
+def test_head_defines_iff_and_explains_each_term_with_purpose_and_example():
+    head, eq = _head()
+    vis = RP.visible_text(head)
+    assert "instantaneous firing frequency (IFF" in vis and vis.index("instantaneous firing frequency (IFF") < vis.index("Max raw IFF")
+    for term in ("Held-out score", "Selection redone in each fold", "Log-link Gamma model", "One-standard-error rule", "Pair term", "Gaussian-process reference score", "z and u"):
+        assert term in vis, term
+    assert vis.count("Purpose:") >= 3 and vis.count("Example:") >= 7
+    assert f"split into {eq.cv.parts} parts" in vis
+    RP.check_page_text(head.replace("__SRC__", "src").replace("__NRF__", "1363"), ("tier ", "fix__", "footseed", "vLIN", "run_chain"), [])
