@@ -1,4 +1,4 @@
-"""Unit tests of the global receptive field layer (small / large contact halves): split, no coverage rule, outline start rules, status rules, config."""
+"""Unit tests of the global receptive field layer (small / large contact halves): split, neuron-level coverage rule (25 %, halves only), outline start rules, status rules, config."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -56,12 +56,49 @@ def test_config_loads_and_rejects_unknown_and_missing_keys():
     bad = {k: v for k, v in raw.items() if k != "split"}
     with pytest.raises(ValueError, match="missing keys"):
         parse_config(bad, CONFIG.parent)
-    assert not hasattr(cfg, "coverage")
-    for key, value in (("coverage", {"legacy_share_pct": 25, "rounding": "round"}), ("min_overlap_pct", 25), ("vertex_threshold_ratio", 0.25), ("minimum_share", 1)):
+    assert cfg.half_share_pct == 25
+    # the coverage block is required, strict and range-checked
+    bad = {k: v for k, v in raw.items() if k != "coverage"}
+    with pytest.raises(ValueError, match="missing keys"):
+        parse_config(bad, CONFIG.parent)
+    for block, msg in (({"half_share_pct": 25, "x": 1}, "unknown keys"), ({}, "missing keys"), ({"half_share_pct": 0}, "1..100"), ({"half_share_pct": 101}, "1..100"),
+                       ({"half_share_pct": 25.0}, "1..100"), ({"half_share_pct": True}, "1..100"), ({"half_share_pct": "25"}, "1..100")):
+        bad = dict(raw)
+        bad["coverage"] = block
+        with pytest.raises(ValueError, match=msg):
+            parse_config(bad, CONFIG.parent)
+    # the group-level coverage keys stay forbidden, here and at any depth
+    for key, value in (("min_overlap_pct", 25), ("vertex_threshold_ratio", 0.25), ("minimum_share", 1), ("share_pct", 25)):
         bad = dict(raw)
         bad[key] = value
         with pytest.raises(ValueError, match="coverage rule was removed"):
             parse_config(bad, CONFIG.parent)
+    bad = dict(raw)
+    bad["coverage"] = {"half_share_pct": 25, "legacy_share_pct": 25}
+    with pytest.raises(ValueError, match="coverage rule was removed"):
+        parse_config(bad, CONFIG.parent)
+
+
+def test_half_threshold_arithmetic_matches_the_pinned_rule():
+    assert [UM.half_threshold(n, 25) for n in (677, 65, 1, 2, 5, 6, 10, 30, 156)] == [169, 16, 1, 1, 1, 2, 2, 8, 39]
+    assert UM.half_threshold(10, 25) == 2 and UM.half_threshold(6, 25) == 2     # 2.5 -> 2 (half to even), 1.5 -> 2
+    assert UM.half_threshold(14, 25) == 4 and UM.half_threshold(10, 15) == 2    # 3.5 -> 4, 1.5 -> 2
+    assert UM.half_threshold(1, 100) == 1 and UM.half_threshold(7, 100) == 7 and UM.half_threshold(3, 1) == 1
+    for n in range(1, 400):
+        for share in (1, 10, 25, 50, 100):
+            assert UM.half_threshold(n, share) == legacy_coverage.half_threshold(n, share)
+    for n, share in ((0, 25), (-1, 25), (5, 0), (5, 101), (5, 25.0), (5.0, 25), (True, 25), (5, True)):
+        with pytest.raises(ValueError):
+            UM.half_threshold(n, share)
+
+
+def test_blank_below_threshold_blanks_only_pressed_vertices_below_the_threshold():
+    pre = np.array([5.0, 6.0, 7.0, 0.0, 8.0])
+    cnt = np.array([1, 3, 5, 0, 2])
+    out = UM.blank_below_threshold(pre, cnt, 3)
+    assert out.tolist() == [-1.0, 6.0, 7.0, 0.0, -1.0] and pre.tolist() == [5.0, 6.0, 7.0, 0.0, 8.0]    # unpressed vertex (count 0) is not blanked; input untouched
+    assert UM.blank_below_threshold(pre, cnt, 1).tolist() == pre.tolist()
+    assert np.array_equal(UM.blank_below_threshold(pre, cnt, 4), legacy_coverage.blank_below(pre, cnt, 4))
 
 
 def test_grow_default_start_is_the_highest_smoothed_cell():

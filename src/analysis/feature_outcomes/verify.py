@@ -227,7 +227,7 @@ def check_inputs(chk: Check, cfg: FeatureOutcomesConfig, steps: StepConfigs, fol
     for n in cfg.sub_config_paths:
         chk(m["config_snapshot"][n] == cfg.sub_config_text(n), f"config {n} changed since the inputs manifest was written")
     chk(m["run"]["scope_units"] == list(cfg.scope.units), "scope in the manifest differs from the config")
-    chk(m["coverage"] == {"rule": "none: a vertex pressed by at least one single touch keeps its value", "min_single_touches_per_vertex": 1, "share_rules": 0}, "coverage in the manifest is not the no-rule record (share_rules 0, one single touch per vertex)")
+    chk(m["coverage"] == IM.coverage_record(steps), "coverage in the manifest differs from the rule the configs now name (neuron-level halves: half_share_pct of global_rf.yaml; group maps: none)")
     chk(m["compute"]["workers_this_run"] <= cfg.compute.max_workers, "worker cap exceeded")
     return {"input_files_checked": len(now), "git_commit": m["git"]["commit"], "git_working_tree_clean": m["git"]["working_tree_clean"], "config_files_checked": len(cfg.sub_config_paths) + 1}
 

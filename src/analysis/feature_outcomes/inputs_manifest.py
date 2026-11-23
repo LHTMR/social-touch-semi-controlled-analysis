@@ -2,7 +2,7 @@
 
 Versions of Python and the numerical libraries, the git commit and whether the working tree was clean, SHA-256 of every input file the chain reads
 (the single-touch table, the single-touch stores, population cache and geometry of every neuron in scope), the text of every config file
-(config snapshot), the coverage rule (none: share_rules = 0, a vertex pressed by one single touch keeps its value), the worker cap and the finished upstream stages. Nothing is guessed: a missing file raises.
+(config snapshot), the coverage rule (neuron-level halves: share of global_rf.yaml; group maps: none), the worker cap and the finished upstream stages. Nothing is guessed: a missing file raises.
 """
 from __future__ import annotations
 
@@ -85,6 +85,14 @@ def versions() -> dict:
             "ruamel.yaml": ruamel.yaml.__version__}
 
 
+def coverage_record(steps: StepConfigs) -> dict:
+    """Coverage rule in force: neuron-level small- and large-contact halves under the share of global_rf.yaml (reinstated 2026-11-23), group-of-5 maps without any rule."""
+    share = steps.global_rf.half_share_pct
+    return {"neuron_level_halves": {"rule": f"a pressed vertex is blanked when fewer than max(1, round({share} / 100 * n)) of the n single touches of the half pressed it (Python round)",
+                                    "share_pct": share},
+            "group_maps": {"rule": "none: a vertex pressed by at least one single touch of the group keeps its value", "share_rules": 0}}
+
+
 def build_manifest(cfg: FeatureOutcomesConfig, steps: StepConfigs, folders: StageFolders, workers: int, key_parts: Mapping) -> dict:
     return {
         "run": {"config_file": str(cfg.path), "config_text_sha256": cfg.text_sha256, "scope_units": list(cfg.scope.units), "scope_is_complete": cfg.scope.is_complete,
@@ -92,7 +100,7 @@ def build_manifest(cfg: FeatureOutcomesConfig, steps: StepConfigs, folders: Stag
                 "output_suffix": cfg.scope.output_suffix},
         "versions": key_parts["versions"], "git": git_state(),
         "compute": {"max_workers_config": cfg.compute.max_workers, "idle_priority": cfg.compute.idle_priority, "workers_this_run": workers, "blas_threads_per_worker": 1},
-        "coverage": {"rule": "none: a vertex pressed by at least one single touch keeps its value", "min_single_touches_per_vertex": 1, "share_rules": 0},
+        "coverage": coverage_record(steps),
         "input_files_sha256": key_parts["inputs"],
         "upstream_stage_keys": key_parts["upstream"],
         "config_snapshot": {"feature_outcomes": cfg.path.read_text(encoding="utf-8"), **{n: cfg.sub_config_text(n) for n in cfg.sub_config_paths}},

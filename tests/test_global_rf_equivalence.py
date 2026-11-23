@@ -127,3 +127,48 @@ def test_small_and_large_outlines_reproduce_the_cached_ones():
     assert max_centre < 1e-9
     print(f"units {len(units)}: outline sets compared exactly {n_masks} (small + large), no_outline halves {n_no_outline}, small maps compared {n_map} "
           f"(largest |deviation| {max_map!r}), largest start-centre deviation {max_centre!r}")
+
+
+def test_production_half_map_equals_the_pinned_legacy_rule_at_25_percent():
+    """The production neuron-level rule (global_rf.yaml coverage.half_share_pct, reinstated 2026-11-23) builds the same half maps as legacy_coverage.legacy_half_map(share_pct=25),
+    on both halves of real units. GROUPS5_GLOBAL_UNITS selects the units (default: ST16-05 stroke, the unit whose blank groups motivated the rule, and ST13-03 stroke)."""
+    from analysis.receptive_field_mapping.groups import frozen_inputs as FI
+    from analysis.receptive_field_mapping.groups import single_touch_inputs as SI
+    from analysis.receptive_field_mapping.global_rf import split as SPLIT
+    from analysis.receptive_field_mapping.global_rf import unit_map as UM
+
+    cfg = frozen_global(load_config(CONFIG_PATH))
+    assert cfg.half_share_pct == 25
+    if "GROUPS5_GLOBAL_UNITS" in os.environ:
+        units = selected(cfg)
+    else:
+        units = ["ST16-05 stroke", "ST13-03 stroke"]
+        unknown = sorted(set(units) - set(all_units(cfg)))
+        assert not unknown, f"default units {unknown} are not in the frozen tables"
+    changed = False
+    for u in units:
+        neuron, contact = u.split()
+        _, tab = FI.unit_tables(cfg.search)[u]
+        session = SI.load_session(cfg.maps.inputs, neuron, contact)
+        touch = SI.load_touch_data(cfg.maps.inputs, neuron)
+        idx, area = tab["touch"].to_numpy(), tab["touch_area"].to_numpy(float)
+        small = SPLIT.small_mask(area, cfg.split_threshold_mm2)
+        for half, members in (("small", idx[small]), ("large", idx[~small])):
+            if len(members) < 1:
+                continue
+            new = UM.build_half_map(session, touch, members, cfg.half_share_pct)
+            old = legacy_coverage.legacy_half_map(session, touch, members, 25)
+            assert new.n == old.n and np.array_equal(new.vertex_count, old.vertex_count), f"{u} {half}"
+            assert np.array_equal(np.isnan(new.z), np.isnan(old.z)) and np.array_equal(new.z[~np.isnan(new.z)], old.z[~np.isnan(old.z)]), f"{u} {half}: map differs"
+            bare = UM.half_map_from_fields(session, *_fields(touch, session, members), len(members))
+            changed |= not (np.array_equal(np.isnan(bare.z), np.isnan(new.z)) and np.array_equal(bare.z[~np.isnan(bare.z)], new.z[~np.isnan(new.z)]))
+    assert changed, "the 25 % rule changed no half map of the tested units (the test would prove nothing)"
+
+
+def _fields(touch, session, members):
+    from analysis.receptive_field_mapping.groups import group_map as GM
+    from analysis.receptive_field_mapping.global_rf import unit_map as UM
+    m = UM.check_members(touch, session["gesture"], members)
+    w = np.zeros(touch["n_touches"])
+    w[m] = 1
+    return GM.single_touch_fields(touch, w)
