@@ -47,6 +47,31 @@ def test_cov25_fit_dags_add_only_the_equation_fits():
     assert smoke["cross_fit_equations"]["options"]["workers"] <= 2
 
 
+def test_cov25_chance_dags_run_chance_collect_verify_without_the_report_page():
+    y = YAML(typ="rt")
+    fits = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_fits.yaml").read_text(encoding="utf-8"))["tasks"]
+    ch = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_chance.yaml").read_text(encoding="utf-8"))["tasks"]
+    assert list(ch) == list(fits) + ["cross_test_chance", "cross_collect_feature_outcomes", "cross_verify_feature_outcomes"]
+    for name in fits:
+        assert ch[name]["options"] == fits[name]["options"] and list(ch[name]["depends_on"]) == list(fits[name]["depends_on"])
+    chain = ["cross_fit_equations", "cross_test_chance", "cross_collect_feature_outcomes", "cross_verify_feature_outcomes"]
+    for prev, name in zip(chain, chain[1:]):
+        assert list(ch[name]["depends_on"]) == [prev] and ch[name]["enabled"] is True
+        assert ch[name]["options"]["config_path"] == "configs/feature_outcomes_cov25.yaml" and ch[name]["options"]["force_processing"] is False
+        assert ch[name]["options"]["workers"] <= 8
+    smoke = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_smoke_chance.yaml").read_text(encoding="utf-8"))["tasks"]
+    assert list(smoke) == ["cross_test_chance"] and smoke["cross_test_chance"]["options"]["config_path"] == "configs/feature_outcomes_smoke_cov25.yaml"
+
+
+def test_cov25_expected_groups_per_unit_are_the_measured_25_percent_counts():
+    import json
+    root = Path("4_analysed/4_cross/50_search_groups_cov25/stage_info.json")
+    if not root.exists():
+        pytest.skip("25 % run folder not on this machine")
+    c = FC.load_config(ROOT / "configs" / "feature_outcomes_cov25.yaml")
+    assert dict(c.expected.groups_per_unit) == json.loads(root.read_text(encoding="utf-8"))["groups_per_unit"]
+
+
 def _frames(status_new):
     g = pd.DataFrame({"unit": ["A tap"] * 3, "group_id": [0, 1, 2], "touch_ids": ["a b", "c d", "e f"]})
     base = pd.DataFrame({"unit": g.unit, "footseed_status": ["ok", "no_value_inside_reference", "no_value_inside_reference"], "map_status": ["ok"] * 3})
