@@ -32,6 +32,21 @@ def test_cov25_dag_runs_only_the_stages_up_to_the_group_outcomes():
         assert t["options"]["workers"] <= 8
 
 
+def test_cov25_fit_dags_add_only_the_equation_fits():
+    y = YAML(typ="rt")
+    base = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25.yaml").read_text(encoding="utf-8"))["tasks"]
+    fits = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_fits.yaml").read_text(encoding="utf-8"))["tasks"]
+    assert list(fits) == list(base) + ["cross_fit_equations"]
+    for name in base:
+        assert fits[name]["options"] == base[name]["options"] and list(fits[name]["depends_on"]) == list(base[name]["depends_on"])
+    f = fits["cross_fit_equations"]
+    assert f["enabled"] is True and list(f["depends_on"]) == ["cross_build_group_outcomes"] and f["options"]["force_processing"] is False
+    assert f["options"]["config_path"] == "configs/feature_outcomes_cov25.yaml" and f["options"]["workers"] <= 8
+    smoke = y.load((ROOT / "configs" / "analyse_workflow_processing_cov25_smoke_fits.yaml").read_text(encoding="utf-8"))["tasks"]
+    assert list(smoke) == ["cross_fit_equations"] and smoke["cross_fit_equations"]["options"]["config_path"] == "configs/feature_outcomes_smoke_cov25.yaml"
+    assert smoke["cross_fit_equations"]["options"]["workers"] <= 2
+
+
 def _frames(status_new):
     g = pd.DataFrame({"unit": ["A tap"] * 3, "group_id": [0, 1, 2], "touch_ids": ["a b", "c d", "e f"]})
     base = pd.DataFrame({"unit": g.unit, "footseed_status": ["ok", "no_value_inside_reference", "no_value_inside_reference"], "map_status": ["ok"] * 3})
