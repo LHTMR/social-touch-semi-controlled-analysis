@@ -16,7 +16,7 @@ preview_coverage_percent: 25
 #   computed    : the viewer rebuilds the reference maps and outlines itself with the old rule, and regrows every group outline inside that reference foot.
 #   run_folder  : the viewer reads the 25 % run: global-RF and group-outcome folders = the 0 % folders + this suffix (raises when one is missing).
 # The group search and the group maps are shared by both sides (the group map has no coverage rule in the pipeline).
-source_25: computed
+source_25: run_folder
 run_folder:
   global_rf_suffix: _cov25
   outcomes_suffix: _cov25

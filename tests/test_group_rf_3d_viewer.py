@@ -68,7 +68,7 @@ def _write_variant(tmp_path: Path, edit) -> Path:
 
 
 def test_config_loads(cfg):
-    assert cfg.coverage_percent == 25 and cfg.source_25 == "computed"
+    assert cfg.coverage_percent == 25 and cfg.source_25 == "run_folder"
     assert cfg.compute.max_workers <= 2 and cfg.compute.idle_priority
     assert cfg.cpu_affinity_mask == 0xFFC0
 
@@ -108,7 +108,7 @@ def test_statuses_at_0_equal_stored_table(store, bundle):
 def test_zone_firing_and_areas_of_an_ok_group(store, bundle):
     ok = next(g for g in bundle.groups if g.out0.status == STATUS_OK)
     assert set(ok.zone0) == {"core", "mid", "foot"} and all(np.isfinite(v) for v in ok.zone0.values())
-    assert ok.zone25 is None                                       # source 'computed' has no 25 % run
+    assert ok.zone25 is not None and set(ok.zone25) == {"core", "mid", "foot"}      # the 25 % run folder carries zone firing
     stored = pd.read_csv(store.folders.outcomes / "footseed_groups.csv")
     row = stored[(stored.unit == UNIT) & (stored.group_id == ok.group_id)].iloc[0]
     areas = bundle.zone_areas_mm2(ok.out0)
@@ -323,3 +323,30 @@ def test_launcher_prebuild_needs_workers():
     r = subprocess.run([sys.executable, str(root / "scripts" / "launch_group_rf_3d_viewer.py"), "--cache-dir", str(CACHE), "--prebuild", "all"], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(root / "src")})
     assert r.returncode != 0 and "--workers" in r.stderr
+
+
+# ------------------------------------------------------------------ run folder (the 25 % pipeline run) against the computed source
+@pytest.mark.parametrize("unit", [UNIT, "ST13-01 tap"])
+def test_run_folder_source_agrees_with_the_computed_source(unit, tmp_path_factory):
+    def computed(r):
+        r["source_25"] = "computed"
+    cache = tmp_path_factory.mktemp("rf_cache")
+    st_rf = ViewerStore(load_viewer_config(CONFIG, cache))                                   # the committed config: the 25 % run folder
+    st_cp = ViewerStore(load_viewer_config(_write_variant(tmp_path_factory.mktemp("cp_cfg"), computed), CACHE))
+    b_rf, b_cp = st_rf.get(unit), st_cp.get(unit)
+    assert b_rf.source_25 == "run_folder" and b_cp.source_25 == "computed"
+    for half in ("small", "large"):
+        a, c = b_rf.ref25.half(half), b_cp.ref25.half(half)
+        assert (a.status, a.start) == (c.status, c.start), half
+        if a.masks is not None:
+            assert all(np.array_equal(a.masks[z], c.masks[z]) for z in ("core", "mid", "foot")), half
+    assert [g.group_id for g in b_rf.groups] == [g.group_id for g in b_cp.groups]
+    for a, c in zip(b_rf.groups, b_cp.groups):
+        assert a.group_key == c.group_key
+        assert (a.out0.status, a.out0.seed) == (c.out0.status, c.out0.seed)
+        assert (a.out25.status, a.out25.seed) == (c.out25.status, c.out25.seed), a.group_id
+        ar, cr = b_rf.zone_areas_mm2(a.out25), b_cp.zone_areas_mm2(c.out25)
+        assert (ar is None) == (cr is None)
+        if ar is not None:
+            assert ar == pytest.approx(cr), a.group_id
+        assert a.zone25 is not None and c.zone25 is None
