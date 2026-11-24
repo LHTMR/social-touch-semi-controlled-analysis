@@ -65,16 +65,19 @@ function THR(){return parseFloat($('thr').value)}
 function scoreOf(label,key){const F=FITS[label+'||'+key];if(!F)return null;
  if(F.tier==='A'){const s=F.singles_cv.filter((v,i)=>F.single[i]!==null);return s.length?Math.max(...s):null}
  return (F.cv_nested===undefined||F.cv_nested===null)?null:F.cv_nested}
-function hmsg(s){return 'fit hidden: held-out R² '+s.toFixed(2)+' &lt; threshold '+THR().toFixed(2)}
+function hmsgLine(s){return 'fit hidden: held-out R² '+s.toFixed(2)+' &lt; threshold '+THR().toFixed(2)}
+function hmsg(s){return 'fit hidden:<br>held-out R² '+s.toFixed(2)+'<br>&lt; threshold '+THR().toFixed(2)}
 function hiddenMsg(j){const F=fitOf();if(!F)return null;const s=F.tier==='A'?F.singles_cv[j]:F.cv_nested;
  if(s===null||s===undefined)return null;return s<THR()?hmsg(s):null}
 function jointHiddenMsg(){const F=fitOf();if(!F||F.tier==='A')return null;const s=F.cv_nested;return(s!==null&&s!==undefined&&s<THR())?hmsg(s):null}
-function counterHtml(){let tot=0,pass=0,ps=0,pt=0;const by={};
- PAY.outcomes.forEach(o=>by[o.key]=[0,0]);
- PAY.units.forEach(u=>PAY.outcomes.forEach(o=>{const s=scoreOf(u.label,o.key);tot++;if(s!==null&&s>=THR()){pass++;by[o.key][0]++;if(u.contact==='stroke')ps++;else pt++}}));
- const ns=PAY.units.filter(u=>u.contact==='stroke').length*PAY.outcomes.length,nt=PAY.units.filter(u=>u.contact==='tap').length*PAY.outcomes.length;
- return '<b>fits passing (held-out R² ≥ '+THR().toFixed(2)+'): '+pass+' of '+tot+'</b> (stroke '+ps+' of '+ns+', tap '+pt+' of '+nt+')<br>by outcome: '+
-  PAY.outcomes.map(o=>o.name+' <b>'+by[o.key][0]+'</b>/'+PAY.units.length).join(' · ')+chanceLine()}
+function counterHtml(){let tot=0,pass=0,ps=0,pt=0,ns=0,nt=0;const by={},nf={};
+ PAY.outcomes.forEach(o=>{by[o.key]=0;nf[o.key]=0});
+ PAY.units.forEach(u=>PAY.outcomes.forEach(o=>{if(!FITS[u.label+'||'+o.key])return;tot++;nf[o.key]++;if(u.contact==='stroke')ns++;else nt++;const s=scoreOf(u.label,o.key);if(s!==null&&s>=THR()){pass++;by[o.key]++;if(u.contact==='stroke')ps++;else pt++}}));
+ const nfit=PAY.notFitted.reduce((a,x)=>a+x.n,0);
+ if(tot+nfit!==PAY.units.length*PAY.outcomes.length)fail('fits made '+tot+' plus not fitted '+nfit+' differ from neuron × contact types × outcomes');
+ const nfText=nfit?'<br>not fitted ('+nfit+'): '+PAY.notFitted.map(x=>x.n+' outcomes of '+x.label+' ('+x.reason+')').join('; '):'';
+ return '<b>fits passing (held-out R² ≥ '+THR().toFixed(2)+'): '+pass+' of '+tot+' fits made</b> (stroke '+ps+' of '+ns+', tap '+pt+' of '+nt+')'+nfText+'<br>by outcome: '+
+  PAY.outcomes.map(o=>o.name+' <b>'+by[o.key]+'</b>/'+nf[o.key]).join(' · ')+chanceLine()}
 function chanceLine(){let np=0,nd=0,nt=0;PAY.units.forEach(u=>PAY.outcomes.forEach(o=>{const F=FITS[u.label+'||'+o.key];if(F&&F.tier!=='A'){nt++;if(F.perm_pass!==null&&F.perm_pass!==undefined){nd++;if(F.perm_pass)np++}}}));return '<br><b>chance test (20 or more RFs): '+np+' of '+nd+' finished fits pass</b>'+(nd<nt?' ('+(nt-nd)+' not finished)':'')+' - independent of the slider'}
 function note(text){return [{xref:'paper',yref:'paper',x:0.5,y:0.97,text:text,showarrow:false,font:{size:10,color:'#333'},bgcolor:'rgba(255,255,255,0.85)',bordercolor:'#999',borderwidth:1,borderpad:2}]}
 function note1(j){const F=fitOf();if(!F)return [];
@@ -82,7 +85,7 @@ function note1(j){const F=fitOf();if(!F)return [];
  {const hm=hiddenMsg(j);if(hm)return note(hm)}
  if(F.flat_plot&&F.flat_plot[j])return note('flat: no effect of '+FN[j]);return []}
 function note2(k){const F=fitOf();if(!F)return [];const P=[[0,1],[0,2],[1,2]][k];
- if(F.tier==='A')return note('fewer than 20 RFs: no joint equation, no contours');
+ if(F.tier==='A')return note('fewer than 20 RFs:<br>no joint equation,<br>no contours');
  {const hm=jointHiddenMsg();if(hm)return note(hm)}
  if(F.flat_plot&&F.flat_plot[P[0]]&&F.flat_plot[P[1]])return note('equation constant over this pair<br>('+FN[P[0]]+' and '+FN[P[1]]+' flat)');return []}
 function addLine1(j,tr){const F=fitOf();if(!F||!F.single[j])return tr;if(hiddenMsg(j))return tr;
@@ -94,7 +97,7 @@ function addContour(k,tr){const F=fitOf();if(!F||!F.pairs.length||F.tier==='A')r
  tr.unshift(Object.assign({},cb,{contours:{coloring:'none',showlabels:false},line:{color:'#ffffff',width:1.6}}));
  tr.unshift(Object.assign({},cb,{contours:{coloring:'none',showlabels:true,labelfont:{size:10,color:'#ffffff',shadow:'1px 1px 2px #000, -1px -1px 2px #000, 1px -1px 2px #000, -1px 1px 2px #000'}},line:{color:'#111',width:3.6}}));return tr}
 function fitText(){const F=fitOf();const s=F?scoreOf(sel.unit,sel.outcome):null;const inner=fitText0();
- if(F&&s!==null&&s<THR())return '<div style="color:#999">'+inner+'</div><b style="color:#a00">'+hmsg(s)+'</b>';return inner}
+ if(F&&s!==null&&s<THR())return '<div style="color:#999">'+inner+'</div><b style="color:#a00">'+hmsgLine(s)+'</b>';return inner}
 function chanceText(F){if(F.tier==='A')return '';if(F.null_p95===null||F.null_p95===undefined)return '<b>Chance test: PENDING (the permutation runs are not finished yet; this is not a fail).</b> ';
  return '<b>Chance test: threshold (95th percentile of __NSHUF__ runs with the outcome shuffled) '+F.null_p95.toFixed(2)+'; real score '+F.cv_nested.toFixed(2)+' - '+(F.perm_pass?'PASSES':'does not pass')+' (permutation p = '+F.perm_p.toFixed(2)+').</b> '}
 function fitText0(){const F=fitOf();if(!F)return 'no fit';

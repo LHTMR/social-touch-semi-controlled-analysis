@@ -112,3 +112,35 @@ def test_head_defines_iff_and_explains_each_term_with_purpose_and_example():
     assert vis.count("Purpose:") >= 3 and vis.count("Example:") >= 7
     assert f"split into {eq.cv.parts} parts" in vis
     RP.check_page_text(head.replace("__SRC__", "src").replace("__NRF__", "1363"), ("tier ", "fix__", "footseed", "vLIN", "run_chain"), [])
+
+
+# ---------------------------------------------------------------- render-check fixes (2026-11-24): fit counter, wrapped annotations, equation footnote
+def _cfg(no_outline=("ST16-03 tap",), excluded=()):
+    return SimpleNamespace(expected=SimpleNamespace(no_small_outline_units=[SimpleNamespace(unit=u, reason="r") for u in no_outline],
+                                                    excluded_fits=[SimpleNamespace(unit=u, outcome=o, reason=why) for u, o, why in excluded]))
+
+
+def test_not_fitted_names_the_outcomes_without_a_fit_and_the_declared_reason():
+    outs = ["a", "b", "c"]
+    units = ["U1 tap", "ST16-03 tap"]
+    need = {"U1 tap||a", "U1 tap||b", "U1 tap||c", "ST16-03 tap||a"}
+    assert RP.not_fitted(_cfg(), units, outs, need) == [{"label": "ST16-03 tap", "n": 2, "reason": "no reference outline"}]
+    assert RP.not_fitted(_cfg(no_outline=(), excluded=[("U1 tap", "b", "too few")]), ["U1 tap"], outs, {"U1 tap||a", "U1 tap||c"}) == [{"label": "U1 tap", "n": 1, "reason": "too few"}]
+
+
+def test_a_missing_fit_without_a_declared_reason_raises():
+    with pytest.raises(ValueError, match="without a declared reason"):
+        RP.not_fitted(_cfg(no_outline=()), ["U1 tap"], ["a", "b"], {"U1 tap||a"})
+
+
+def test_equation_footnote_says_neuron_x_contact_type():
+    out = RP._plain_fit_text({"a": ["exp(1), z in SDs of the unit (area on log10)"], "n": 3})
+    assert out == {"a": ["exp(1), z in SDs of this neuron × contact type (area on log10)"], "n": 3}
+
+
+def test_template_counter_counts_fits_made_and_annotations_wrap():
+    t = RP.TEMPLATE.read_text(encoding="utf-8")
+    c = t[t.index("function counterHtml()"):t.index("function chanceLine()")]
+    assert "PAY.units.length" not in c.replace("PAY.units.length*PAY.outcomes.length", "") and "fits made" in c and "PAY.notFitted" in c
+    assert "so cells" not in RP.head_html.__code__.co_consts.__str__()
+    assert "fit hidden:<br>held-out" in t and "fewer than 20 RFs:<br>no joint equation,<br>no contours" in t

@@ -53,7 +53,7 @@ def head_html(cfg: FeatureOutcomesConfig, steps, n_rf: int, n_units: int, run_bo
 <li><b>Pair term</b>: one extra term, at most one per equation, that lets two features act together. Purpose: to see whether the effect of one feature depends on another. Example: depth matters more at high velocity than at low velocity. It is kept only when it improves the held-out score.</li>
 <li><b>Gaussian-process reference score</b>: the held-out score of a flexible smooth surface with no fixed shape, fitted to the same RFs and scored on the same folds. Purpose: a yardstick for what the equation might be missing. Example: equation 0.45 against reference 0.60 means the equation misses shape that exists in the RFs.</li>
 <li><b>z and u</b> (inside the equations): the features rewritten on a common scale so that their coefficients can be compared. z = (value − mean) / standard deviation, within one neuron × contact type; example: a velocity of 130 mm/s with mean 100 and standard deviation 30 mm/s gives z = 1. u = the value rescaled so that the smallest RF is 1 and the largest is 10; example: a value halfway between them gives u = 5.5.</li>
-<li><b>Spearman rank correlation</b> (only in the overview table; a plain descriptive number, not a fit): +1 means the outcome always rises when the feature rises, −1 always falls, 0 no consistent direction. Example: outcomes 10, 20, 30 for velocities 50, 100, 150 give +1. With few RFs it swings widely, so cells with fewer than {few} RFs are shown in italics.</li>
+<li><b>Spearman rank correlation</b> (only in the overview table; a plain descriptive number, not a fit): +1 means the outcome always rises when the feature rises, −1 always falls, 0 no consistent direction. Example: outcomes 10, 20, 30 for velocities 50, 100, 150 give +1. With few RFs it swings widely, so squares with fewer than {few} RFs are shown in italics.</li>
 </ul>
 <p>Source of every figure: <code>__SRC__/groups.csv</code> joined with <code>group_outcomes.csv</code> on neuron × contact type + group number (__NRF__ rows each).</p>"""
 
@@ -87,6 +87,33 @@ def units_ordered(cfg: FeatureOutcomesConfig, m: pd.DataFrame) -> list[str]:
             out += sorted(x for x in mine if cfg.neuron_types[x.split()[0]] == t)
     if sorted(out) != sorted(m.unit.unique()):
         raise ValueError("unit ordering lost or added units (a neuron type outside NEURON_TYPE_ORDER?)")
+    return out
+
+
+def _plain_fit_text(x):
+    """Stored equation texts say 'SDs of the unit'; the page says neuron × contact type (the fit files stay as they were written)."""
+    if isinstance(x, str):
+        return x.replace("SDs of the unit", "SDs of this neuron × contact type")
+    if isinstance(x, list):
+        return [_plain_fit_text(v) for v in x]
+    if isinstance(x, dict):
+        return {k: _plain_fit_text(v) for k, v in x.items()}
+    return x
+
+
+def not_fitted(cfg: FeatureOutcomesConfig, units: list[str], outcome_cols: list[str], need: set[str]) -> list[dict]:
+    """Per neuron × contact type, the outcomes without a fit and why (from the declared lists of the config); raises when an outcome is missing without a declared reason."""
+    no_outline = {d.unit for d in cfg.expected.no_small_outline_units}
+    declared = {(e.unit, e.outcome): e.reason for e in cfg.expected.excluded_fits}
+    out = []
+    for u in units:
+        missing = [o for o in outcome_cols if f"{u}||{o}" not in need]
+        if not missing:
+            continue
+        reasons = {"no reference outline" if u in no_outline and (u, o) not in declared else declared.get((u, o)) for o in missing}
+        if None in reasons:
+            raise ValueError(f"{u}: outcomes without a fit and without a declared reason: {missing}")
+        out.append({"label": u, "n": len(missing), "reason": "; ".join(sorted(reasons))})
     return out
 
 
@@ -126,7 +153,8 @@ def build_payload(cfg: FeatureOutcomesConfig, steps, groups: pd.DataFrame, out: 
     need = {f"{u}||{o.column}" for u in units for o in outs if (u, o.column) not in excluded}
     if set(fits) != need:
         raise ValueError(f"page_fits.json covers {len(fits)} fits, the page needs {len(need)} (differences: {sorted(set(fits) ^ need)[:4]})")
-    payload["fits"] = fits
+    payload["fits"] = _plain_fit_text(fits)
+    payload["notFitted"] = not_fitted(cfg, units, [o.column for o in outs], need)
     return payload
 
 
