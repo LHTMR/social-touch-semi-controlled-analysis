@@ -108,3 +108,16 @@ def test_edge_projected_flag_is_no_feature_and_range_does_not_fail(tmp_path):
     summary = pd.read_csv(result["range"][0])
     assert "contact_depth_range" in summary.columns
     assert not [c for c in summary.columns if "edge_projected" in c]
+
+
+def test_manually_aligned_input_writes_the_plain_session_summary_name(tmp_path):
+    sid = "2022-06-14_ST13-03"          # declared in configs/session_input_variants.yaml
+    raw = tmp_path / "raw" / f"{sid}_manually-aligned_semicontrolled_aggregated_session.csv"
+    raw.parent.mkdir()
+    _touch_df(0.0).to_csv(raw, index=False)
+    series_dir, prep_dir = tmp_path / "series", tmp_path / "prep"
+    series_dir.mkdir(); prep_dir.mkdir()
+    _touch_df(0.0).to_csv(prep_dir / f"{sid}_prepared.csv", index=False)
+    result = run_feature_extraction(input_items=[(raw, tmp_path)], features={"max": {"enabled": True}}, output_dir=tmp_path / "out", force=True,
+                                    series_dir=series_dir, preparation_dir=prep_dir)
+    assert Path(result["max"][0]).name == f"{sid}_semicontrolled_touch_summary.csv"
