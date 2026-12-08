@@ -106,7 +106,11 @@ def depth_blocks_dir_for(session_merged_root: Path, contact_depth_field, caller:
     resolved (``csv_path.parent``); the stage subdirectory under it comes from
     config. Nothing is composed from repo knowledge of the layout.
     """
+    from analysis.pipeline.session_input_variant import blocks_stage_dir_for_session
+
     blocks_stage_dir = require_blocks_stage_dir(contact_depth_field, caller)
+    # The session id is the merged root's folder name; a session declared as manually aligned reads its own stage folder.
+    blocks_stage_dir = blocks_stage_dir_for_session(Path(session_merged_root).name, blocks_stage_dir)
     depth_blocks_dir = Path(session_merged_root) / blocks_stage_dir
     if not depth_blocks_dir.is_dir():
         raise ValueError(

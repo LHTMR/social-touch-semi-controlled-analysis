@@ -12,6 +12,8 @@ from typing import Dict, List, Tuple
 
 from _vendor.kinect_config import KinectConfigFileHandler, KinectConfig
 
+from .session_input_variant import aggregated_session_csv_in
+
 
 def collect_unique_session_dirs(
     block_files: List[Path],
@@ -49,7 +51,8 @@ def discover_input_items(
     """Scan each session directory for its aggregated session CSV.
 
     For every ``search_dir`` in *session_map*, globs for
-    ``*_semicontrolled_aggregated_session.csv``.  The first match (if any)
+    ``*_semicontrolled_aggregated_session.csv`` of the variant the session is
+    declared to read (:mod:`.session_input_variant`).  The file (if any)
     is paired with the corresponding ``database_path`` and appended to the
     result list.  Sessions with no matching CSV are silently skipped —
     they have not yet been merged and are not ready for analysis.
@@ -62,10 +65,10 @@ def discover_input_items(
     logging.info(f"Scanning {len(session_map)} sessions for data files...")
     for search_dir in sorted(session_map.keys()):
         database_path_context = session_map[search_dir]
-        candidates = list(search_dir.glob("*_semicontrolled_aggregated_session.csv"))
+        # Exactly the file the session is declared to read (configs/session_input_variants.yaml); an ambiguous folder raises.
+        target_file = aggregated_session_csv_in(search_dir)
 
-        if candidates:
-            target_file = candidates[0]
+        if target_file is not None:
             items_to_process.append((target_file, database_path_context))
 
     return items_to_process

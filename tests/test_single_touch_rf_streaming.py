@@ -114,6 +114,7 @@ def _block_tables(block_id: str, rng: np.random.Generator, n_rows: int = 400):
         "vertex_id": vid,
         "is_measured": rng.random(n) < 0.5,
         "touch_id": np.ones(n, dtype=np.int32),
+        "is_edge_projected": rng.random(n) < 0.1,
     }
     return csv_rows, entries
 

@@ -10,7 +10,7 @@ authoritative description is ``docs/data-contracts/contact-depth-field.md``
 Two artifacts:
 
 1. **Per block**, ``<block>_contact_depth_field_interpolated_pca-xyz.parquet``,
-   schema ``contact_depth_field_interpolated`` version ``3``
+   schema ``contact_depth_field_interpolated`` version ``4``
    (:data:`BLOCK_COLUMN_DTYPES`, exact names, order and dtypes)::
 
        row              int32    0-based positional row of the block CSV
@@ -21,17 +21,23 @@ Two artifacts:
        is_measured      bool     True on anchor (Kinect-frame) rows
        touch_id         int32    the stage CSV's ``in_valid_touch`` on that row:
                                  the validated touch it belongs to, 0 = none
+       is_edge_projected bool    True when the contact point was projected onto the
+                                 scan's edge (the contact lay beyond the scanned
+                                 surface); such a point is a contact point like any
+                                 other for this pipeline (decision 2026-12-08)
 
    Sorted by ``row``. Measured rows are the measured sidecar's rows verbatim,
    duplicates of ``(row, vertex_id)`` included; filled rows hold one entry per
    distinct ``(row, vertex_id)``. A CSV row with no entry has **no contact** (a
    gap left empty, or outside the nerve-recorded span); it is not missing data.
    Version 2 is the producer's output before its Decision 54 (no ``touch_id``, and
-   gaps filled across touch boundaries); it is refused with a message to recompute.
+   gaps filled across touch boundaries) and version 3 is the one before the edge
+   projection (no ``is_edge_projected``); both are refused with a message to recompute.
 
 2. **Per session**, ``<session>_semicontrolled_aggregated_contact_depth_field_interpolated.parquet``,
-   schema ``contact_depth_field_interpolated_session`` version ``2`` (version 1:
-   before Decision 54, no ``touch_id``; refused, with a message to recompute): the block
+   schema ``contact_depth_field_interpolated_session`` version ``3`` (version 1:
+   before Decision 54, no ``touch_id``; version 2: before the edge projection, no
+   ``is_edge_projected``; both refused, with a message to recompute): the block
    tables concatenated in block order, ``row`` kept per block, plus
    ``source_block_file`` and ``block_order_id`` (a string such as ``"04"``).
 
@@ -98,22 +104,23 @@ __all__ = [
 ]
 
 BLOCK_SCHEMA = "contact_depth_field_interpolated"
-BLOCK_SCHEMA_VERSION = "3"
+BLOCK_SCHEMA_VERSION = "4"
 # Version 1 of the same schema name is the standalone tool's output (per-vertex
 # aggregated anchors, its own morph); it is refused, as the producer refuses it.
 SUPPORTED_BLOCK_SCHEMA_VERSIONS = frozenset({BLOCK_SCHEMA_VERSION})
 SESSION_SCHEMA = "contact_depth_field_interpolated_session"
-SESSION_SCHEMA_VERSION = "2"
+SESSION_SCHEMA_VERSION = "3"
 SUPPORTED_SESSION_SCHEMA_VERSIONS = frozenset({SESSION_SCHEMA_VERSION})
 # The producer's own earlier outputs, from before its Decision 54 (touch_id column,
 # gaps filled within one validated touch only). Refused with a message to
 # recompute, never read. Block version 1 is the standalone tool's, refused above.
-OUTDATED_BLOCK_SCHEMA_VERSIONS = frozenset({"2"})
-OUTDATED_SESSION_SCHEMA_VERSIONS = frozenset({"1"})
+OUTDATED_BLOCK_SCHEMA_VERSIONS = frozenset({"2", "3"})
+OUTDATED_SESSION_SCHEMA_VERSIONS = frozenset({"1", "2"})
 RECOMPUTE_HINT = (
-    "it was written before the producer's Decision 54 (no touch_id column; gaps "
-    "filled across touch boundaries). Recompute it in the parent repository: rerun "
-    "interpolate_contacts_on_forearm with force_processing: true, then aggregate_session"
+    "it was written before the producer's edge projection (version 3 and older: no "
+    "is_edge_projected column) or before its Decision 54 (version 2 and older: no touch_id "
+    "column; gaps filled across touch boundaries). Recompute it in the parent repository: "
+    "rerun interpolate_contacts_on_forearm with force_processing: true, then aggregate_session"
 )
 
 UNITS = "mm"
@@ -150,6 +157,7 @@ BLOCK_COLUMN_DTYPES: Dict[str, np.dtype] = {
     "vertex_id": np.dtype(np.int32),
     "is_measured": np.dtype(bool),
     "touch_id": np.dtype(np.int32),
+    "is_edge_projected": np.dtype(bool),
 }
 BLOCK_ARROW_SCHEMA = pa.schema([
     pa.field(ROW_COL, pa.int32()),
@@ -161,6 +169,7 @@ BLOCK_ARROW_SCHEMA = pa.schema([
     pa.field("vertex_id", pa.int32()),
     pa.field("is_measured", pa.bool_()),
     pa.field("touch_id", pa.int32()),
+    pa.field("is_edge_projected", pa.bool_()),
 ])
 SESSION_COLUMNS: Tuple[str, ...] = tuple(BLOCK_COLUMN_DTYPES) + (
     SOURCE_BLOCK_FILE_COL, BLOCK_ORDER_ID_COL,

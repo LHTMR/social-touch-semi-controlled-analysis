@@ -77,6 +77,7 @@ from analysis.receptive_field_mapping.data.touch_playback_data import (
     TouchEvent,
     open_playback_stream,
 )
+from analysis.pipeline.session_input_variant import blocks_stage_dir_for_session
 from analysis.pipeline.shared_constants import (
     SINGLE_TOUCH_RF_ESTIMATOR,
     SINGLE_TOUCH_RF_STATISTICS,
@@ -708,12 +709,13 @@ def run_single_touch_rf_mapping(
         # DAG resolved the aggregated session CSV from, and the same one
         # ``resolve_forearm_ply`` is given above. The stage subdirectory under it comes
         # from config; nothing here is composed from repo knowledge of the layout.
-        depth_blocks_dir = csv_path.parent / blocks_stage_dir
+        session_blocks_stage_dir = blocks_stage_dir_for_session(session_id, blocks_stage_dir)
+        depth_blocks_dir = csv_path.parent / session_blocks_stage_dir
         if not depth_blocks_dir.is_dir():
             raise ValueError(
                 f"[Single-Touch RF] {session_id}: contact-depth-field blocks directory "
                 f"not found: {depth_blocks_dir} (session merged root "
-                f"{csv_path.parent}, {_BLOCKS_STAGE_DIR_KEY}={blocks_stage_dir!r})."
+                f"{csv_path.parent}, {_BLOCKS_STAGE_DIR_KEY}={session_blocks_stage_dir!r})."
             )
 
         # --- Open the session as a block stream (CSV + forearm; no depth field yet) ---

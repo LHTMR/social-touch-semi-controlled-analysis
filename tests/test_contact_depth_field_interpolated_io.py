@@ -76,7 +76,7 @@ class TestBlockMetadata:
     def test_valid_metadata_reads_without_rows(self, tmp_path):
         meta = read_block_metadata(_block(tmp_path))
         assert meta["coordinate_space"] == "rf_centered"
-        assert meta["schema_version"] == "3"
+        assert meta["schema_version"] == "4"
 
     @pytest.mark.parametrize("space", ["rf_centered", "pca_calibrated"])
     def test_both_documented_spaces_are_accepted(self, tmp_path, space):
@@ -89,6 +89,7 @@ class TestBlockMetadata:
             ("schema", "contact_depth_field", "schema"),
             ("schema_version", "1", "refusing to decode"),
             ("schema_version", "2", "outdated.*Recompute"),
+            ("schema_version", "3", "outdated.*Recompute"),
             ("units", "m", "units"),
             ("sign_convention", "positive_is_penetrating", "sign_convention"),
             ("coordinate_space", "kinect_space_1", "coordinate_space"),
@@ -145,7 +146,15 @@ class TestBlockSchema:
         with pytest.raises(InterpolatedDepthFieldError, match="negative touch_id"):
             read_block_rows(path, [0], ["row", "touch_id"])
 
-    def test_pre_decision_54_table_without_touch_id_raises(self, tmp_path):
+    def test_edge_projected_flag_is_read_as_bool(self, tmp_path):
+        path = write_block_parquet(
+            tmp_path / BLOCK_PARQUET, entries([0, 1], [1, 2], edge_projected=[False, True])
+        )
+        data, _ = read_block_rows(path, [0, 1], ["row", "is_edge_projected"])
+        assert data["is_edge_projected"].dtype == bool
+        assert data["is_edge_projected"].tolist() == [False, True]
+
+    def test_table_without_is_edge_projected_raises(self, tmp_path):
         schema = pa.schema(list(io.BLOCK_ARROW_SCHEMA)[:-1])
         path = write_block_parquet(tmp_path / BLOCK_PARQUET, entries([0], [1]), schema=schema)
         with pytest.raises(InterpolatedDepthFieldError, match="not exactly"):
@@ -241,12 +250,13 @@ class TestSessionTable:
             read_session_rows(self._session(tmp_path), "4", [1], ["row"])
 
     def test_wrong_session_schema_version_raises(self, tmp_path):
-        path = self._session(tmp_path, metadata=session_metadata(["02", "04"], schema_version="3"))
+        path = self._session(tmp_path, metadata=session_metadata(["02", "04"], schema_version="4"))
         with pytest.raises(InterpolatedDepthFieldError, match="refusing to decode"):
             read_session_metadata(path)
 
-    def test_outdated_session_schema_version_asks_for_a_recompute(self, tmp_path):
-        path = self._session(tmp_path, metadata=session_metadata(["02", "04"], schema_version="1"))
+    @pytest.mark.parametrize("version", ["1", "2"])
+    def test_outdated_session_schema_version_asks_for_a_recompute(self, tmp_path, version):
+        path = self._session(tmp_path, metadata=session_metadata(["02", "04"], schema_version=version))
         with pytest.raises(InterpolatedDepthFieldError, match="outdated.*Recompute"):
             read_session_metadata(path)
 

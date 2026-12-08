@@ -111,7 +111,8 @@ def resolve_forearm_ply(session_dir: Path, session_id: str) -> Optional[Path]:
     the same space to avoid misalignment.  Returns ``None`` if the
     RF-centered PLY does not exist.
     """
-    rf_centered = session_dir / f'{session_id}_forearm.ply'
+    from analysis.pipeline.session_input_variant import forearm_ply_name_for_session
+    rf_centered = session_dir / forearm_ply_name_for_session(session_id)
     if rf_centered.exists():
         return rf_centered
 
