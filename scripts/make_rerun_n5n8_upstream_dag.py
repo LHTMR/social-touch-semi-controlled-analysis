@@ -42,10 +42,8 @@ def main() -> None:
     for n, t in doc["tasks"].items():
         t["enabled"] = n in PART2
         t["depends_on"] = [d for d in (t.get("depends_on") or []) if d in PART2]
-    with DST2.open("w", encoding="utf-8", newline="
-") as f:
-        f.write(HEADER + "# Part 2: only " + ", ".join(PART2) + " (resume after the first run stopped there).
-")
+    with DST2.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(HEADER + "# Part 2: only " + ", ".join(PART2) + " (resume after the first run stopped there).\n")
         y.dump(doc, f)
     print("wrote", DST2)
 
