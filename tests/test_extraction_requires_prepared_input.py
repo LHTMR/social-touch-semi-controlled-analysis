@@ -94,3 +94,17 @@ def test_series_preferred_over_prepared(tmp_path):
     _touch_df(10.0).to_csv(series_dir / f"{_SESSION}_series_augmented.csv", index=False)
     summary = _run(raw, tmp_path, series_dir, prep_dir)
     assert sorted(summary["contact_depth_max"]) == [13.0, 14.0]
+
+
+def test_edge_projected_flag_is_no_feature_and_range_does_not_fail(tmp_path):
+    """The bool provenance flag contact_points_is_edge_projected is excluded explicitly; range (max - min) over every feature must not hit a boolean subtract."""
+    raw, series_dir, prep_dir = _layout(tmp_path)
+    df = _touch_df(0.0)
+    df["contact_points_is_edge_projected"] = [False, True, False, False]
+    df.to_csv(prep_dir / f"{_SESSION}_prepared.csv", index=False)
+    out = tmp_path / "out"
+    result = run_feature_extraction(input_items=[(raw, tmp_path)], features={"range": {"enabled": True}, "skewness": {"enabled": True}},
+                                    output_dir=out, force=True, series_dir=series_dir, preparation_dir=prep_dir)
+    summary = pd.read_csv(result["range"][0])
+    assert "contact_depth_range" in summary.columns
+    assert not [c for c in summary.columns if "edge_projected" in c]
