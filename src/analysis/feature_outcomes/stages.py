@@ -82,8 +82,15 @@ def run_table(cfg_path: str | Path, database_path: Path, workers: int, force: bo
 
 # ---------------------------------------------------------------- stage: global receptive field (small / large contact)
 def global_rf_key(cfg: FeatureOutcomesConfig, steps: StepConfigs) -> str:
+    declared = _large_start_uncovered(cfg)
+    extra = {"large_start_uncovered": declared} if declared else {}      # absent when empty, so the keys of finished runs without a declaration stay the same
     return key_of("spatial_build_global_rf", config=sub_text(cfg, "global_rf", "groups_maps", "groups_search"), units=list(cfg.scope.units),
-                  tables=IM.single_touch_table_files(steps))
+                  tables=IM.single_touch_table_files(steps), **extra)
+
+
+def _large_start_uncovered(cfg: FeatureOutcomesConfig) -> dict[str, str]:
+    """unit -> reason, the declared units of this run whose large-contact half has no outline because its start cell has no value under the coverage rule."""
+    return {d.unit: d.reason for d in cfg.expected.large_start_uncovered_units if d.unit in cfg.scope.units}
 
 
 def _half_row(unit: str, h) -> dict:
@@ -103,7 +110,8 @@ def run_global_rf(cfg_path: str | Path, database_path: Path, workers: int, force
         return folders.global_rf
     t0 = time.time()
     units = list(cfg.scope.units)
-    rfs = GST.build_unit_rfs(steps.global_rf, units, workers, initializer=partial(_init_idle_memo, cfg.compute.idle_priority))
+    rfs = GST.build_unit_rfs(steps.global_rf, units, workers, initializer=partial(_init_idle_memo, cfg.compute.idle_priority),
+                         large_start_uncovered=_large_start_uncovered(cfg))
     rows = []
     for ur in rfs:
         neuron, contact = split_unit(ur.unit)

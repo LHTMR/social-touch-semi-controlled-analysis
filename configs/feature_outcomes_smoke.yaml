@@ -69,6 +69,9 @@ expected:
   # checks this list against the units that really have no small-contact outline, in both directions.
   no_small_outline_units:
     - {unit: "ST16-03 tap", reason: "25 small single touches, below min_single_touches 30: no small-contact outline"}
+  # Units whose large-contact half has no outline because its start cell (centre of the small-contact core) has no map value under the coverage rule. Declared, never guessed: the stage raises for an
+  # undeclared unit in that state and for a declared unit that is not in it. Empty: none.
+  large_start_uncovered_units: []
   outline_free_outcomes: [own__max_iff_raw_hz]
   # Equation fits that are NOT made (unit, outcome column, reason). Empty: all 22 units x 7 outcomes are fitted.
   excluded_fits: []
