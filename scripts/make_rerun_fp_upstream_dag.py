@@ -13,6 +13,11 @@ from ruamel.yaml import YAML
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "configs" / "analyse_workflow_processing_dag.yaml"
 DST = ROOT / "configs" / "analyse_workflow_processing_rerun_fp_upstream.yaml"
+DST2 = ROOT / "configs" / "analyse_workflow_processing_rerun_fp_upstream_part2.yaml"
+# Part 2 (resume after the first run finished prepare, map_single_touch, compute_series and stimulus_extract_features and stopped at the SLIM UV of one session): the SLIM UV node
+# (force_processing false, so the sessions written in part 1 are kept, the stale one is recomputed), the response fields and the five boundary methods.
+PART2 = ["spatial_precompute_slim_uv", "spatial_build_response_fields", "spatial_extract_boundary__radial", "spatial_extract_boundary__gradient",
+         "spatial_extract_boundary__inflection", "spatial_extract_boundary__nested_levels", "spatial_extract_boundary__area_curve"]
 RUN = ["touch_prepare_sessions", "spatial_map_single_touch", "touch_compute_series", "spatial_precompute_slim_uv", "spatial_build_response_fields",
        "spatial_extract_boundary__radial", "spatial_extract_boundary__gradient", "spatial_extract_boundary__inflection", "spatial_extract_boundary__nested_levels",
        "spatial_extract_boundary__area_curve", "stimulus_extract_features"]
@@ -22,33 +27,38 @@ HEADER = ("# Frame-placement rerun, upstream part (2026-12-07): every node that 
           "# Outputs go to the unsuffixed 4_analysed folders; the old ones are copied to *_pre_frame_placement_2026-12-07 first (rerun DECISIONS log).\n")
 
 
-def main() -> None:
+def build(run: list[str], dst: Path, unforced: tuple[str, ...] = ()) -> None:
     y = YAML(typ="rt")
     y.preserve_quotes = True
     y.width = 4096
     doc = y.load(SRC.read_text(encoding="utf-8"))
     tasks = doc["tasks"]
-    for n in RUN:
+    for n in run:
         if n not in tasks:
             raise ValueError(f"node {n} not in {SRC.name}")
     for name, t in tasks.items():
-        if name in RUN:
+        if name in run:
             t["enabled"] = True
             t["bypass"] = False
             opts = t["options"]
             if "force_processing" not in opts:
                 raise ValueError(f"{name}: no force_processing option")
-            opts["force_processing"] = True
+            opts["force_processing"] = name not in unforced
             if "interactive" in opts:
                 opts["interactive"] = False
-            t["depends_on"] = [d for d in (t.get("depends_on") or []) if d in RUN]
+            t["depends_on"] = [d for d in (t.get("depends_on") or []) if d in run]
         else:
             t["enabled"] = False
-            t["depends_on"] = [d for d in (t.get("depends_on") or []) if d in RUN]
-    with DST.open("w", encoding="utf-8", newline="\n") as f:
+            t["depends_on"] = [d for d in (t.get("depends_on") or []) if d in run]
+    with dst.open("w", encoding="utf-8", newline="\n") as f:
         f.write(HEADER)
         y.dump(doc, f)
-    print("wrote", DST)
+    print("wrote", dst)
+
+
+def main() -> None:
+    build(RUN, DST)
+    build(PART2, DST2, unforced=("spatial_precompute_slim_uv",))
 
 
 if __name__ == "__main__":
