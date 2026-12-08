@@ -13,7 +13,7 @@ from ruamel.yaml import YAML
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "configs" / "analyse_workflow_processing_dag.yaml"
 DST = ROOT / "configs" / "analyse_workflow_processing_rerun_fp_upstream.yaml"
-RUN = ["touch_summarize_blocks", "touch_prepare_sessions", "spatial_map_single_touch", "touch_compute_series", "spatial_precompute_slim_uv", "spatial_build_response_fields",
+RUN = ["touch_prepare_sessions", "spatial_map_single_touch", "touch_compute_series", "spatial_precompute_slim_uv", "spatial_build_response_fields",
        "spatial_extract_boundary__radial", "spatial_extract_boundary__gradient", "spatial_extract_boundary__inflection", "spatial_extract_boundary__nested_levels",
        "spatial_extract_boundary__area_curve", "stimulus_extract_features"]
 HEADER = ("# Frame-placement rerun, upstream part (2026-12-07): every node that reads the merged data (3_merged_frame_placement via the kinect configs) and that the groups-of-5 chain needs,\n"
