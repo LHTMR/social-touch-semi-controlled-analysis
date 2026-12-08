@@ -236,6 +236,18 @@ def test_preparation_stage_honours_option(tmp_path, cfg, expect_on):
     assert bool(prepared["contact_depth"].iloc[4:6].isna().all()) is expect_on
 
 
+def test_gesture_summary_keeps_the_rows_of_sessions_a_subset_run_did_not_touch(tmp_path):
+    src = _write_session(tmp_path, _session())
+    other = tmp_path / "3_merged" / "2022-06-17_ST16-05" / "2022-06-17_ST16-05_semicontrolled_aggregated_session.csv"
+    other.parent.mkdir(parents=True)
+    _session().to_csv(other, index=False)
+    prep = tmp_path / "prep"
+    run_preparation([(src, tmp_path), (other, tmp_path)], {}, prep, force=True)
+    run_preparation([(src, tmp_path)], {}, prep, force=True)
+    summary = pd.read_csv(prep / "gesture_type_summary.csv")
+    assert summary["session_id"].tolist() == ["2022-06-15_ST14-02", "2022-06-17_ST16-05"]
+
+
 def test_preparation_stage_rejects_non_bool_option(tmp_path):
     src = _write_session(tmp_path, _session())
     with pytest.raises(ValueError, match="must be a bool"):
