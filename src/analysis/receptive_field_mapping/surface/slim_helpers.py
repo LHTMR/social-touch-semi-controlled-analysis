@@ -195,22 +195,30 @@ def _triangle_area2(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
     ) * (c[..., 0] - a[..., 0])
 
 
+_EAR_CLIP_MAX_NODES: int = 200_000
+"""Most ear choices the backtracking ear clipper may try for one hole loop before it raises."""
+
+
 def _ear_clip(pts2d: np.ndarray, min_area2: float) -> list[list[int]]:
     """Triangulate a simple CCW polygon by ear clipping, without new vertices.
 
     An ear is accepted only when its doubled area exceeds *min_area2* and no
     other remaining polygon vertex lies inside or on it, so collinear runs of
     boundary vertices never produce zero-area triangles. Among the valid ears
-    the best-shaped one (``4 * sqrt(3) * area / sum(edge^2)``) is clipped first.
+    the best-shaped one (``4 * sqrt(3) * area / sum(edge^2)``, earliest vertex on a tie) is
+    clipped first. When that choice leaves the remaining polygon without a valid ear, or with
+    a degenerate last triangle (a collinear run left for the end), the clipper backtracks to
+    the next-best ear (depth first), so a triangulation without degenerate triangles is found
+    whenever one exists and the result is the greedy one whenever the greedy order succeeds.
 
-    Raises ValueError when no valid ear exists (self-intersecting projection).
+    Raises ValueError when no triangulation without degenerate triangles exists, or when more
+    than ``_EAR_CLIP_MAX_NODES`` ear choices were tried (self-intersecting projection).
     """
-    remaining = list(range(len(pts2d)))
-    faces: list[list[int]] = []
-    while len(remaining) > 3:
-        n = len(remaining)
-        rem = np.asarray(remaining)
-        best_q, best_k = -1.0, -1
+    nodes = [0]
+
+    def ears(rem: np.ndarray) -> list[tuple[float, int]]:
+        n = len(rem)
+        found: list[tuple[float, int]] = []
         for k in range(n):
             a, b, c = pts2d[rem[k - 1]], pts2d[rem[k]], pts2d[rem[(k + 1) % n]]
             area2 = float(_triangle_area2(a, b, c))
@@ -226,26 +234,36 @@ def _ear_clip(pts2d: np.ndarray, min_area2: float) -> list[list[int]]:
             if np.any(inside):
                 continue
             sq = float(np.sum((b - a) ** 2) + np.sum((c - b) ** 2) + np.sum((a - c) ** 2))
-            q = 2.0 * np.sqrt(3.0) * area2 / sq
-            if q > best_q:
-                best_q, best_k = q, k
-        if best_k < 0:
-            raise ValueError(
-                f"Hole filling: no non-degenerate ear among {n} remaining boundary "
-                "vertices — the hole loop projected to its maximum-area plane is "
-                "self-intersecting or degenerate."
-            )
-        faces.append([
-            int(rem[best_k - 1]), int(rem[best_k]), int(rem[(best_k + 1) % n]),
-        ])
-        del remaining[best_k]
-    a, b, c = (pts2d[i] for i in remaining)
-    if float(_triangle_area2(a, b, c)) <= min_area2:
+            found.append((2.0 * np.sqrt(3.0) * area2 / sq, k))
+        found.sort(key=lambda t: (-t[0], t[1]))
+        return found
+
+    def clip(rem: np.ndarray) -> list[list[int]] | None:
+        if len(rem) == 3:
+            a, b, c = (pts2d[i] for i in rem)
+            if float(_triangle_area2(a, b, c)) <= min_area2:
+                return None
+            return [[int(i) for i in rem]]
+        n = len(rem)
+        for _, k in ears(rem):
+            nodes[0] += 1
+            if nodes[0] > _EAR_CLIP_MAX_NODES:
+                raise ValueError(
+                    f"Hole filling: more than {_EAR_CLIP_MAX_NODES} ear choices tried on a loop of "
+                    f"{len(pts2d)} boundary vertices without finding a triangulation without degenerate "
+                    "triangles — the loop projected to its maximum-area plane is self-intersecting or degenerate."
+                )
+            rest = clip(np.delete(rem, k))
+            if rest is not None:
+                return [[int(rem[k - 1]), int(rem[k]), int(rem[(k + 1) % n])]] + rest
+        return None
+
+    faces = clip(np.arange(len(pts2d)))
+    if faces is None:
         raise ValueError(
-            "Hole filling: last ear of the hole loop is degenerate — the loop "
-            "projected to its maximum-area plane is self-intersecting or degenerate."
+            "Hole filling: no triangulation without degenerate triangles exists for the hole loop — "
+            "the loop projected to its maximum-area plane is self-intersecting or degenerate."
         )
-    faces.append([int(i) for i in remaining])
     return faces
 
 
