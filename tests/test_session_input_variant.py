@@ -11,7 +11,7 @@ from analysis.receptive_field_mapping.data.interpolated_contacts import depth_bl
 from analysis.receptive_field_mapping.data.rf_data_loader import resolve_forearm_ply
 
 ALIGNED = "2022-06-14_ST13-03"      # declared
-PLAIN = "2022-06-17_ST16-05"        # not declared
+PLAIN = "2022-01-01_ST99-99"        # not declared (a made-up session: all 11 real sessions are declared in the final run)
 TOKEN = "manually-aligned"
 
 
@@ -21,8 +21,10 @@ def _csv(d: Path, sid: str, token: bool) -> Path:
     return d / name
 
 
-def test_declared_sessions_are_the_two_final_ones():
-    assert siv.is_manually_aligned("2022-06-22_ST18-04") and siv.is_manually_aligned(ALIGNED)
+def test_all_eleven_sessions_are_declared_and_a_made_up_one_is_not():
+    sessions = ["2022-06-14_ST13-01", "2022-06-14_ST13-02", "2022-06-14_ST13-03", "2022-06-15_ST14-01", "2022-06-15_ST14-02", "2022-06-15_ST14-04",
+                "2022-06-17_ST16-02", "2022-06-17_ST16-03", "2022-06-17_ST16-05", "2022-06-22_ST18-01", "2022-06-22_ST18-04"]
+    assert all(siv.is_manually_aligned(s) for s in sessions) and siv.is_manually_aligned(ALIGNED)
     assert not siv.is_manually_aligned(PLAIN)
 
 

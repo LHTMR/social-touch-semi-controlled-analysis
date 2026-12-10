@@ -25,7 +25,7 @@ from analysis.receptive_field_mapping.data.contact_depth_field_interpolated_io i
     SESSION_ARROW_SCHEMA,
 )
 
-SESSION = "2022-06-15_ST14-02"
+SESSION = "2022-01-01_ST99-99"   # a made-up session: every real session is declared as manually aligned (configs/session_input_variants.yaml), the fixtures write the plain file names
 BLOCK_ID = "04"
 BLOCK_CSV = f"{SESSION}_semicontrolled_block-order-{BLOCK_ID}_merged_data_pca-xyz.csv"
 BLOCK_PARQUET = (
