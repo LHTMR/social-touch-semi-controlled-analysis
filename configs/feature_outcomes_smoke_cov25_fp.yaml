@@ -1,4 +1,4 @@
-# Frame-placement rerun smoke (2026-12-07): 3 units on 3_merged_frame_placement, folders suffixed _smoke_fp.
+# Frame-placement rerun smoke (2026-12-07): 3 units on 3_merged, folders suffixed _smoke_fp.
 # Smoke run of the 25 % coverage chain (3 units), folders suffixed _smoke_cov25 (the older _smoke folders hold sealed finished outputs that a rerun cannot replace).
 # Used only by configs/analyse_workflow_processing_cov25_smoke.yaml; worker cap 2 (decision 2026-11-23).
 # Run settings of the groups-of-5 feature-outcome chain (single-touch table -> global RF -> groups -> group maps -> outcomes -> equation fits -> chance test -> tables -> verify -> page).

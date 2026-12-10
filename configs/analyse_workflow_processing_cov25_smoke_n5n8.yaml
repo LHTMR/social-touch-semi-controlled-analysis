@@ -1,5 +1,5 @@
 # N5 / N8 rerun smoke DAG (2026-12-08): one N8 unit, folders _smoke_n5n8, 2 workers.
-# Frame-placement rerun (2026-12-07): groups-of-5 chain on 3_merged_frame_placement, folders _cov25_fp (configs/feature_outcomes_smoke_n5n8.yaml).
+# Frame-placement rerun (2026-12-07): groups-of-5 chain on 3_merged, folders _cov25_fp (configs/feature_outcomes_smoke_n5n8.yaml).
 # 25 % coverage run (decision 2026-11-23): single-touch table, global RF (25 % rule), inputs manifest, group search, group maps and group outcomes, on all 22 units, folders suffixed _cov25 (configs/feature_outcomes_smoke_n5n8.yaml). Equation fits, chance test, collect, verify and report are NOT in this DAG.
 # Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25.yaml
 

@@ -1,4 +1,4 @@
-# Frame-placement rerun (2026-12-07): same settings as feature_outcomes_cov25.yaml, input = 3_merged_frame_placement (via the kinect configs), every output folder suffixed _cov25_fp so the _cov25 results stay untouched. Expected group counts are updated after the run if the new data legitimately change them (see the rerun DECISIONS log).
+# Frame-placement rerun (2026-12-07): same settings as feature_outcomes_cov25.yaml, input = 3_merged (via the kinect configs), every output folder suffixed _cov25_fp so the _cov25 results stay untouched. Expected group counts are updated after the run if the new data legitimately change them (see the rerun DECISIONS log).
 # 25 % coverage run of the groups-of-5 chain (decision 2026-11-23): the same settings as feature_outcomes.yaml, every output folder suffixed _cov25 so the stored 2026-11-21 results
 # (0 %, no rule, folders without suffix) stay untouched and both can be compared side by side. Used only by configs/analyse_workflow_processing_cov25.yaml (stages up to the group outcomes).
 # The coverage share itself is coverage.half_share_pct in global_rf.yaml (25).
