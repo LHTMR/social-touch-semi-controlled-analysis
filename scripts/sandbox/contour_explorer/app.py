@@ -50,6 +50,7 @@ from __future__ import annotations
 import sys
 import warnings
 from pathlib import Path
+from analysis.pipeline.data_root_paths import project_data_root
 
 import numpy as np
 
@@ -253,10 +254,7 @@ class PreprocessingExplorer(QMainWindow):
 
 def run() -> None:
     # ----------------------- HARDCODED INPUT (edit me) -----------------------
-    DATABASE_PATH = Path(
-        "../"
-        "semi-controlled"
-    )
+    DATABASE_PATH = project_data_root()
     DATA_ROOT = analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean"
     # (dropdown label, NPZ path relative to DATA_ROOT) — navigate these in the GUI.
     SESSIONS = [

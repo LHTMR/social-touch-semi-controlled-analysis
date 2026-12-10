@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_data_root_setting, resolve_under_data_root
 from typing import Mapping, Sequence
 
 from ruamel.yaml import YAML
@@ -716,9 +717,9 @@ class RFDriverConfig:
         mapping = _require_mapping(mapping, where)
         _require_exact_keys(mapping, cls._KEYS, where)
 
-        data_root = Path(_require_str(mapping["data_root"], f"{where}.data_root"))
+        data_root = resolve_data_root_setting(_require_str(mapping["data_root"], f"{where}.data_root"))
         if not data_root.is_absolute():
-            raise ValueError(f"{where}.data_root must be an absolute path, got {data_root}.")
+            raise ValueError(f"{where}.data_root must resolve to an absolute path, got {data_root}.")
 
         def under_root(key: str) -> Path:
             path = Path(_require_str(mapping[key], f"{where}.{key}"))

@@ -24,6 +24,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 import matplotlib.tri as mtri
 import numpy as np
@@ -729,9 +730,9 @@ def run_spatial_tuning(
         raise ValueError(
             "run_spatial_tuning: 'neuron_summary_xlsx' is not set in the task options. "
             "Set configs/analyse_workflow_processing_dag.yaml parameters.neuron_summary_xlsx "
-            "to the path of MNG-DataSummary.xlsx (absolute, or relative to the database root)."
+            "to the path of MNG-DataSummary.xlsx (absolute, or relative to the project data root)."
         )
-    xlsx_path = Path(neuron_summary_xlsx_str)
+    xlsx_path = resolve_under_data_root(neuron_summary_xlsx_str)
 
     sentinel = output_base_dir / "spatial_tuning_sentinel.json"
     if sentinel.exists() and not force_processing:

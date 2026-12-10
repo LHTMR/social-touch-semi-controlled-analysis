@@ -10,6 +10,7 @@ import pickle
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 from ruamel.yaml import YAML
 
@@ -39,7 +40,7 @@ def compare_sources(from_table: str | None, from_sessions: Sequence[str]) -> str
 def _read_sources(config_path: Path) -> tuple[Mapping[str, str], Path]:
     with open(config_path, encoding="utf-8") as handle:
         config = YAML(typ="safe").load(handle)
-    return parse_neuron_summary_xlsx(Path(config["neuron_summary_xlsx"])), Path(config["session_pickles_dir"])
+    return parse_neuron_summary_xlsx(resolve_under_data_root(config["neuron_summary_xlsx"])), resolve_under_data_root(config["session_pickles_dir"])
 
 
 @lru_cache(maxsize=32)

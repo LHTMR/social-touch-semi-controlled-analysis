@@ -19,6 +19,7 @@ import logging
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Literal
 
 import numpy as np
@@ -293,7 +294,7 @@ def run_stimulus_session_comparison(
 
         neuron_type_map: dict[str, str] | None = None
         if neuron_summary_xlsx is not None:
-            scheme = build_session_color_scheme(session_ids, Path(neuron_summary_xlsx))
+            scheme = build_session_color_scheme(session_ids, resolve_under_data_root(neuron_summary_xlsx))
             colors = scheme.session_color
             neuron_type_map = scheme.session_neuron_type
         else:

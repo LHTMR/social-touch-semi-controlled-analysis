@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_data_root_setting, resolve_under_data_root
 from typing import Any, Mapping
 
 from ruamel.yaml import YAML
@@ -92,7 +93,7 @@ def load_viewer_config(path: str | Path, cache_dir: str | Path) -> ViewerConfig:
     drawing = Drawing(line_offset_mm=float(offset), line_width_px=int(width), colormap=str(d["colormap"]), nan_colour=str(d["nan_colour"]),
                       colour_0=str(d["colour_0"]), colour_25=str(d["colour_25"]), colour_pressed=str(d["colour_pressed"]),
                       colour_reference_foot=str(d["colour_reference_foot"]), background=str(d["background"]))
-    return ViewerConfig(feature_outcomes_config=rel(raw["feature_outcomes_config"], "feature_outcomes_config"), data_root=Path(str(raw["data_root"])),
+    return ViewerConfig(feature_outcomes_config=rel(raw["feature_outcomes_config"], "feature_outcomes_config"), data_root=resolve_data_root_setting(str(raw["data_root"])),
                         cache_dir=Path(cache_dir), legacy_coverage_dir=rel(raw["legacy_coverage_dir"], "legacy_coverage_dir"),
                         coverage_percent=int(pct), source_25=source, global_rf_suffix=rf["global_rf_suffix"], outcomes_suffix=rf["outcomes_suffix"],
                         zone_firing_columns={z: str(zc[z]) for z in ZONES}, compute=limits_from_mapping(raw["compute"]), cpu_affinity_mask=int(mask), drawing=drawing)

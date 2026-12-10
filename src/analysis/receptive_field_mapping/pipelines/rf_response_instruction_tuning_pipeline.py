@@ -20,6 +20,7 @@ Output layout::
 
 import logging
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Mapping
 
 import numpy as np
@@ -396,11 +397,9 @@ def run_response_instruction_tuning(
             raise ValueError(
                 "run_response_instruction_tuning: 'neuron_summary_xlsx' is not set in the task options. "
                 "Set configs/analyse_workflow_processing_dag.yaml parameters.neuron_summary_xlsx "
-                "to the path of MNG-DataSummary.xlsx (absolute, or relative to the database root)."
+                "to the path of MNG-DataSummary.xlsx (absolute, or relative to the project data root)."
             )
-        xlsx_path = Path(neuron_summary_xlsx_str)
-        if not xlsx_path.is_absolute():
-            xlsx_path = database_path / xlsx_path
+        xlsx_path = resolve_under_data_root(neuron_summary_xlsx_str)
         if not xlsx_path.is_file():
             raise FileNotFoundError(
                 f"run_response_instruction_tuning: neuron_summary_xlsx not found: {xlsx_path}"

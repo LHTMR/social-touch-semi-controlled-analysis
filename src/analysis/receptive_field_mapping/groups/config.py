@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Any, Mapping
 
 from ruamel.yaml import YAML
@@ -90,7 +91,7 @@ def _parse_inputs(inp: Mapping[str, Any]) -> FrozenInputs:
                 raise ValueError(f"inputs.{key} must be a non-empty string")
         return FrozenInputs(
             table_source=source, reprocessed_neuron=inp["reprocessed_neuron"],
-            frozen_table_old=Path(inp["frozen_table_old"]), frozen_table_st1801=Path(inp["frozen_table_st1801"]),
+            frozen_table_old=resolve_under_data_root(inp["frozen_table_old"]), frozen_table_st1801=resolve_under_data_root(inp["frozen_table_st1801"]),
             expected_valid_old_table=_int(inp["expected_valid_old_table"], "inputs.expected_valid_old_table", 1),
             expected_valid_st1801={k: _int(st[k], f"inputs.expected_valid_st1801.{k}", 1) for k in ("tap", "stroke")},
             expected_units=_int(inp["expected_units"], "inputs.expected_units", 1),

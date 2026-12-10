@@ -64,6 +64,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from analysis.pipeline.data_root_paths import project_data_root
 
 import numpy as np
 
@@ -2089,10 +2090,7 @@ def main() -> None:
     ST14_02 = "2022-06-15_ST14-02/2022-06-15_ST14-02_population_response_fields.npz"
     ST14_04 = "2022-06-15_ST14-04/2022-06-15_ST14-04_population_response_fields.npz"
 
-    DATABASE_PATH = Path(
-        "../"
-        "semi-controlled"
-    )
+    DATABASE_PATH = project_data_root()
     NPZ_PATH = (
         analysed_dir(DATABASE_PATH, SPATIAL_EXTRACT_BOUNDARIES) / "iff_mean" / ST13_03
     )

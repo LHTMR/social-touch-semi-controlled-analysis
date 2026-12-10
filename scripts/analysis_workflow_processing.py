@@ -7,6 +7,7 @@ import logging
 import sys
 from multiprocessing import Queue, freeze_support
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from prefect import flow
@@ -885,7 +886,7 @@ def spatial_compare_boundaries_flow(
     if not input_items:
         return
 
-    xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
+    xlsx_path = resolve_under_data_root(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
         output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_BOUNDARIES) / f"iff_{metric}"
@@ -924,7 +925,7 @@ def spatial_compare_proximal_distal_flow(
     if not input_items:
         return
 
-    xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
+    xlsx_path = resolve_under_data_root(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
         output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_PROXIMAL_DISTAL) / f"iff_{metric}"
@@ -963,7 +964,7 @@ def spatial_compare_tap_stroke_flow(
     if not input_items:
         return
 
-    xlsx_path = Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
+    xlsx_path = resolve_under_data_root(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None
     metrics = ["mean", "max"] if iff_metric == "both" else [iff_metric]
     for metric in metrics:
         output_dir = analysed_dir(input_items[0][1], SPATIAL_COMPARE_TAP_STROKE) / f"iff_{metric}"
@@ -1457,7 +1458,7 @@ def stimulus_compare_sessions_flow(
         output_dir=output_dir,
         plot_type=plot_type,
         force_processing=force_processing,
-        neuron_summary_xlsx=Path(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None,
+        neuron_summary_xlsx=resolve_under_data_root(neuron_summary_xlsx) if neuron_summary_xlsx is not None else None,
     )
 
 

@@ -6,7 +6,7 @@ parameters:
   # Paths are relative to configs/kinect_configs/.
   kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
   # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
-  # to the database root (e.g. "03_metadata/MNG-DataSummary.xlsx").
+  # to the project data root (e.g. "../../03_metadata/MNG-DataSummary.xlsx").
   # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
   neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
 
