@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -24,7 +25,7 @@ from analysis.receptive_field_mapping.gui.group_rf_3d_viewer.window import Group
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "group_rf_3d_viewer.yaml"
 UNIT = "ST16-05 stroke"
-CACHE = Path("../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/viewer_cache")
+CACHE = resolve_under_data_root("../../../../../GitHub/touch_projects/figure_review_2026-10-05/groups_of_5_port_vs_2026-11-19/viewer_cache")
 
 
 @pytest.fixture(scope="module")

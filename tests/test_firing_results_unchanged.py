@@ -7,15 +7,13 @@ now lives in configs/legacy/, where the velocity guard refuses it, so a refit is
 from __future__ import annotations
 
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 import pytest
 
 from analysis.touch_response_curves.touch_table import sha256_of_file
 
-DELIVERED = Path(
-    ""
-    "4_analysed - backup - 2026-11-04/4_cross/10_touch_response_curves_valid"
-)
+DELIVERED = resolve_under_data_root("4_analysed - backup - 2026-11-04/4_cross/10_touch_response_curves_valid")
 DELIVERED_SHA256 = {
     "curve_fits.parquet": "2e61b1a4a12bafad0115bebcc9a445a009f75f2d3b1a22ebbf87155d0d2daba8",
     "curve_summary.csv": "f285056e67024b4bf397eb89a823e3f0e5b9a65fd65ffe244d8096d709475653",

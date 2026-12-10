@@ -1,4 +1,4 @@
-"""No hard-coded sandbox path (plan phase 6b): the sandbox folder ../../../../../GitHub/touch_projects/figure_review_2026-10-05 and scratchpads must not be named
+"""No hard-coded sandbox path (plan phase 6b): the sandbox (figure review) folder and scratchpads must not be named
 anywhere that the production chain can reach.
 
 Scanned: every .py file under src/, every .yaml / .yml / .json file under configs/ except configs/legacy/ (pinned legacy configs and retired baseline configs may

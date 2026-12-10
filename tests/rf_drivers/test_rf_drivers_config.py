@@ -120,7 +120,7 @@ def test_missing_and_unknown_keys_raise():
 
 
 @pytest.mark.parametrize("key,value,match", [
-    ("data_root", "relative/root", "absolute"),
+    ("data_root", "", "non-empty"),
     ("iff_metric", "median", "iff_metric"),
     ("expected_neuron_mode", "rate", "expected_neuron_mode"),
     ("expected_depth_weight_alpha", -1.0, ">= 0"),

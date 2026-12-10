@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 import numpy as np
 import pandas as pd
@@ -29,7 +30,7 @@ from analysis.touch_response_curves.group_scoring import (
 from analysis.touch_response_curves.group_table import overlap_matrix, parse_members
 
 SOLVER = SolverSettings(max_evaluations=1000, relative_tolerance=1e-6)
-REAL_GROUPS = Path(
+REAL_GROUPS = resolve_under_data_root(
     "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/"
     "moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/groups_outcomes.csv"
 )

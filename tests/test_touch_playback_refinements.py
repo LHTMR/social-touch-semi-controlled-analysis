@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from analysis.pipeline.data_root_paths import project_data_root
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -748,7 +749,7 @@ class TestSpace:
 # N6: the viewer's map equals the stored one
 # ----------------------------------------------------------------------
 
-_ROOT = Path(r".")
+_ROOT = project_data_root()
 _SID = "2022-06-15_ST14-04"
 _N6_NEEDS = [
     _ROOT / "4_analysed" / "0_foundation" / "20_compute_series" / f"{_SID}_series_augmented.csv",

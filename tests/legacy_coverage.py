@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import pickle
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Any, Mapping
 
 import numpy as np
@@ -71,7 +72,7 @@ def install() -> None:
 
 
 # ---------------------------------------------------------------- pinned legacy inputs (plan phase 6a)
-_SR = Path("../../../../../GitHub/touch_projects/figure_review_2026-10-05")
+_SR = resolve_under_data_root("../../../../../GitHub/touch_projects/figure_review_2026-10-05")
 LEGACY_RESULTS_DIR = _SR / "handoff_blueprint_code/scratchpad_dependencies_backup_2026-11-19/rfb/results"
 LEGACY_RESULTS_DIR_REPROCESSED = _SR / "port_reference_2026-11-19/run/maps/_rfb_results"       # ST18-01 on the reprocessed (cloth-free) scan
 LEGACY_BASIC_MAP_CACHE = _SR / "rf_boundary_methods_investigation/single_touch_vs_group/all_neurons/_cache"
