@@ -828,7 +828,6 @@ def save_boundary_outputs_npz(
         'forearm_V': forearm_V.astype(np.float64),
         'session_id': np.array(session_id, dtype=object),
         'neuron_mode': np.array(params.neuron_mode, dtype=object),
-        'min_overlap_pct': np.float64(prepared.min_overlap_pct),
         'gesture_types': np.array(list(prepared.results.keys()), dtype=object),
         'inflection_sigma': np.float64(inflection_sigma if inflection_sigma is not None else float('nan')),
         'flip_u': np.bool_(prepared.flip_u),
@@ -836,13 +835,12 @@ def save_boundary_outputs_npz(
     }
 
     for gtype in prepared.results.keys():
-        slim_heatmap, n_touches, threshold = prepared.results[gtype]
+        slim_heatmap, n_touches = prepared.results[gtype]
         grid_u, grid_v, grid_z = prepared.per_gesture_grids[gtype]
         data_dict[f'heatmap_{gtype}'] = slim_heatmap.astype(np.float64)
         data_dict[f'heatmap_pre_threshold_{gtype}'] = prepared.per_gesture_slim_raw[gtype].astype(np.float64)
         data_dict[f'unique_count_{gtype}'] = prepared.per_gesture_slim_unique_count[gtype].astype(np.int64)
         data_dict[f'n_touches_{gtype}'] = np.int64(n_touches)
-        data_dict[f'threshold_{gtype}'] = np.int64(threshold)
         data_dict[f'grid_u_{gtype}'] = grid_u.astype(np.float64)
         data_dict[f'grid_v_{gtype}'] = grid_v.astype(np.float64)
         data_dict[f'grid_z_{gtype}'] = grid_z.astype(np.float64)
@@ -860,7 +858,6 @@ def save_boundary_outputs_npz(
     # ---- Per-method boundary folders (one <method>/ tree per computed method) ----
     config_snapshot = {
         'neuron_mode': params.neuron_mode,
-        'min_overlap_pct': float(prepared.min_overlap_pct),
         'iff_metric': params.iff_metric,
         'inflection_sigma': (
             float(inflection_sigma) if inflection_sigma is not None else None

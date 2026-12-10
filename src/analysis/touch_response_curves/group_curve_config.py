@@ -22,6 +22,7 @@ from analysis.touch_response_curves.curve_description import BehaviourThresholds
 from analysis.touch_response_curves.curve_shapes import SolverSettings
 from analysis.touch_response_curves.group_simulation import SimulationSettings, SimulationStopRule
 from analysis.touch_response_curves.group_table import GroupTableExpectation, TouchColumns
+from analysis.touch_response_curves.retired_velocity import raise_if_retired_velocity
 from analysis.touch_response_curves.run_curves import ComputeSettings
 from analysis.touch_response_curves.run_group_curves import (
     GroupCurveColumns,
@@ -74,6 +75,7 @@ _DIMENSION_KEYS = ("key", "label", "unit", "range_decimals", "column", "touch_co
 
 def parse_group_curves_config(raw: Mapping) -> GroupCurvesConfig:
     """Return the settings of a plain-data config, or raise on a missing or unknown key."""
+    raise_if_retired_velocity(raw, "group curves config")
     _raise_unless_exact_keys(raw, _TOP_LEVEL_KEYS, "top level")
     source = _section(
         raw,

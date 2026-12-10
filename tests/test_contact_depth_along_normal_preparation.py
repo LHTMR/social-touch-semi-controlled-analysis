@@ -133,7 +133,7 @@ def test_off_interpolates_linearly_and_leaves_twin_out_of_features():
     out = prepare_touch_columns(_session(), contact_from_1khz=False)
     np.testing.assert_allclose(out[NEW].to_numpy(), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0])
     row = StatisticalExtractor().extract(out, {"aggregations": ["mean"]})
-    assert row[f"{NEW}_mean"] == pytest.approx(6.0)
+    assert row[f"{NEW}_mean"] == pytest.approx(7.0)      # mean over the 6 contact rows (row 0 is a no-contact frame: contact_area 0), as in the batch path
     assert f"{TWIN}_mean" not in row
 
 
@@ -300,9 +300,10 @@ def test_session_through_prepare_series_and_extraction(tmp_path):
     )
 
     summaries = {family: pd.read_csv(result[family][0]) for family in FAMILIES}
-    # Mean over rows holding a number, the no-contact 0 included, empty rows not.
-    assert summaries["mean"][f"{NEW}_mean"].iloc[0] == pytest.approx((0 + 5.5 + 5.8 + 6 + 8) / 5)
-    assert summaries["mean"]["contact_depth_mean"].iloc[0] == pytest.approx((0 + 1.5 + 1.8 + 2 + 4) / 5)
+    # Depth and area means run over the contact rows only (contact_area > 0: rows 1, 2, 3, 6); the no-contact 0 of row 0 and the empty rows 4-5 are not in them.
+    assert summaries["mean"][f"{NEW}_mean"].iloc[0] == pytest.approx((5.5 + 5.8 + 6 + 8) / 4)
+    assert summaries["mean"]["contact_depth_mean"].iloc[0] == pytest.approx((1.5 + 1.8 + 2 + 4) / 4)
+    assert summaries["mean"]["contact_area_mean"].iloc[0] == pytest.approx((15 + 18 + 20 + 40) / 4)
     # Nerve_freq > 0 on rows 1, 2, 3, 6; the window before them is row 0 alone.
     assert summaries["mean_during_iff"][f"{NEW}_mean_during_iff"].iloc[0] == pytest.approx(
         (5.5 + 5.8 + 6 + 8) / 4

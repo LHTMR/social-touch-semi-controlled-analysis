@@ -29,9 +29,6 @@ from analysis.receptive_field_mapping.boundary.vertex_context import (
     TouchResponseMatrices,
     aggregate_touch_fields,
 )
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    compute_threshold_from_ratio,
-)
 from analysis.receptive_field_mapping.metrics.rf_super_gaussian_profile import (
     super_gaussian_landmark_t,
 )
@@ -74,7 +71,6 @@ def synthetic_session(
     snr: float = 20.0,
     seed: int = 0,
     mesh: np.ndarray | None = None,
-    min_overlap_pct: float = 25.0,
 ):
     """Return ``(grid_u, grid_v, grid_z, ctx, info)`` (see module docstring)."""
     rng = np.random.default_rng(seed)
@@ -112,14 +108,13 @@ def synthetic_session(
     w = np.ones(n_touches)
     touches = TouchResponseMatrices(response=R, response_mask=M, contact=M.copy(), touch_weights=w)
     pre, cnt = aggregate_touch_fields(touches, w)
-    threshold = compute_threshold_from_ratio(min_overlap_pct, n_touches)
 
     pre_g = np.full(H * W, np.nan)
     cnt_g = np.full(H * W, np.nan)
     pre_g[vidx] = pre
     cnt_g[vidx] = cnt
     pre_g, cnt_g = pre_g.reshape(shape), cnt_g.reshape(shape)
-    published = np.isfinite(pre_g) & (cnt_g >= threshold)
+    published = np.isfinite(pre_g) & (cnt_g >= 1)
     lab, n = ndimage.label(published, structure=EIGHT)
     if n == 0:
         raise ValueError("synthetic session: empty published map")
@@ -133,7 +128,6 @@ def synthetic_session(
         slim_faces=faces,
         slim_V=np.c_[uv, np.zeros(n_v)].astype(float),
         n_touches=int(n_touches),
-        threshold=int(threshold),
         count_map=cnt_g,
         uv_to_mm=1.0,
         cell_mm=(float(du), float(dv)),

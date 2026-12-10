@@ -87,7 +87,6 @@ def run_population_response_field_extraction(
     boundary_method: str,
     method_params: dict,
     contact_depth_field: dict,
-    min_overlap_pct: float = 25.0,
     force_processing: bool = False,
     median_filter_size: int | None = None,
     heatmap_space: str = "linear",
@@ -136,9 +135,6 @@ def run_population_response_field_extraction(
         options). Only the keys the active method declares are forwarded; a plain
         ``method_params.get('inflection_sigma')`` also seeds the monolithic NPZ
         scalar (``None`` for methods that do not declare it).
-    min_overlap_pct:
-        Minimum percentage of touches that must contact a vertex for it to be
-        included in the heatmap (default 25 %).
     force_processing:
         If True, reprocess sessions even when the sentinel file exists.
     iff_metric:
@@ -199,7 +195,6 @@ def run_population_response_field_extraction(
 
     params = BoundaryParams(
         neuron_mode=neuron_mode,
-        min_overlap_pct=min_overlap_pct,
         median_filter_size=median_filter_size,
         inflection_sigma=inflection_sigma,
         heatmap_space=heatmap_space,

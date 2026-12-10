@@ -1,7 +1,7 @@
 """Per-(session, gesture) RF-contour parameter tuning GUI.
 
-Interactive PyQt5/PyVista window for dialling in the five radial foot-of-mountain
-contour-detection parameters (``min_overlap_pct``, ``median_filter_size``,
+Interactive PyQt5/PyVista window for dialling in the radial foot-of-mountain
+contour-detection parameters (``median_filter_size``,
 ``radial_gauss_sigma``, ``radial_hess_sigma``, ``radial_envelope_smooth_sigma``)
 independently for each (session, gesture) combination, then persisting the tuned
 values as one JSON per combination.
@@ -111,10 +111,9 @@ _LED_GREEN = "#2ecc71"
 _LED_RED = "#e74c3c"
 _LED_GREY = "#888888"
 
-# The five tunable parameters mapped to their widget-panel labels, in canonical
+# The tunable parameters mapped to their widget-panel labels, in canonical
 # order (matches ``GestureContourParams`` field order).
 _PARAM_LABELS: tuple[tuple[str, str], ...] = (
-    ("min_overlap_pct", "min overlap %"),
     ("median_filter_size", "median filter size"),
     ("radial_gauss_sigma", "radial gauss σ"),
     ("radial_hess_sigma", "radial hess σ"),
@@ -134,7 +133,6 @@ _STAGE_LABELS: tuple[tuple[str, str], ...] = (
 # core detector scale and always applies (see plan
 # ``rf-contour-tuning-param-toggles-and-help.md``).
 _TOGGLEABLE_PARAM_KEYS: tuple[str, ...] = (
-    "min_overlap_pct",
     "median_filter_size",
     "radial_gauss_sigma",
     "prominence",
@@ -144,10 +142,6 @@ _TOGGLEABLE_PARAM_KEYS: tuple[str, ...] = (
 # One-line tooltip per parameter spinbox (accurate to the actual math — see the
 # "?" help dialog, ``_HELP_TEXT``, for the long-form version).
 _PARAM_TOOLTIPS: dict[str, str] = {
-    "min_overlap_pct": (
-        "Minimum % of overlapping touches a forearm vertex must accumulate to "
-        "stay in the response field."
-    ),
     "median_filter_size": (
         "Side length (odd) of the median window that denoises the interpolated "
         "grid before contour detection."
@@ -176,7 +170,6 @@ _PARAM_TOOLTIPS: dict[str, str] = {
 
 # One-line tooltip per toggle checkbox — what unticking it does.
 _TOGGLE_TOOLTIPS: dict[str, str] = {
-    "min_overlap_pct": "Unchecked: no threshold — every contacted vertex is kept.",
     "median_filter_size": "Unchecked: no median filtering (raw interpolated grid).",
     "radial_gauss_sigma": (
         "Unchecked: no pre-smoothing (Hessian runs on the raw normalised field)."
@@ -202,8 +195,8 @@ _BRANCH_ADVICE: dict[ContourFailureBranch, str] = {
     ),
     ContourFailureBranch.SEED_OUTSIDE_FOOTPRINT: (
         "The response footprint does not cover the peak cell, so the traced ring "
-        "was clipped away. Lower 'min overlap %' to grow the footprint until it "
-        "reaches the peak."
+        "was clipped away. The footprint is every vertex pressed by at least one "
+        "single touch, so the peak lies outside the pressed area."
     ),
     ContourFailureBranch.NO_ENCLOSING_CONTOUR: (
         "A ring was traced but none closed around the peak. Adjust 'envelope "
@@ -214,12 +207,6 @@ _BRANCH_ADVICE: dict[ContourFailureBranch, str] = {
 # Long-form help dialog content (accurate to the math in ``rf_boundary_types.py``
 # / ``rf_boundary_extraction.py`` / ``rf_radial_foot_boundary.py``).
 _HELP_TEXT = """<h3>Parameters</h3>
-<p>
-<b>min overlap %</b> — Minimum percentage of overlapping touches a forearm
-vertex must accumulate to be kept in the response field (the threshold). Lower
-keeps more of the field; higher keeps only strongly-overlapping regions.
-<i>Checkbox off:</i> no threshold — every contacted vertex is kept.
-</p>
 <p>
 <b>median filter size</b> — Side length (odd) of the square median window that
 denoises the interpolated response grid before contour detection.
@@ -264,7 +251,7 @@ and <i>which knob</i> to turn — the failing branch in plain language, the
 numbers that gated it, and the specific parameter(s) to adjust. The three
 branches: <b>no radial plateau</b> (the peak-detection gate found no ridge —
 lower prominence / plateau size, or sharpen the &sigma;s), <b>seed outside
-footprint</b> (the footprint misses the peak — lower min overlap %), and
+footprint</b> (the footprint misses the peak), and
 <b>no enclosing contour</b> (a ring traced but none closed — adjust envelope
 smooth &sigma; / median filter size).
 </p>
@@ -636,7 +623,7 @@ class RFContourTuningViewer(QMainWindow):
               background (same always-present source as the stroke-axis viewer).
 
     ``boundary_params``
-        Global :class:`BoundaryParams` used to seed the five sliders (via
+        Global :class:`BoundaryParams` used to seed the sliders (via
         :func:`defaults_from_boundary_params`) when a (session, gesture) has no
         saved JSON yet.
 
@@ -776,13 +763,6 @@ class RFContourTuningViewer(QMainWindow):
         form = QFormLayout(group)
         self._param_spins: dict[str, QWidget] = {}
         self._param_enabled: dict[str, QCheckBox] = {}
-
-        overlap = QDoubleSpinBox()
-        overlap.setRange(0.0, 100.0)
-        overlap.setSingleStep(1.0)
-        overlap.setDecimals(1)
-        overlap.setToolTip(_PARAM_TOOLTIPS["min_overlap_pct"])
-        self._param_spins["min_overlap_pct"] = overlap
 
         mfs = QSpinBox()
         mfs.setRange(1, 199)
@@ -1063,7 +1043,6 @@ class RFContourTuningViewer(QMainWindow):
 
     def _set_widgets_from_params(self, params: GestureContourParams) -> None:
         values = {
-            "min_overlap_pct": float(params.min_overlap_pct),
             "median_filter_size": int(params.median_filter_size),
             "radial_gauss_sigma": float(params.radial_gauss_sigma),
             "radial_hess_sigma": float(params.radial_hess_sigma),
@@ -1082,7 +1061,6 @@ class RFContourTuningViewer(QMainWindow):
             spin.blockSignals(False)
 
         toggles = {
-            "min_overlap_pct": params.toggles.min_overlap_pct,
             "median_filter_size": params.toggles.median_filter_size,
             "radial_gauss_sigma": params.toggles.radial_gauss_sigma,
             "prominence": params.toggles.prominence,
@@ -1104,7 +1082,6 @@ class RFContourTuningViewer(QMainWindow):
             }
         )
         return GestureContourParams(
-            min_overlap_pct=float(self._param_spins["min_overlap_pct"].value()),
             median_filter_size=int(self._param_spins["median_filter_size"].value()),
             radial_gauss_sigma=float(self._param_spins["radial_gauss_sigma"].value()),
             radial_hess_sigma=float(self._param_spins["radial_hess_sigma"].value()),
@@ -1124,7 +1101,7 @@ class RFContourTuningViewer(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_default_clicked(self) -> None:
-        """Reset the five spinners to the pre-refactor global contour defaults.
+        """Reset the spinners to the pre-refactor global contour defaults.
 
         Reads from the same single seed source the viewer uses when a combo has no
         saved JSON — ``defaults_from_boundary_params(self._boundary_params)`` — so
@@ -1157,7 +1134,6 @@ class RFContourTuningViewer(QMainWindow):
         try:
             grid_u, grid_v, grid_z, _title, n_touches = build_session_grid(
                 self._arrays,
-                params.effective_min_overlap_pct(),
                 params.effective_median_filter_size(),
             )
         except Exception as exc:  # noqa: BLE001

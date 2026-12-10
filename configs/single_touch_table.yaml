@@ -1,0 +1,72 @@
+# Single-touch table builder (block 1 of the groups-of-5 pipeline), ported from the 2026-11-19 sandbox run.
+# Read only by src/analysis/touch_analytics/single_touch/config.py (ruamel.yaml round-trip; a missing or unknown key raises, there are no defaults).
+
+# 'auto' = _vendor.path_tools.get_project_data_root(); any other value is a folder. Folders below are relative to it.
+data_root: auto
+series_dir: 4_analysed/0_foundation/20_compute_series         # <session>_series_augmented.csv
+summary_dir: 4_analysed/3_stimulus/10_extract_features/mean    # <session>_semicontrolled_touch_summary.csv (row number = single-touch index)
+kinect_dir: 2_processed/kinect                                 # <session>/block-order-NN/{kinematics_analysis,handstickers}
+
+neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03, ST16-05, ST18-01, ST18-04]
+
+# Single touches are the summary rows whose gesture_type is one of these (every other row, e.g. stroke_unknown, is no single touch of the table).
+tap_gesture_types: [tap]
+stroke_gesture_types: [stroke_distal, stroke_proximal]
+
+# Plan phase 3: depth and area means of a single touch run over its contact rows only (contact_area > 0); the only allowed value. The 2026-11-19 run used every
+# 1 kHz row (no-contact rows included); that behaviour is no longer implemented, tests/legacy_single_touch.py rebuilds it to prove the phase-1 equivalence.
+depth_area_mean_rows: contact_rows
+validity_rule: depth_area_velocity_above_zero         # plan phase 4, the only allowed value: depth along the normal > 0 and area > 0 and velocity > 0 (tap fall speed / stroke contact speed); a missing number is an invalid single touch with its own reason, listed in invalid_single_touches.csv
+
+# Tap fall speed (sandbox fs1_fall_speed.py).
+tap_fall_speed:
+  fps: 30.0
+  cutoff_hz: 12.0
+  filter_order: 2
+  max_velocity_mm_s: 2000.0
+  max_acceleration_mm_s2: 50000.0
+
+# Stroke contact speed (sandbox cs1_contact_speed.py -> gc1_compute.py).
+stroke_contact_speed:
+  linkage_mm: 4.0
+  min_group_points: 3
+  min_genuine_contact_frames: 2
+
+# Skin normal from the pooled contact points (sandbox av2_velocity.py).
+normal:
+  radius_mm: 10.0
+  min_points: 10
+  min_second_sd_mm: 1.0
+
+# Summary rows of a tap / stroke type that are NOT single touches of the table and are left out of it (only what the validity rule cannot decide). Listed one by one:
+# the builder raises when a listed row is not a summary row. Every other tap / stroke summary row is a single touch of the table; the four taps ST13-03_tap_16,
+# ST13-03_tap_21, ST14-04_tap_12, ST16-05_tap_1156 (and ST18-01_tap_57) have no contact row at all and are invalid with reason no_contact_rows.
+excluded_single_touches:
+  - {touch_id: ST18-01_stroke_1254, reason: "classified stroke_unknown on the original scan, so the 2026-11-19 run did not hold it; the reprocessed scan gives it contact. Kept out so that ST18-01 has the single touches of the 2026-11-19 run (phase 4 decision)"}
+
+# Counts the builder asserts (any difference raises, so a human decides).
+expected:
+  touches: {tap: 2585, stroke: 4575}                # every tap / stroke row of the summaries except the excluded list; valid and invalid
+  valid_by_neuron_and_contact_type:
+    ST18-01: {tap: 548, stroke: 1285}
+  valid_total: 7145
+  # Invalid single touches by contact type and first applicable reason (validity.INVALID_REASONS; complete runs only). The five taps without contact rows are the four
+  # that the frozen list of the 2026-11-19 run does not hold plus ST18-01_tap_57; velocity_missing: strokes / a tap with fewer than 2 genuine contact frames or no fall.
+  invalid_by_reason:
+    tap:    {no_contact_rows: 5, depth_missing: 0, depth_not_positive: 0, area_missing: 0, area_not_positive: 0, velocity_missing: 1, velocity_not_positive: 0}
+    stroke: {no_contact_rows: 0, depth_missing: 0, depth_not_positive: 0, area_missing: 0, area_not_positive: 0, velocity_missing: 9, velocity_not_positive: 0}
+
+# Files written by build_tables, in the output folder. Rows are sorted by neuron_id, contact_type, touch.
+exports:
+  - name: old_scan_table                 # the 10 neurons scanned once; same rows and columns as their part of touch_table_depth_along_normal_7145.csv
+    file: touch_table_old_scan_neurons.csv
+    neurons: [ST13-01, ST13-02, ST13-03, ST14-01, ST14-02, ST14-04, ST16-02, ST16-03, ST16-05, ST18-04]
+    valid_only: true
+    columns: [touch_id, neuron_id, contact_type, touch, block_order_id, trial_id, single_touch_id, tap_fall_speed, stroke_contact_speed,
+              touch_depth, touch_area, touch_depth_along_normal, n_contact_frames, n_flagged_frames]
+  - name: st1801_table                   # ST18-01 on the reprocessed scan; same layout as touch_table_valid_ST18-01.csv
+    file: touch_table_valid_ST18-01.csv
+    neurons: [ST18-01]
+    valid_only: true
+    columns: [touch_id, neuron_id, contact_type, touch, block_order_id, trial_id, single_touch_id, touch_depth, touch_depth_along_normal, touch_area,
+              tap_fall_speed, stroke_contact_speed, n_contact_frames, n_flagged_frames, valid]

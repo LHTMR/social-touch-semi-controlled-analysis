@@ -58,10 +58,9 @@ def render_session_figures(
     aggregated_dir = prepared.output_dir / "aggregated"
     produced: List[Path] = []
 
-    for gtype, (slim_heatmap, n_touches, threshold) in prepared.results.items():
+    for gtype, (slim_heatmap, n_touches) in prepared.results.items():
         title = (
-            f"{session_id} | {gtype} | {n_touches} touches | "
-            f"threshold={threshold} ({prepared.min_overlap_pct:.0f}%)"
+            f"{session_id} | {gtype} | {n_touches} touches"
         )
         png_path = aggregated_dir / f'{session_id}_rf_population_{gtype}.png'
 
@@ -122,10 +121,9 @@ def render_global_composites(
     # figure width, so every *_interpolated.png has identical pixel dimensions.
     standalone_titles: dict[tuple[str, str], str] = {}
     for prepared, _results, _produced in bundles:
-        for gtype, (_, n_touches, threshold) in prepared.results.items():
+        for gtype, (_, n_touches) in prepared.results.items():
             standalone_titles[(prepared.session_id, gtype)] = (
-                f"{prepared.session_id} | {gtype} | {n_touches} touches | "
-                f"threshold={threshold} ({prepared.min_overlap_pct:.0f}%)"
+                f"{prepared.session_id} | {gtype} | {n_touches} touches"
             )
     longest_title = max(standalone_titles.values(), key=len) if standalone_titles else ""
     standalone_figwidth = compute_standalone_figwidth(longest_title) if longest_title else 6.0
@@ -206,7 +204,6 @@ def _render_one_session_composites(
             session_id=session_id,
             panel_type=panel_type,
             output_path=composite_path,
-            min_overlap_pct=prepared.min_overlap_pct,
             uv_xlim=global_uv_xlim,
             uv_ylim=global_uv_ylim,
             forearm_faces=prepared.slim_faces,

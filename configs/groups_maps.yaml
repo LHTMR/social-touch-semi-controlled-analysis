@@ -1,0 +1,36 @@
+# Group maps of 5 single touches (neuron x contact type) and their area-curve outlines, ported from the 2026-11-19 sandbox run.
+# Read only by src/analysis/receptive_field_mapping/groups/map_config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+
+# No coverage rule (removed in plan phase 2): a vertex pressed by at least one single touch keeps its value. A coverage block raises.
+
+# Single-touch inputs: the repo's own DAG outputs (plan phase 6a), all relative to the data root. ST18-01 comes from its reprocessed (cloth-free) scan
+# because the DAG outputs of that neuron were rebuilt on it.
+single_touch_inputs:
+  data_root: auto                                                  # _vendor.path_tools.get_project_data_root(), resolved once at load time; or a folder
+  store_dir: 4_analysed/2_spatial/10_map_single_touch              # <session>/single_touch_rf_mean_{depthw,basic}.npz
+  population_cache_dir: 4_analysed/0_foundation/20_compute_series  # <session><population_cache_suffix>: contact points, gesture labels, raw mesh
+  population_cache_suffix: _series_augmented_population_cache.npz
+  geometry_dir: 4_analysed/2_spatial/50_extract_boundaries/iff_mean   # <session>/<geometry_method>/<session>_population_response_fields.npz: SLIM mesh, aligned UV, grids
+  geometry_method: radial
+  max_slim_to_raw_distance_mm: 5.0                                 # raw mesh vertex -> nearest SLIM vertex; a larger distance raises
+
+# Area-curve outline (repo metrics/rf_area_curve_boundary.py, parameters of the sandbox rfb/methods/area_curve.py DEFAULTS).
+area_curve:
+  sigma_mm: 2.0
+  level_method: pl3
+  n_r: 150
+  sat_frac: 0.5
+  cens_frac: 0.5
+  flat_ratio: 0.35
+  min_foot_mm: 2.0
+  sigma_r_mm: 1.0
+  min_seg_mm: 1.0
+  n_sat_probe: 60
+  prom_frac: 0.2
+  prom_noise_k: 3.0
+  min_peak_area_mm2: 20.0
+  fill_holes: true
+  multi_peak: false
+
+performance:
+  memoise_interpolation: true     # speed only; maps are bit-identical with and without (tests/test_groups_maps.py)

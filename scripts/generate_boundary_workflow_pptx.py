@@ -182,7 +182,7 @@ def build():
     bullets(s, Inches(0.6), Inches(2.7), Inches(12.2), Inches(4.3),
             [("Per-vertex mean IFF across the gesture's touches — iff_metric: mean "
               "(compute_rf_heatmap)", 0),
-             ("Coverage threshold — drop vertices touched by < min_overlap_pct % (25%)", 0),
+             ("No coverage threshold — a vertex touched by at least one single touch keeps its value", 0),
              ("SLIM UV flattening — unwrap the curved mesh to a flat (U,V) plane; "
               "PCA-aligned so the RF long axis is horizontal; flip_u: true", 0),
              ("Harmonic interpolation onto the 150×150 grid (igl.harmonic, ∇²z = 0); "
@@ -231,7 +231,7 @@ def build():
              [[("configs/analyse_workflow_processing_dag.yaml · spatial_extract_boundaries:",
                 {"size": 15, "bold": True, "color": NAVY, "name": "Consolas"})]])
     cfg = [
-        "neuron_mode: iff        iff_metric: mean        min_overlap_pct: 25",
+        "neuron_mode: iff        iff_metric: mean",
         "median_filter_size:     # null (disabled)",
         "flip_u: true            cmap: inferno           contour_color: red",
         "boundary_method: radial",

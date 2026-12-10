@@ -44,6 +44,8 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-m 'not equivalence'"
 markers = [
+    "equivalence: compares ported code with stored sandbox results; needs GROUPS5_REFERENCE_DIR; run with pytest -m equivalence",
     "rf_drivers_real_data: reads the experimental data; skipped unless RF_DRIVERS_CONFIG names a config file",
 ]

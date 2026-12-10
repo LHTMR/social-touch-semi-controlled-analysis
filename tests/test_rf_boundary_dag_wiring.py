@@ -39,7 +39,6 @@ _SHARED_OPTION_KEYS = {
     "force_processing",
     "neuron_mode",
     "iff_metric",
-    "min_overlap_pct",
     "median_filter_size",
     "heatmap_space",
     "cmap",

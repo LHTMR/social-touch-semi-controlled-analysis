@@ -153,7 +153,6 @@ def test_gesture_results_identical_recompute_vs_npz(tmp_path: Path) -> None:
     and the persisted boundary NPZ (all pure functions of these arrays).
     """
     inputs = _make_inputs(tmp_path)
-    params = BoundaryParams(neuron_mode="iff", min_overlap_pct=25.0)
 
     recomputed = build_param_free_fields(inputs)
     data_dict = build_session_response_fields(inputs)
@@ -162,17 +161,16 @@ def test_gesture_results_identical_recompute_vs_npz(tmp_path: Path) -> None:
     loaded = load_param_free_fields_npz(npz_path)
 
     res_recompute, raw_recompute, cnt_recompute = _build_gesture_results(
-        recomputed, params, None
+        recomputed
     )
-    res_npz, raw_npz, cnt_npz = _build_gesture_results(loaded, params, None)
+    res_npz, raw_npz, cnt_npz = _build_gesture_results(loaded)
 
     assert list(res_recompute.keys()) == list(res_npz.keys())
     for gtype in res_recompute:
-        heat_r, n_r, thr_r = res_recompute[gtype]
-        heat_n, n_n, thr_n = res_npz[gtype]
+        heat_r, n_r = res_recompute[gtype]
+        heat_n, n_n = res_npz[gtype]
         np.testing.assert_array_equal(heat_r, heat_n)
         assert int(n_r) == int(n_n)
-        assert int(thr_r) == int(thr_n)
         np.testing.assert_array_equal(raw_recompute[gtype], raw_npz[gtype])
         np.testing.assert_array_equal(cnt_recompute[gtype], cnt_npz[gtype])
 

@@ -85,6 +85,9 @@ LAYOUT: tuple[LayoutEntry, ...] = (
     LayoutEntry("TOUCH_COMPUTE_SERIES", "0_foundation", 20, "compute_series",
                 ("touch_compute_series",),
                 "<sid>_series_augmented.csv"),
+    LayoutEntry("TOUCH_BUILD_TOUCH_TABLE", "0_foundation", 30, "build_touch_table",
+                ("touch_build_touch_table",),
+                "per_tap_fall_speed.csv, per_stroke_contact_speed.csv, touch_table_all.csv (+ .sha256), exports"),
     # -- 1_manual_settings (hand-entered in the GUI) --------------------------
     LayoutEntry("SPATIAL_SET_CAMERA", "1_manual_settings", 10, "set_camera",
                 ("spatial_set_camera",),
@@ -131,6 +134,9 @@ LAYOUT: tuple[LayoutEntry, ...] = (
     LayoutEntry("SPATIAL_EXTRACT_RF_PROFILES", "2_spatial", 60, "extract_rf_profiles",
                 ("spatial_extract_rf_profiles",),
                 "RF profile tables"),
+    LayoutEntry("SPATIAL_BUILD_GLOBAL_RF", "2_spatial", 70, "build_global_rf",
+                ("spatial_build_global_rf",),
+                "unit_<neuron>_<contact>.pkl (small / large contact outlines), unit_summary.csv"),
     # -- 3_stimulus -----------------------------------------------------------
     LayoutEntry("STIMULUS_EXTRACT_FEATURES", "3_stimulus", 10, "extract_features",
                 ("stimulus_extract_features",),
@@ -181,6 +187,33 @@ LAYOUT: tuple[LayoutEntry, ...] = (
     LayoutEntry("CROSS_TOUCH_RESPONSE_CURVES", "4_cross", 10, "touch_response_curves",
                 ("cross_touch_response_curves",),
                 "curve_fits.parquet, curve_summary.csv, tally.csv, sentences.md"),
+    LayoutEntry("CROSS_FEATURE_OUTCOMES_INPUTS", "4_cross", 40, "feature_outcomes_inputs",
+                ("cross_feature_outcomes_inputs",),
+                "inputs_manifest.json (versions, SHA-256 of inputs, config snapshot, worker cap)"),
+    LayoutEntry("CROSS_SEARCH_GROUPS", "4_cross", 50, "search_groups",
+                ("cross_search_groups",),
+                "groups.csv, s1_summary.json, search_budget.json"),
+    LayoutEntry("CROSS_BUILD_GROUP_MAPS", "4_cross", 60, "build_group_maps",
+                ("cross_build_group_maps",),
+                "_cache/<key>.pkl, _rows/<key>.json"),
+    LayoutEntry("CROSS_BUILD_GROUP_OUTCOMES", "4_cross", 70, "build_group_outcomes",
+                ("cross_build_group_outcomes",),
+                "group_outcomes.csv, footseed_groups.csv, missing_zone_values.csv"),
+    LayoutEntry("CROSS_FIT_EQUATIONS", "4_cross", 80, "fit_equations",
+                ("cross_fit_equations",),
+                "cache/<unit>__<outcome>.json (fit + counted skipped grid points)"),
+    LayoutEntry("CROSS_TEST_CHANCE", "4_cross", 90, "test_chance",
+                ("cross_test_chance",),
+                "cache_perm/<unit>__<outcome>__<kk>.json"),
+    LayoutEntry("CROSS_COLLECT_FEATURE_OUTCOMES", "4_cross", 95, "collect_feature_outcomes",
+                ("cross_collect_feature_outcomes",),
+                "tables/*.csv, page_fits.json"),
+    LayoutEntry("CROSS_VERIFY_FEATURE_OUTCOMES", "4_cross", 96, "verify_feature_outcomes",
+                ("cross_verify_feature_outcomes",),
+                "verify.json"),
+    LayoutEntry("CROSS_REPORT_FEATURE_OUTCOMES", "4_cross", 97, "report_feature_outcomes",
+                ("cross_report_feature_outcomes",),
+                "rf_outcomes_vs_features.html (offline results page)"),
     # -- 9_viewer (GUI caches + UI state; never pipeline inputs) --------------
     LayoutEntry("VIEWER_EXPLORE_PRECOMPUTE_CACHES", VIEWER_GROUP, None,
                 "explore_precompute_caches", (),
@@ -195,6 +228,7 @@ LAYOUT: tuple[LayoutEntry, ...] = (
 TOUCH_SUMMARIZE_BLOCKS = "0_foundation/10_summarize_blocks"
 TOUCH_PREPARE_SESSIONS = "0_foundation/10_prepare_sessions"
 TOUCH_COMPUTE_SERIES = "0_foundation/20_compute_series"
+TOUCH_BUILD_TOUCH_TABLE = "0_foundation/30_build_touch_table"
 # 1_manual_settings
 SPATIAL_SET_CAMERA = "1_manual_settings/10_set_camera"
 SPATIAL_CONFIGURE_SLIM_UV = "1_manual_settings/20_configure_slim_uv"
@@ -210,6 +244,7 @@ SPATIAL_COMPARE_BOUNDARIES = "2_spatial/60_compare_boundaries"
 SPATIAL_COMPARE_PROXIMAL_DISTAL = "2_spatial/60_compare_proximal_distal"
 SPATIAL_COMPARE_TAP_STROKE = "2_spatial/60_compare_tap_stroke"
 SPATIAL_EXTRACT_RF_PROFILES = "2_spatial/60_extract_rf_profiles"
+SPATIAL_BUILD_GLOBAL_RF = "2_spatial/70_build_global_rf"
 # 3_stimulus
 STIMULUS_EXTRACT_FEATURES = "3_stimulus/10_extract_features"
 STIMULUS_RENDER_RADAR = "3_stimulus/20_render_radar"
@@ -227,6 +262,15 @@ SPATIAL_TUNING_RF_METRICS = "4_cross/10_tuning_rf_metrics"
 CROSS_EXTRACT_GRID_METRICS = "4_cross/20_extract_grid_metrics"
 CROSS_RENDER_GRID_METRICS = "4_cross/30_render_grid_metrics"
 CROSS_TOUCH_RESPONSE_CURVES = "4_cross/10_touch_response_curves"
+CROSS_FEATURE_OUTCOMES_INPUTS = "4_cross/40_feature_outcomes_inputs"
+CROSS_SEARCH_GROUPS = "4_cross/50_search_groups"
+CROSS_BUILD_GROUP_MAPS = "4_cross/60_build_group_maps"
+CROSS_BUILD_GROUP_OUTCOMES = "4_cross/70_build_group_outcomes"
+CROSS_FIT_EQUATIONS = "4_cross/80_fit_equations"
+CROSS_TEST_CHANCE = "4_cross/90_test_chance"
+CROSS_COLLECT_FEATURE_OUTCOMES = "4_cross/95_collect_feature_outcomes"
+CROSS_VERIFY_FEATURE_OUTCOMES = "4_cross/96_verify_feature_outcomes"
+CROSS_REPORT_FEATURE_OUTCOMES = "4_cross/97_report_feature_outcomes"
 # 9_viewer
 VIEWER_EXPLORE_PRECOMPUTE_CACHES = "9_viewer/explore_precompute_caches"
 VIEWER_RF_EXPLORER_SETTINGS = "9_viewer/rf_explorer_settings.json"

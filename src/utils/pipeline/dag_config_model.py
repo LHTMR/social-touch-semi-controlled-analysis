@@ -13,6 +13,8 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
+from utils.pipeline.coverage_guard import reject_coverage_keys
+
 
 class DagConfigModel:
     """In-memory representation of a DAG YAML config with round-trip fidelity.
@@ -33,6 +35,7 @@ class DagConfigModel:
             raise ValueError(
                 f"DAG config file is empty or invalid: {config_path}"
             )
+        reject_coverage_keys(self._data, f"DAG config {config_path}")
         self._dirty = False
 
     # ------------------------------------------------------------------
@@ -480,7 +483,7 @@ class DagConfigModel:
         """Write (or overwrite) the named entry in *task_name*.options[*opt_key*].
 
         *spec* is a plain dict with keys ``enabled``, ``neuron_mode``,
-        ``per_gesture_type``, ``vertex_threshold_ratio``, ``compute_baseline``,
+        ``per_gesture_type``, ``compute_baseline``,
         and ``features``.  Each value in ``spec["features"]`` must be a dict
         with ``min``, ``max``, ``step``, ``span`` keys; it is written as a
         flow-style ``CommentedMap`` so the YAML renders on one line.
@@ -498,7 +501,7 @@ class DagConfigModel:
 
         entry = CommentedMap()
         for key in ("enabled", "neuron_mode", "per_gesture_type",
-                    "vertex_threshold_ratio", "compute_baseline"):
+                    "compute_baseline"):
             if key in spec:
                 entry[key] = spec[key]
 
@@ -544,4 +547,5 @@ class DagConfigModel:
         """Re-read the file from disk, discarding in-memory changes."""
         with open(self._path, "r") as fh:
             self._data = self._yaml.load(fh)
+        reject_coverage_keys(self._data, f"DAG config {self._path}")
         self._dirty = False

@@ -112,7 +112,6 @@ _POP_NPZ_SUFFIX = "_population_response_fields.npz"
 class ExtractionParams:
     """The grid + radial-extraction scalars for one (session, gesture)."""
 
-    min_overlap_pct: float
     median_filter_size: int | None
     radial_gauss_sigma: float
     radial_hess_sigma: float
@@ -132,7 +131,6 @@ def _global_params_from_dag(dag_handler: DagConfigHandler) -> dict:
     opts = dag_handler.get_task_options(_BOUNDARY_TASK)
     required = (
         "iff_metric",
-        "min_overlap_pct",
         "median_filter_size",
         "radial_gauss_sigma",
         "radial_hess_sigma",
@@ -167,7 +165,6 @@ def _resolve_params(
     if not ignore_tuned and json_path.exists():
         p = load_contour_params(json_path)
         return ExtractionParams(
-            min_overlap_pct=p.effective_min_overlap_pct(),
             median_filter_size=p.effective_median_filter_size(),
             radial_gauss_sigma=p.effective_gauss_sigma(),
             radial_hess_sigma=p.radial_hess_sigma,
@@ -180,7 +177,6 @@ def _resolve_params(
     mfs = globals_opts["median_filter_size"]
     prom = globals_opts["radial_prominence"]
     return ExtractionParams(
-        min_overlap_pct=float(globals_opts["min_overlap_pct"]),
         median_filter_size=(int(mfs) if mfs is not None else None),
         radial_gauss_sigma=float(globals_opts["radial_gauss_sigma"]),
         radial_hess_sigma=float(globals_opts["radial_hess_sigma"]),
@@ -247,7 +243,7 @@ def _scan_one(
     """Build the grid, locate the peak, measure edge distance, attempt extraction."""
     arrays = load_session_arrays(npz_path, gesture)
     grid_u, grid_v, grid_z, _title, _n_touches = build_session_grid(
-        arrays, params.min_overlap_pct, params.median_filter_size
+        arrays, params.median_filter_size
     )
 
     peak_rc = find_peak_location(grid_z)
@@ -427,7 +423,7 @@ def _save_fixtures(
         params = params_by_key[(r.session_id, r.gesture)]
         arrays = load_session_arrays(npz_by_session[r.session_id], r.gesture)
         grid_u, grid_v, grid_z, _title, _n = build_session_grid(
-            arrays, params.min_overlap_pct, params.median_filter_size
+            arrays, params.median_filter_size
         )
         fixture_path = out_dir / f"rf_edge_{r.session_id}_{r.gesture}.npz"
         np.savez_compressed(

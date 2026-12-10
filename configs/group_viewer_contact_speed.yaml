@@ -1,0 +1,65 @@
+# Group receptive field viewer on the contact-speed run (scripts/launch_group_rf_viewer.py --config configs/group_viewer_contact_speed.yaml --inputs-root <folder>).
+# Production velocity: tap fall speed (tap_fall_speed) and stroke contact speed (stroke_contact_speed) from the single-touch table. The retired velocity
+# names of the older run raise at load (its config is configs/legacy/touch_response_curves_group_viewer.yaml).
+# Read with ruamel.yaml. Every key is required and an unknown key raises: nothing has a default in code.
+# The viewer only reads these paths. It never writes into them.
+# Every input path below is relative to --inputs-root: the folder that holds the similarity-box run (moving_window_k30_fullrange/) and the single-touch tables
+# (stats_design/) of the contact-speed investigation (that folder's name is rf_boundary_methods_investigation). No machine-specific folder is named here.
+
+input:
+  # Distinct touch sets of the contact-speed box run; `labels` lists every box a set belongs to, `members` its touches.
+  groups_csv: moving_window_k30_fullrange/similarity_boxes_contact_speed_groups/groups.csv
+  # Box centres per neuron x contact type and axis: centre i = tmin + i * h, box = centre +- h.
+  axes_csv: moving_window_k30_fullrange/similarity_boxes_contact_speed_groups/axes.csv
+  # Measured velocity, depth and area per touch (medians of the selected group): the 7145 valid single touches with tap fall speed and stroke contact speed.
+  touch_table_csv: stats_design/touch_response_curves_input_contact_speed/touch_table_contact_speed_7145.csv
+
+results:
+  # Holds _cache, _cache_cm, _partial and the reference folder named below.
+  results_dir: moving_window_k30_fullrange/similarity_boxes_contact_speed
+  references_dir: references_contact_speed
+  # This run has no coverage-matched folder: its outcomes are read from groups_outcomes.csv (null; a name here would be a folder inside results_dir).
+  cm_dir: null
+
+fixed_perimeters:
+  # Per-neuron perimeters from tap and stroke touches pooled, keys <neuron>__all__<core|mid|foot>, on the same 150 x 150 grid as the contact type maps.
+  # New: the valid touches of the contact-speed run. Old: the earlier touch set.
+  new_masks_npz: stats_design/touch_response_curves_input_contact_speed/refs_masks_contact_speed.npz
+  old_masks_npz: stats_design/analysis_v1/out/refs_masks.npz
+  # Areas and Dice old vs new, printed in the viewer and checked against the masks when a neuron is opened.
+  change_csv: stats_design/touch_response_curves_input_contact_speed/perimeter_change_per_neuron.csv
+
+method:
+  name: area_curve
+  # The run names each pickle sha1(members + hash_key + suffix)[:16]. This value is moving_window.method_key() of the run. A pickle that no group's name
+  # matches raises at every scan, so a stale value cannot pass as "not computed yet".
+  hash_key: cf441eb35b3506eaa34c604f
+
+expected:
+  n_groups: 6288
+  n_neuron_contact_types: 22
+
+touch_table:
+  # Same columns as the run's median_velocity_new, median_depth and median_area.
+  velocity_column:
+    tap: tap_fall_speed
+    stroke: stroke_contact_speed
+  depth_column: touch_depth
+  area_column: touch_area
+
+display:
+  # Group maps kept in memory, and neuron x contact type references kept in memory.
+  map_cache_size: 64
+  unit_cache_size: 3
+  # Added around the area any touch of the neuron x contact type reached; the view is the same for all its groups.
+  map_margin_mm: 4.0
+  map_colormap: inferno
+  grid_colormap: viridis
+  # Start values of the typed colour scale.
+  manual_scale_hz: [0.0, 100.0]
+  # The older cell viewer used red, orange and cyan; orange disappears on the inferno map, so mid is white here.
+  perimeter_colours:
+    core: "#ff2020"
+    mid: "#ffffff"
+    foot: "#00e5ff"
+  window_size: [1700, 1000]

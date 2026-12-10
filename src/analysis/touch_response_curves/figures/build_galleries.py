@@ -5,6 +5,8 @@ Usage, from the repository with ``PYTHONPATH=src``:
     python -m analysis.touch_response_curves.figures.build_galleries A P01 P03
     python -m analysis.touch_response_curves.figures.build_galleries A B C --redraw
 
+The environment variable TOUCH_RESPONSE_GALLERY_ROOT names the folder the galleries are drawn into (no default).
+
 Arguments name galleries (A, B, C) and, after a gallery, prototype ids. A gallery with no
 id draws all its prototypes. An existing PNG raises unless ``--redraw`` is given, so an
 earlier round is never overwritten by accident. Pages are always rewritten.
@@ -12,8 +14,11 @@ earlier round is never overwritten by accident. Pages are always rewritten.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+from _vendor.path_tools import get_project_data_root
 
 from analysis.pipeline.output_dirs import CROSS_TOUCH_RESPONSE_CURVES, analysed_dir
 from analysis.touch_response_curves.figures.common import Gallery, draw_prototype, load_gallery_tables
@@ -23,6 +28,11 @@ from analysis.touch_response_curves.figures.result_b_protos import GALLERY as GA
 from analysis.touch_response_curves.figures.result_c_protos import GALLERY as GALLERY_C
 
 _REDRAW_FLAG = "--redraw"
+GALLERY_ROOT_VARIABLE = "TOUCH_RESPONSE_GALLERY_ROOT"   # the folder the galleries are drawn into; there is no built-in default folder
+
+
+def _missing_gallery_root() -> Path:
+    raise RuntimeError(f"environment variable {GALLERY_ROOT_VARIABLE} must name the folder the galleries are drawn into")
 
 
 def _galleries_and_ids_from_arguments(arguments: list[str], galleries: dict[str, Gallery]) -> dict[str, list[str]]:
@@ -47,10 +57,8 @@ def _galleries_and_ids_from_arguments(arguments: list[str], galleries: dict[str,
 
 def main(arguments: list[str]) -> None:
     # ---------------- Configuration ----------------
-    database_path = Path(r".")
-    gallery_root = Path(
-        r"../../../../../GitHub/touch_projects/figure_review_2026-10-05\touch_response_curves_gallery_2026-11-02"
-    )
+    database_path = get_project_data_root()
+    gallery_root = Path(os.environ[GALLERY_ROOT_VARIABLE]) if os.environ.get(GALLERY_ROOT_VARIABLE) else _missing_gallery_root()
     figure_width_pt = 456.0  # The figure procedure's stated journal width; no journal is chosen yet.
     # -----------------------------------------------
 

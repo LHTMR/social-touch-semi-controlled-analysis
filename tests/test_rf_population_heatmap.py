@@ -12,10 +12,8 @@ import pytest
 # ---------------------------------------------------------------------------
 
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
     build_gesture_touch_indices,
     compute_rf_heatmap,
-    compute_threshold_from_ratio,
     compute_unique_touch_count,
 )
 
@@ -157,93 +155,31 @@ class TestComputeUniqueTouchCount:
         assert result.dtype == np.int64
 
 
-# ===========================================================================
-# test_apply_vertex_threshold
-# ===========================================================================
+# ---------------------------------------------------------------------------
+# The vertex-coverage rule is gone
+# ---------------------------------------------------------------------------
 
 
-class TestApplyVertexThreshold:
-    """Tests for apply_vertex_threshold."""
+class TestCoverageRuleRemoved:
+    """A vertex pressed by one single touch keeps its value: no function blanks pressed vertices."""
 
-    def test_below_threshold_contacted_vertex_set_to_minus_one(self) -> None:
-        heatmap_val = np.array([5.0, 3.0, np.nan, np.nan])
-        unique_touch_count = np.array([1, 2, 0, 0])
-        threshold = 2
+    def test_threshold_functions_no_longer_exist(self) -> None:
+        import analysis.receptive_field_mapping.data.rf_population_heatmap as heat
 
-        result = apply_vertex_threshold(heatmap_val, unique_touch_count, threshold)
+        assert not hasattr(heat, "apply_vertex_threshold")
+        assert not hasattr(heat, "compute_threshold_from_ratio")
 
-        # vertex 0: count=1 < threshold=2 and contacted → set to -1.0
-        assert result[0] == pytest.approx(-1.0)
-        # vertex 1: count=2 == threshold → NOT below threshold, keep value
-        assert result[1] == pytest.approx(3.0)
+    def test_vertex_pressed_by_one_touch_keeps_its_mean(self) -> None:
+        heatmap = compute_rf_heatmap(
+            [0, 1, 2],
+            [np.array([0, 1]), np.array([0]), np.array([0])],
+            [np.array([2.0, 7.0]), np.array([4.0]), np.array([6.0])],
+            3,
+        )
+        assert heatmap[0] == pytest.approx(4.0)   # three touches
+        assert heatmap[1] == pytest.approx(7.0)   # pressed by exactly one touch: kept
+        assert np.isnan(heatmap[2])
 
-    def test_uncontacted_nan_vertices_unchanged(self) -> None:
-        heatmap_val = np.array([np.nan, np.nan])
-        unique_touch_count = np.array([0, 0])
-
-        result = apply_vertex_threshold(heatmap_val, unique_touch_count, threshold=1)
-
-        assert math.isnan(result[0])
-        assert math.isnan(result[1])
-
-    def test_above_threshold_vertices_keep_value(self) -> None:
-        heatmap_val = np.array([7.5, 0.1])
-        unique_touch_count = np.array([5, 10])
-
-        result = apply_vertex_threshold(heatmap_val, unique_touch_count, threshold=3)
-
-        assert result[0] == pytest.approx(7.5)
-        assert result[1] == pytest.approx(0.1)
-
-    def test_threshold_zero_nothing_masked(self) -> None:
-        # threshold=0: no contacted vertex can be < 0, so nothing is set to -1.
-        heatmap_val = np.array([1.0, 2.0, 3.0])
-        unique_touch_count = np.array([1, 1, 1])
-
-        result = apply_vertex_threshold(heatmap_val, unique_touch_count, threshold=0)
-
-        assert result[0] == pytest.approx(1.0)
-        assert result[1] == pytest.approx(2.0)
-        assert result[2] == pytest.approx(3.0)
-
-    def test_does_not_modify_input_array(self) -> None:
-        heatmap_val = np.array([5.0, 3.0])
-        unique_touch_count = np.array([1, 5])
-        original = heatmap_val.copy()
-
-        apply_vertex_threshold(heatmap_val, unique_touch_count, threshold=3)
-
-        np.testing.assert_array_equal(heatmap_val, original)
-
-
-# ===========================================================================
-# test_compute_threshold_from_ratio
-# ===========================================================================
-
-
-class TestComputeThresholdFromRatio:
-    """Tests for compute_threshold_from_ratio."""
-
-    def test_25_percent_of_100(self) -> None:
-        assert compute_threshold_from_ratio(25.0, 100) == 25
-
-    def test_50_percent_of_40(self) -> None:
-        assert compute_threshold_from_ratio(50.0, 40) == 20
-
-    def test_100_percent_of_10(self) -> None:
-        assert compute_threshold_from_ratio(100.0, 10) == 10
-
-    def test_zero_percent_of_zero_returns_floor_of_1(self) -> None:
-        # max(1, round(0)) → 1
-        assert compute_threshold_from_ratio(0.0, 0) == 1
-
-    def test_small_ratio_rounds_to_minimum_1(self) -> None:
-        # 1% of 1 = 0.01 → rounds to 0 → clamped to 1
-        assert compute_threshold_from_ratio(1.0, 1) == 1
-
-    def test_result_is_int(self) -> None:
-        result = compute_threshold_from_ratio(25.0, 100)
-        assert isinstance(result, int)
 
 
 # ===========================================================================

@@ -373,7 +373,7 @@ def test_the_empty_mean_is_an_empty_cell_on_disk(tmp_path):
 
 @pytest.mark.parametrize("aggregations", [["mean"], ["mean", "median", "std", "min", "max", "range"]])
 def test_statistical_extractor_gives_empty_on_an_all_empty_column(aggregations):
-    group = pd.DataFrame({UNFLAGGED: [NAN, NAN, NAN], "contact_depth": [1.0, 2.0, 3.0]})
+    group = pd.DataFrame({UNFLAGGED: [NAN, NAN, NAN], "contact_depth": [1.0, 2.0, 3.0], "contact_area": [1.0, 1.0, 1.0]})
     row = StatisticalExtractor().extract(group, {"aggregations": aggregations})
     for agg in aggregations:
         assert np.isnan(row[f"{UNFLAGGED}_{agg}"])

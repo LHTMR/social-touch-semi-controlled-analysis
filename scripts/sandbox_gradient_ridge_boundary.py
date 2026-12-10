@@ -96,10 +96,6 @@ from analysis.receptive_field_mapping.metrics.rf_gradient_boundary import (
     compute_gradient_ridge,
 )
 from analysis.receptive_field_mapping.surface.forearm_slim_uv import uv_points_to_xyz
-from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
-    compute_threshold_from_ratio,
-)
 from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     compute_interpolated_grid,
 )
@@ -246,7 +242,6 @@ def load_grid(npz_path: Path, gtype: str):
         "n_touches": int(d[f"n_touches_{gtype}"]),
         "pipeline_sigma": float(d["inflection_sigma"]),
         "pipeline_boundary_method": str(d["boundary_method"]) if "boundary_method" in d else "?",
-        "pipeline_min_overlap_pct": float(d["min_overlap_pct"]),
         "gesture_types": available,
         "session_id": str(d["session_id"]),
     }
@@ -2106,7 +2101,6 @@ def main() -> None:
     GESTURE = "all"        # one of: all, stroke, tap, stroke_proximal, stroke_distal
 
     # ----------------------- TUNABLE METHOD PARAMETERS -----------------------
-    MIN_OVERLAP_PCT: float = 5.0       # % of gesture touches a vertex must be contacted by
     INFLECTION_SIGMA = 5.0              # Gaussian smoothing sigma (matches pipeline inflection_sigma)
     MEDIAN_FILTER_SIZE: int | None = 5  # median filter on grid_z (None = no extra filtering)
     N_ANGLES = 360                      # radial rays
@@ -2178,17 +2172,14 @@ def main() -> None:
     print(f"Loading {NPZ_PATH.name}  (gesture='{GESTURE}')")
     g = load_grid(NPZ_PATH, GESTURE)
     print(f"  session={g['session_id']}  pipeline sigma={g['pipeline_sigma']}  "
-          f"pipeline method={g['pipeline_boundary_method']}  "
-          f"pipeline min_overlap_pct={g['pipeline_min_overlap_pct']}")
+          f"pipeline method={g['pipeline_boundary_method']}")
     print(f"  available gestures: {g['gesture_types']}")
 
-    threshold = compute_threshold_from_ratio(MIN_OVERLAP_PCT, g["n_touches"])
-    slim_heatmap = apply_vertex_threshold(g["heatmap_pre_threshold"], g["unique_count"], threshold)
+    slim_heatmap = g["heatmap_pre_threshold"]
     grid_u, grid_v, grid_z = compute_interpolated_grid(
         g["forearm_uv"], g["forearm_faces"], g["forearm_V"],
         slim_heatmap, median_filter_size=MEDIAN_FILTER_SIZE,
     )
-    print(f"  threshold={threshold} ({MIN_OVERLAP_PCT}% of {g['n_touches']} touches)")
     g["grid_u"] = grid_u
     g["grid_v"] = grid_v
     g["grid_z"] = grid_z

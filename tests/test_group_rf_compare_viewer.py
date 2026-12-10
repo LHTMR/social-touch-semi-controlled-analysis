@@ -76,7 +76,7 @@ def _run(root: Path, name: str, boxes: dict, depth_tmin: float, shared: Path) ->
         (folder / "references_valid_touches" / f"N1_tap_{kind}.pkl").write_bytes((shared / f"{kind}.pkl").read_bytes())
     config = dict(
         input=dict(groups_csv=str(folder / "groups.csv"), axes_csv=str(folder / "axes.csv"), touch_table_csv=str(folder / "touches.csv")),
-        results=dict(results_dir=str(folder)),
+        results=dict(results_dir=str(folder), references_dir="references_valid_touches", cm_dir="_cache_cm"),
         fixed_perimeters=dict(new_masks_npz=str(shared / "masks.npz"), old_masks_npz=str(shared / "masks.npz"), change_csv=str(shared / "change.csv")),
         method=dict(name="area_curve", hash_key=HASH_KEY),
         expected=dict(n_groups=len(groups), n_neuron_contact_types=1),
@@ -121,7 +121,7 @@ def compare(tmp_path):
                          right=[dict(label="New", axis_label="new depth", viewer_config=str(right))],
                          note="A note.", changed_axis="depth", shared_axes=["velocity", "area"],
                          cell_values=["n_touches", "area_core_mm2"], difference_colormap="RdBu_r"), fh)
-    return read_compare_config(path)
+    return read_compare_config(path, tmp_path)
 
 
 def _window(compare) -> GroupCompareViewer:
@@ -180,7 +180,7 @@ def test_config_rejects_an_unknown_key(tmp_path, compare):
     bad = tmp_path / "bad.yaml"
     bad.write_text("left: {}\nright: []\nsurprise: 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="keys"):
-        read_compare_config(bad)
+        read_compare_config(bad, tmp_path)
 
 
 def test_stores_with_other_shared_boxes_raise(compare, tmp_path):

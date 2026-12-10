@@ -71,7 +71,7 @@ def _synthetic_stage(seed: int = 0):
         w[gesture_touch_indices(labels, g)] = 1.0
         pre, c = aggregate_touch_fields(TouchResponseMatrices(t.response, t.response_mask, t.contact, w), w)
         n = int(w.sum())
-        results[g] = (pre, n, max(1, round(0.25 * n)))
+        results[g] = (pre, n)
         raw[g], cnt[g] = pre, c
         grids[g] = (gu, gv, gz)  # the grid itself is not re-checked by the builder
     prepared = PreparedBoundaryData(
@@ -79,7 +79,7 @@ def _synthetic_stage(seed: int = 0):
         forearm_uv=ctx.forearm_uv, slim_faces=ctx.slim_faces, slim_V=ctx.slim_V,
         results=results, per_gesture_grids=grids, per_gesture_slim_raw=raw,
         per_gesture_slim_unique_count=cnt, session_vmax=1.0, session_vmin=0.1,
-        min_overlap_pct=25.0, alignment_center=np.zeros(2), alignment_rotation_matrix=np.eye(2),
+        alignment_center=np.zeros(2), alignment_rotation_matrix=np.eye(2),
         alignment_angle_deg=0.0, flip_u=False, slim_vertex_colors=None,
     )
     return inputs, prepared, ctx, labels

@@ -90,7 +90,7 @@ def render_population_rf_map(
     forearm_V:
         (V, 3) 3D vertex positions used for harmonic interpolation.
     heatmap_val:
-        (V,) per-vertex RF values. NaN = uncontacted; negative finite = below-threshold.
+        (V,) per-vertex RF values. NaN = uncontacted; negative finite = legacy below-threshold marker (no longer written).
     vmax:
         Colour scale upper bound (session-wide max).
     title:
@@ -873,7 +873,6 @@ def render_population_rf_composite(
     session_id: str,
     panel_type: str,
     output_path: Path,
-    min_overlap_pct: float,
     uv_xlim: tuple[float, float],
     uv_ylim: tuple[float, float],
     median_filter_size: int | None = None,
@@ -896,7 +895,7 @@ def render_population_rf_composite(
         (V, 3) 3D vertex positions used for harmonic interpolation.
     results:
         Dict keyed by gesture type string. Each value is
-        ``(thresholded_heatmap, n_touches, threshold)``.
+        ``(heatmap, n_touches)``.
     vmax:
         Colour scale upper bound (global across all sessions).
     session_id:
@@ -905,8 +904,6 @@ def render_population_rf_composite(
         ``"scatter"`` or ``"interpolated"``.
     output_path:
         Destination PNG file path.
-    min_overlap_pct:
-        Overlap percentage shown in panel subtitles.
     uv_xlim:
         (min, max) U axis limits (global across all sessions).
     uv_ylim:
@@ -954,7 +951,7 @@ def render_population_rf_composite(
 
     for pi, gtype in enumerate(ordered_gtypes):
         ax = axes[pi]
-        heatmap_val, n_touches, threshold = results[gtype]
+        heatmap_val, n_touches = results[gtype]
 
         ax.set_facecolor('black')
         ax.tick_params(colors='white')
@@ -1006,10 +1003,7 @@ def render_population_rf_composite(
                     contour_color=contour_color,
                 )
 
-        subtitle = (
-            f"{gtype} | {n_touches} touches | "
-            f"thr={threshold} ({min_overlap_pct:.0f}%)"
-        )
+        subtitle = f"{gtype} | {n_touches} touches"
         ax.set_title(subtitle, color='white', fontsize=9)
         if pi == 0:
             ax.set_xlabel('U')

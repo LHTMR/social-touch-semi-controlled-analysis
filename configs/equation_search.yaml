@@ -1,0 +1,86 @@
+# Equation search of the groups-of-5 outcomes (production settings of the 2026-11-19 run).
+# Read only by src/analysis/equation_search/config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+# Values are copied from the sandbox code (eqsearch grids, rf_fits_rank1 pipeline/cv/selection/sensitivity/perm).
+
+shapes: [flat, linear, log, quadratic, quadratic_log, power, bell, bell_log, sigmoid, sigmoid_log]   # no hinge
+family: gamma
+link: log
+max_pair_terms: 1
+
+grids:
+  power_points: 15
+  power_exponent_range: [0.05, 5.0]
+  centre_points: 12
+  width_points: 8
+  width_range_factors: [0.1, 10.0]
+  quadratic_angle_steps: 12      # angles k * pi / 12, k = 1 .. 11
+
+cv:                              # folds over groups; fewer than loo_below groups: leave-one-out
+  seed: 20261113
+  parts: 10
+  repeats: 5
+  loo_below: 30
+
+tiers:                           # by number of groups with a value: A descriptive only, B, C
+  a_below: 20
+  b_below: 100
+
+selection:
+  sweeps: 2
+  relative_tie_tolerance: 0.0
+  maxfev_fold: 100
+  maxfev_candidate: 100
+  maxfev_base: 200
+  maxfev_final: 200
+  maxfev_nested_final: 100
+  maxfev_bootstrap: 100
+
+nested:                          # whole selection redone inside every outer training part
+  outer_parts: 5
+  repeats_tier_b: 2
+  repeats_tier_c: 1
+  seed_tag: 99
+  inner_seed_stride: 1000
+
+describe:
+  n_perm: 2000
+  n_boot: 2000
+  depth_area_high: 0.8
+
+gp:                              # Gaussian-process ceiling (scikit-learn)
+  restarts: 2
+  length_scale_bounds: [0.3, 100.0]
+  noise_bounds: [0.0001, 2.0]
+  noise_start: 0.1
+  constant_bounds: [0.01, 100.0]
+  gap: 0.05
+  bound_low_tol: 0.3001
+  bound_high_tol: 99.9
+
+bootstrap:
+  n_boot: 200
+  seed_tag: 7
+  min_refits: 20
+  warn_fraction: 0.8
+
+chance_test:
+  n_shuffles: 19
+  seed_tag: 4242
+
+features:
+  - {column: mean_velocity_mm_s, name: velocity, unit: mm/s}
+  - {column: mean_depth_mm, name: depth, unit: mm}
+  - {column: geomean_area_mm2, name: area, unit: mm2}
+
+outcomes:
+  - {column: own__max_iff_raw_hz, name: max raw IFF, unit: Hz}
+  - {column: fix__mean_core_iff_hz__basic__own, name: mean core firing, unit: Hz}
+  - {column: fix__mean_ring_mid_iff_hz__basic__own, name: mean mid-band firing, unit: Hz}
+  - {column: fix__mean_ring_foot_iff_hz__basic__own, name: mean outer-band firing, unit: Hz}
+  - {column: area_core_mm2, name: core area, unit: mm2}
+  - {column: area_mid_mm2, name: mid area, unit: mm2}
+  - {column: area_foot_mm2, name: foot area, unit: mm2}
+
+not_estimable:                   # neuron x contact type, input index (0 velocity, 1 depth, 2 area)
+  - {unit: ST16-03 tap, input_index: 0, reason: tap velocity range only 11 mm/s}
+  - {unit: ST16-03 stroke, input_index: 2, reason: stroke log-area range narrow}

@@ -122,9 +122,6 @@ class GestureVertexContext:
     n_touches: int
     """Number of touches in the gesture subset."""
 
-    threshold: int
-    """Vertex overlap threshold (touch count) used for the published map."""
-
     count_map: np.ndarray
     """(R, C) unique-touch count linearly interpolated on the grid (NaN off-mesh)."""
 
@@ -155,7 +152,7 @@ class GestureVertexContext:
             raise ValueError("GestureVertexContext.slim_faces must be an (F, 3) array")
         if f.size and (f.min() < 0 or f.max() >= n_v):
             raise ValueError("GestureVertexContext.slim_faces index outside the vertex range")
-        for name in ("n_touches", "threshold"):
+        for name in ("n_touches",):
             val = getattr(self, name)
             if isinstance(val, bool) or not isinstance(val, (int, np.integer)) or val < 1:
                 raise ValueError(f"GestureVertexContext.{name} must be a positive int, got {val!r}")

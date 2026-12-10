@@ -1,8 +1,7 @@
 """Which finished runs the all-outcomes figures read and where they are drawn.
 
-With no environment variable set, the values below are those of the current build, so it is unchanged. Set
-TOUCH_RESPONSE_FIGURE_SETTINGS to a yaml file to draw another run into another folder: every key of ``Settings`` is then required and
-an unknown key raises. An environment variable, because the figure modules read these at import, and worker processes inherit it.
+TOUCH_RESPONSE_FIGURE_SETTINGS must name a yaml file (examples: configs/legacy/touch_response_figures_*.yaml): every key of ``Settings`` is required and
+an unknown key raises; there is no built-in default folder. An environment variable, because the figure modules read these at import, and worker processes inherit it.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 ENVIRONMENT_VARIABLE = "TOUCH_RESPONSE_FIGURE_SETTINGS"
-_CROSS = Path(r"4_analysed\4_cross")
 
 
 @dataclass(frozen=True)
@@ -36,23 +34,6 @@ class Settings:
     simulation_note: str
 
 
-_CURRENT = Settings(
-    firing_dir=_CROSS / "10_touch_response_curves_valid",
-    map_dir=_CROSS / "10_touch_response_curves_map_outcomes",
-    root=Path(r"../../../../../GitHub/touch_projects/figure_review_2026-10-05\touch_response_curves_gallery_2026-11-02\all_16_outcomes"),
-    n_table_map_outcomes=9,
-    tables_hold_excluded_outcomes=True,
-    n_not_computable=12,
-    readme_opening="",
-    proposals_not_computable_line="",
-    readme_not_computable_line="",
-    page_note="",
-    two_scores_example="",
-    two_scores_example_panel="",
-    simulation_note="",
-)
-
-
 def _read_settings(path: Path) -> Settings:
     from ruamel.yaml import YAML
 
@@ -67,4 +48,6 @@ def _read_settings(path: Path) -> Settings:
 
 
 _path = os.environ.get(ENVIRONMENT_VARIABLE)
-SETTINGS = _read_settings(Path(_path)) if _path else _CURRENT
+if not _path:
+    raise RuntimeError(f"environment variable {ENVIRONMENT_VARIABLE} must name the figure settings yaml file")
+SETTINGS = _read_settings(Path(_path))

@@ -1,0 +1,48 @@
+# Settings of the 3-D groups-of-5 receptive-field viewer (scripts/launch_group_rf_3d_viewer.py).
+# Read only by src/analysis/receptive_field_mapping/gui/group_rf_3d_viewer/config.py (ruamel.yaml round-trip; a missing or unknown key raises, no defaults).
+# Relative paths are relative to this file's folder.
+
+# The run whose stored outputs are the 0 % (no coverage rule) side, and the data root it lives under.
+feature_outcomes_config: feature_outcomes.yaml
+data_root: auto
+
+# Folder of tests/legacy_coverage.py (the pinned old coverage rule, used to build the 25 % variant and the 2-of-5 preview).
+legacy_coverage_dir: ../tests
+
+# The coverage rule that the "with the rule" side stands for: a vertex of a half map needs round(share x n) presses, of a group map ceil(share x 5).
+preview_coverage_percent: 25
+
+# Where the 25 % side comes from.
+#   computed    : the viewer rebuilds the reference maps and outlines itself with the old rule, and regrows every group outline inside that reference foot.
+#   run_folder  : the viewer reads the 25 % run: global-RF and group-outcome folders = the 0 % folders + this suffix (raises when one is missing).
+# The group search and the group maps are shared by both sides (the group map has no coverage rule in the pipeline).
+source_25: run_folder
+run_folder:
+  global_rf_suffix: _cov25
+  outcomes_suffix: _cov25
+
+# Columns of group_outcomes.csv shown as zone firing (mean firing in each zone of the group's own outline).
+zone_firing_columns:
+  core: fix__mean_core_iff_hz__basic__own
+  mid: fix__mean_ring_mid_iff_hz__basic__own
+  foot: fix__mean_ring_foot_iff_hz__basic__own
+
+# Worker cap and priority of the precomputation (no more than max_workers, run at Idle priority).
+compute:
+  max_workers: 2
+  idle_priority: true
+
+# Cores this process may use (bit mask; 0xFFC0 = cores 6-15, the share agreed with the other agent on the machine, 2026-11-23).
+cpu_affinity_mask: 0xFFC0
+
+# Drawing.
+drawing:
+  line_offset_mm: 0.4            # outlines are lifted this far off the skin so the surface does not hide them
+  line_width_px: 3
+  colormap: viridis
+  nan_colour: "#bfbfbf"          # skin without a value
+  colour_0: "#ffffff"            # outlines without the coverage rule
+  colour_25: "#ff7f0e"           # outlines with the coverage rule
+  colour_pressed: "#1f77b4"      # the group's pressed area
+  colour_reference_foot: "#d62728"
+  background: "#202020"

@@ -18,7 +18,7 @@ from analysis.touch_response_curves.curves_workflow import run_touch_response_cu
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", type=Path)
-    parser.add_argument("--config", type=Path, default=Path("configs/touch_response_curves.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/legacy/touch_response_curves_contact_speed.yaml"))
     args = parser.parse_args()
     if args.output_dir.exists():
         raise FileExistsError(f"Output folder already exists: {args.output_dir}")

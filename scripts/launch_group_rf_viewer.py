@@ -2,7 +2,9 @@
 
 Launch from the repository root with::
 
-    python scripts/launch_group_rf_viewer.py [--config <yaml>]
+    python scripts/launch_group_rf_viewer.py --config <yaml> --inputs-root <folder>
+
+The input paths of the config are relative to --inputs-root (the folder that holds the box run and its tables); both arguments are required.
 """
 
 import argparse
@@ -37,8 +39,10 @@ def _show_exceptions() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "touch_response_curves_group_viewer.yaml")
-    config = read_viewer_config(parser.parse_args().config)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--inputs-root", type=Path, required=True, help="folder the input paths of the config are relative to")
+    args = parser.parse_args()
+    config = read_viewer_config(args.config, args.inputs_root)
     app = QApplication(sys.argv)
     _show_exceptions()
     window = GroupRfViewer(GroupStore(config))

@@ -651,7 +651,7 @@ class TestCleanHeatmapIslands:
 class TestTogglesParity:
     """``effective_*()`` feeds both entry points identically, ON and OFF.
 
-    ``min_overlap_pct`` / ``median_filter_size`` act earlier, in grid building
+    ``median_filter_size`` acts earlier, in grid building
     (``rf_contour_params_io.build_session_grid``) -- out of scope here (see
     ``docs/development/plans/active/rf-contour-tuning-param-toggles-and-help.md``,
     "Testing Plan"). This covers the two toggles that map directly onto
@@ -669,7 +669,6 @@ class TestTogglesParity:
     @staticmethod
     def _params(**toggle_overrides) -> GestureContourParams:
         toggles = ContourParamToggles(
-            min_overlap_pct=toggle_overrides.get("min_overlap_pct", True),
             median_filter_size=toggle_overrides.get("median_filter_size", True),
             radial_gauss_sigma=toggle_overrides.get("radial_gauss_sigma", True),
             radial_envelope_smooth_sigma=toggle_overrides.get(
@@ -677,7 +676,6 @@ class TestTogglesParity:
             ),
         )
         return GestureContourParams(
-            min_overlap_pct=25.0,
             median_filter_size=5,
             radial_gauss_sigma=8.0,
             radial_hess_sigma=5.0,

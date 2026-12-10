@@ -2,6 +2,7 @@
 import pandas as pd
 import numpy as np
 from .base import FeatureExtractor
+from analysis.touch_analytics.contact_rows import CONTACT_ROW_MEAN_COLUMNS, contact_row_mask
 from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 
 try:
@@ -16,6 +17,10 @@ class StatisticalExtractor(FeatureExtractor):
     """
     Generic aggregator: discovers all numeric columns in the input and
     summarizes each with configurable statistical aggregations.
+
+    The ``mean`` of the depth and area columns (contact_rows.CONTACT_ROW_MEAN_COLUMNS) runs over the contact rows of the
+    single touch only (contact_area > 0), the same rule as the batch path of the extraction pipeline; a single touch
+    without a contact row gets NaN. Every other aggregation and column uses all rows.
     """
 
     def extract(self, group: pd.DataFrame, config: dict) -> dict:
@@ -27,12 +32,13 @@ class StatisticalExtractor(FeatureExtractor):
             and pd.api.types.is_numeric_dtype(group[col])
         ]
 
+        contact = contact_row_mask(group) if any(c in CONTACT_ROW_MEAN_COLUMNS for c in numeric_cols) else None
         row = {}
         for col in numeric_cols:
             series = group[col]
             for agg in aggregations:
                 if agg == 'mean':
-                    row[f'{col}_mean'] = series.mean()
+                    row[f'{col}_mean'] = series[contact].mean() if col in CONTACT_ROW_MEAN_COLUMNS else series.mean()
                 elif agg == 'median':
                     row[f'{col}_median'] = series.median()
                 elif agg == 'std':
