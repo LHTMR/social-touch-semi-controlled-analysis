@@ -201,8 +201,8 @@ def _extract_session(
 
     filename = input_file.name
     if '_semicontrolled_' in filename:
-        prefix = filename.split('_semicontrolled_')[0]
-        csv_stem = f'{prefix}_semicontrolled_touch_summary.csv'
+        # session_id (not the raw name prefix): a manually-aligned input must write the plain session's file name
+        csv_stem = f'{session_id}_semicontrolled_touch_summary.csv'
     else:
         csv_stem = f'{input_file.stem}_touch_summary.csv'
 

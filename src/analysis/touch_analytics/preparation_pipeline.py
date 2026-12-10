@@ -135,7 +135,9 @@ def run_preparation(
             progress.update(1)
 
     if session_counts:
-        _write_gesture_type_summary(output_dir, session_counts)
+        # A run over a subset of the sessions keeps the rows of the sessions it did not touch (their prepared CSVs are still on disk).
+        merged_counts = {**cached_counts, **session_counts}
+        _write_gesture_type_summary(output_dir, dict(sorted(merged_counts.items())))
 
     print(f"=== preparation pipeline complete: {len(written)} outputs ===", flush=True)
     return written

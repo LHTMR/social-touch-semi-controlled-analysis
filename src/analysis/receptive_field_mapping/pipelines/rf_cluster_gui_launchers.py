@@ -198,6 +198,8 @@ def launch_touch_playback_explorer(
     contact_depth_field: Optional[dict] = None,
     *,
     depth_weight_alpha: float,
+    feature_outcomes_config: Path,
+    neuron_labels_config: Path,
 ) -> None:
     """Launch the Touch Playback Explorer GUI for all sessions in input_items.
 
@@ -224,8 +226,21 @@ def launch_touch_playback_explorer(
         the map in ``single_touch_rf_maps_mean.npz`` are the same quantity.  There
         is no default at any level: an un-threaded alpha is a ``TypeError`` here,
         not a window quietly drawing the unweighted map.
+    feature_outcomes_config:
+        **Required.** The feature-outcomes run config (``configs/feature_outcomes_*.yaml``)
+        whose single-touch table (``touch_table_all.csv`` of its table stage, scope suffix
+        included) supplies the measured values and validity of the info panel.
+    neuron_labels_config:
+        **Required.** ``configs/neuron_labels.yaml`` (key ``neuron_labels``): each session's N1-N11 label.
     """
+    from analysis.feature_outcomes.common import folders_for
+    from analysis.feature_outcomes.config import load_config as load_feature_outcomes_config
     from analysis.receptive_field_mapping.data.touch_playback_data import load_playback_data
+    from analysis.receptive_field_mapping.data.touch_playback_info import (
+        excluded_keys_of_session,
+        load_neuron_labels,
+        load_touch_infos,
+    )
     from analysis.receptive_field_mapping.pipelines.rf_single_touch_pipeline import (
         _require_depth_field_config,
     )
@@ -261,11 +276,36 @@ def launch_touch_playback_explorer(
 
     first_label, first_data = sessions[0]
 
+    # Labels and measured values of every single touch: the single-touch table of the
+    # final feature-outcomes run (measured) + the series CSV (protocol labels).
+    fo_cfg = load_feature_outcomes_config(feature_outcomes_config)
+    neuron_label_of = load_neuron_labels(neuron_labels_config)
+    # Gesture types the single-touch table keeps (its builder's scope); other types in the playback data are shown flagged "not in the analysis".
+    from analysis.touch_analytics.single_touch.config import load_config as load_table_config
+
+    table_cfg = load_table_config(fo_cfg.sub_config_paths["single_touch_table"])
+    table_gesture_types = tuple(table_cfg.tap_gesture_types) + tuple(table_cfg.stroke_gesture_types)
+    touch_infos = {}
+    for (session_id, series_csv, _), (_, database_path) in zip(session_specs, input_items, strict=True):
+        table_csv = folders_for(fo_cfg, database_path).table / "touch_table_all.csv"
+        touch_infos[session_id] = load_touch_infos(
+            session_id, series_csv, table_csv, neuron_label_of[session_id.split("_", 1)[1]], table_gesture_types,
+            excluded=excluded_keys_of_session(table_cfg, session_id, series_csv),
+        )
+        n_excluded = sum(1 for i in touch_infos[session_id].values() if i.excluded_reason is not None)
+        n_flagged = sum(1 for i in touch_infos[session_id].values() if not i.in_table) - n_excluded
+        print(f"[Touch Playback] {session_id}: {n_flagged} single touch(es) of a gesture type outside the analysis table "
+              f"{table_gesture_types} and {n_excluded} excluded by configuration are shown flagged 'not in the analysis'", flush=True)
+
     app = QApplication.instance() or QApplication(sys.argv)
     viewer = TouchPlaybackExplorer(
         playback_data=first_data,
-        sessions=sessions,
+        sessions=[(f"{touch_infos[sid][next(iter(touch_infos[sid]))].neuron_label} ({sid})", data) for sid, data in sessions],
+        touch_infos={
+            f"{infos[next(iter(infos))].neuron_label} ({sid})": infos for sid, infos in touch_infos.items()
+        },
         depth_weight_alpha=depth_weight_alpha,
+        title=f"Touch Playback Explorer - {', '.join(i[next(iter(i))].neuron_label for i in touch_infos.values())}",
     )
     viewer.show()
     app.exec_()

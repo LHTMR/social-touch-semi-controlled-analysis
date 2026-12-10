@@ -33,6 +33,7 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
 )
 from analysis.touch_analytics.clustering_pipeline import DATA_TYPE_TO_COLUMNS
 from analysis.touch_analytics.non_feature_columns import raise_on_non_feature_summary_columns
+from analysis.pipeline.session_input_variant import aggregated_session_csv_in
 from analysis.pipeline.shared_constants import GESTURE_TYPES, NERVE_SPIKE_COL, CONTACT_POINTS_COL
 from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES, analysed_dir
 from analysis.touch_analytics.pipeline_shared import (
@@ -606,19 +607,19 @@ def run_cluster_rf_extraction(
                     )
                     continue
                 _session_dir = session_dir_map[sid]
-                _agg_csvs = list(_session_dir.glob('*_semicontrolled_aggregated_session.csv'))
-                if not _agg_csvs:
+                _agg_csv = aggregated_session_csv_in(_session_dir)
+                if _agg_csv is None:
                     logger.warning(
                         "No aggregated CSV in %s. Skipping session %s.", _session_dir, sid
                     )
                     continue
                 try:
-                    _session_df = _load_session_aggregated(_agg_csvs[0])
+                    _session_df = _load_session_aggregated(_agg_csv)
                 except ValueError as _exc:
                     logger.warning("Skipping session %s: %s", sid, _exc)
                     continue
                 except Exception:
-                    logger.exception("Error reading %s", _agg_csvs[0].name)
+                    logger.exception("Error reading %s", _agg_csv.name)
                     continue
 
                 session_dfs[sid] = _session_df

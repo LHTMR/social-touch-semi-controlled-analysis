@@ -94,7 +94,8 @@ def _extract_session_id(csv_path: Path) -> str:
     """Return the session ID prefix from the filename, or the stem if the pattern is absent."""
     name = csv_path.name
     if '_semicontrolled_' in name:
-        return name.split('_semicontrolled_')[0]
+        from analysis.pipeline.session_input_variant import session_id_of_csv_name
+        return session_id_of_csv_name(name)
     return csv_path.stem
 
 

@@ -1,0 +1,24 @@
+# Sessions whose final input is the manually aligned data of the parent repository (2026-12-08), instead of the unlabelled step-7 files.
+# Read only by src/analysis/pipeline/session_input_variant.py (ruamel.yaml round-trip; a missing or unknown key raises, there are no defaults).
+#
+# For a session listed under `sessions` the pipeline reads
+#   <session merged root>/<session>_manually-aligned_semicontrolled_aggregated_session.csv   (never the unlabelled CSV, which must then also exist or not: it is ignored but never picked)
+#   <session merged root>/<session>_manually-aligned_forearm.ply
+#   <session merged root>/<blocks_stage_dir>/   (the per-block interpolated depth fields; replaces parameters.contact_depth_field.blocks_stage_dir for this session)
+# and every output keeps the plain session id (the token is stripped from the file name).
+# A session NOT listed must not have a manually-aligned CSV in its folder: discovery raises (two candidate inputs, no silent choice).
+manually_aligned:
+  token: manually-aligned
+  blocks_stage_dir: blocks_manually_aligned
+  sessions:
+    - 2022-06-14_ST13-01     # N3
+    - 2022-06-14_ST13-02     # N10
+    - 2022-06-14_ST13-03     # N8
+    - 2022-06-15_ST14-01     # N1
+    - 2022-06-15_ST14-02     # N9
+    - 2022-06-15_ST14-04     # N6
+    - 2022-06-17_ST16-02     # N4
+    - 2022-06-17_ST16-03     # N11
+    - 2022-06-17_ST16-05     # N2
+    - 2022-06-22_ST18-01     # N7
+    - 2022-06-22_ST18-04     # N5

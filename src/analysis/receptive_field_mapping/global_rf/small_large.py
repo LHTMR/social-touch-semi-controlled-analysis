@@ -96,6 +96,9 @@ def core_centre_start(core: np.ndarray, u_mm: np.ndarray, v_mm: np.ndarray) -> t
 REASON_START_UNCOVERED = "declared: the start cell (centre of the small-contact core) has no value under the coverage rule"
 """Reason text of a large half that has no outline because its start cell lies outside the cells the coverage rule keeps (declared in expected.large_start_uncovered_units)."""
 
+REASON_OUTLINE_FAILED = "declared: the outline growth of the large half failed"
+"""Reason text of a large half that has no outline because its area curve has no usable range (final run, 2026-12-09: ST18-01 tap); declared in the same list, expected.large_start_uncovered_units."""
+
 
 def large_outline(cfg: GlobalRfConfig, session: Mapping[str, Any], touch_data: Mapping[str, Any], touches: np.ndarray, small: HalfOutline,
                   where: str, start_uncovered_reason: str | None = None) -> HalfOutline:
@@ -112,10 +115,13 @@ def large_outline(cfg: GlobalRfConfig, session: Mapping[str, Any], touch_data: M
     cell = (float(session["cell_mm"][0]), float(session["cell_mm"][1]))
     g = OL.grow(hm.z, cell, cfg.maps.area_curve, seed=start)
     if start_uncovered_reason is not None:
-        # Declared exception: the start cell must really have no map value, otherwise the declaration is stale and raises.
-        if g.status != "no_value_inside_reference":
-            raise ValueError(f"{where} large: declared as start uncovered ({start_uncovered_reason}) but the outline status is {g.status}")
-        return _no_outline("large", touches, f"{REASON_START_UNCOVERED}: {start_uncovered_reason}", hm.z)
+        # Declared exception: the large half really has no outline, either because the start cell has no map value or because the area curve of the grown outline has no usable
+        # range (status outline_failed); otherwise the declaration is stale and raises.
+        if g.status == "no_value_inside_reference":
+            return _no_outline("large", touches, f"{REASON_START_UNCOVERED}: {start_uncovered_reason}", hm.z)
+        if g.status == "outline_failed":
+            return _no_outline("large", touches, f"{REASON_OUTLINE_FAILED} ({g.reason}): {start_uncovered_reason}", hm.z)
+        raise ValueError(f"{where} large: declared as start uncovered or outline failed ({start_uncovered_reason}) but the outline status is {g.status}")
     return _grown("large", touches, hm.z, g, cell, f"{where} large", centre)
 
 

@@ -225,3 +225,13 @@ def test_large_start_declared_but_covered_raises(monkeypatch):
     assert h.status == SL.STATUS_OK
     with pytest.raises(ValueError, match="declared as start uncovered"):
         SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap", "start cell uncovered")
+
+
+def test_large_outline_failed_raises_unless_declared(monkeypatch):
+    cfg, session, small = _large_inputs(monkeypatch, hole_at_start=False)
+    failed = type("G", (), {"status": "outline_failed", "reason": "AreaCurveUnavailable: range too short", "masks": None, "seed": None})()
+    monkeypatch.setattr(SL.OL, "grow", lambda *a, **k: failed)
+    with pytest.raises(ValueError, match="outline_failed"):
+        SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap")
+    h = SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap", "area curve range too short")
+    assert h.status == SL.STATUS_NO_OUTLINE and h.masks is None and h.reason.startswith(SL.REASON_OUTLINE_FAILED) and h.n == 40

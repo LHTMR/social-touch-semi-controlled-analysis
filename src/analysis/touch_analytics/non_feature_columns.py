@@ -30,6 +30,9 @@ FRAME_NON_FEATURE_COLUMNS = frozenset({
     # Provenance flag of the contact interpolation stage (bool, which counts as
     # numeric in pandas): says whether a row's contact was filled, not what it was.
     'contact_points_is_interpolated',
+    # Provenance flag of the edge projection (bool): says whether a row's contact point was projected onto the scan edge, not what it was.
+    # The rows count as contact like any other (decision 2026-12-08); the flag is no per-touch feature.
+    'contact_points_is_edge_projected',
     # Per-frame contact-point list (text, set on Kinect rows only). If a file's
     # cells were all empty it would read as float; never a feature.
     'contact_points',

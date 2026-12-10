@@ -246,7 +246,9 @@ def session_id_from_path(p: Path) -> str:
     """
     name = p.name
     if '_semicontrolled_' in name:
-        return name.split('_semicontrolled_')[0]
+        # The manually-aligned token of the final input files is not part of the session id (outputs keep the plain id).
+        from .session_input_variant import session_id_of_csv_name
+        return session_id_of_csv_name(name)
     return p.stem
 
 

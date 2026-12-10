@@ -25,7 +25,7 @@ from analysis.receptive_field_mapping.data.contact_depth_field_interpolated_io i
     SESSION_ARROW_SCHEMA,
 )
 
-SESSION = "2022-06-15_ST14-02"
+SESSION = "2022-01-01_ST99-99"   # a made-up session: every real session is declared as manually aligned (configs/session_input_variants.yaml), the fixtures write the plain file names
 BLOCK_ID = "04"
 BLOCK_CSV = f"{SESSION}_semicontrolled_block-order-{BLOCK_ID}_merged_data_pca-xyz.csv"
 BLOCK_PARQUET = (
@@ -74,7 +74,7 @@ def block_metadata(**overrides: str) -> dict[str, str]:
         "sign_convention": "negative_is_penetrating",
         "pipeline_stage": "postprocessing",
         "schema": "contact_depth_field_interpolated",
-        "schema_version": "3",
+        "schema_version": "4",
         "source_schema_version": "2",
         "produced_by": "postprocessing.contact_interpolation.pipeline_stage",
         "source_commit": "0000000",
@@ -93,6 +93,7 @@ def entries(
     depths: Sequence[float] | None = None,
     measured: Sequence[bool] | None = None,
     touch_ids: Sequence[int] | None = None,
+    edge_projected: Sequence[bool] | None = None,
 ) -> dict[str, np.ndarray]:
     """Column arrays of a block table; x is the vertex position (vertex k at x=k)."""
     n = len(rows)
@@ -112,6 +113,9 @@ def entries(
         ),
         "touch_id": np.asarray(
             touch_ids if touch_ids is not None else [1] * n, dtype=np.int32
+        ),
+        "is_edge_projected": np.asarray(
+            edge_projected if edge_projected is not None else [False] * n, dtype=bool
         ),
     }
 
@@ -143,7 +147,7 @@ def session_metadata(block_ids: Sequence[str], **overrides: str) -> dict[str, st
                "merged_csv": block_csv_name(b), "contact_mode": "single",
                "gap_counts": {}, "n_rows": 0} for b in block_ids]
     meta = {**carried, "schema": "contact_depth_field_interpolated_session",
-            "schema_version": "2", "produced_by": "_4_merging.aggregate_blocks_session",
+            "schema_version": "3", "produced_by": "_4_merging.aggregate_blocks_session",
             "blocks": json.dumps(blocks)}
     meta.update(overrides)
     return meta
