@@ -1,0 +1,62 @@
+# Stage E finish (2026-12-09 afternoon): group maps and group outcomes of _cov25_final only; the table, global RF, inputs and search of the same folders were rebuilt at 13:43 to 13:53 on stage E data and stay as they are.
+# Maps forced, but the folder holds only the in-progress record (a file; the stage cannot resume, so a marker blocks an unforced start). begin() then unlinks that one file and removes no directory, which avoids the OneDrive read-only reparse-point failure of the directory removal. Outcomes forced (its folder holds files only).
+# Workers: maps 2 (one worker peaks at several GB; two earlier attempts ran out of memory), outcomes 4.
+# Final run (2026-12-09): groups-of-5 chain on all 22 units of the 11 sessions, final manually aligned data, folders _cov25_final (configs/feature_outcomes_cov25_final.yaml).
+# Frame-placement rerun (2026-12-07): groups-of-5 chain on 3_merged, folders _cov25_fp (configs/feature_outcomes_cov25_final.yaml).
+# 25 % coverage run (decision 2026-11-23): single-touch table, global RF (25 % rule), inputs manifest, group search, group maps and group outcomes, on all 22 units, folders suffixed _cov25 (configs/feature_outcomes_cov25_final.yaml). Equation fits, chance test, collect, verify and report are NOT in this DAG.
+# Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25.yaml
+
+# Workers (decision 2026-11-23, 10 cores at Idle priority, 40 GB free RAM): measured in the 3-unit smoke run, one worker of the group maps and group outcomes stages peaks at about 7.3 GB
+# (working set; private memory up to 6.8 GB), so 4 workers need about 29 GB and 8 would need about 58 GB, which the low-memory guard would kill (it killed the 2026-11-21 run). Global RF 4, search 8.
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, 
+      valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, 
+      valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, 
+      valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
+  # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
+  # to the database root (e.g. "03_metadata/MNG-DataSummary.xlsx").
+  # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
+  neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  # Map and area-curve outline of every group of 5 single touches.
+  # Output: 4_analysed/4_cross/60_build_group_maps/{_cache,_rows}/
+  cross_build_group_maps:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: true
+      config_path: configs/feature_outcomes_cov25_final.yaml
+      workers: 2
+    depends_on: []
+
+  # Outlines grown inside the unit's small-contact foot, zone firing, raw maximum and zone areas of every group (7 outcomes).
+  # Output: 4_analysed/4_cross/70_build_group_outcomes/{group_outcomes,footseed_groups,missing_zone_values}.csv
+  cross_build_group_outcomes:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: true
+      config_path: configs/feature_outcomes_cov25_final.yaml
+      workers: 4
+    depends_on: [cross_build_group_maps]
