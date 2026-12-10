@@ -89,6 +89,10 @@ tasks:
       # default, so removing this key raises instead of quietly drawing the unweighted
       # map. 0.0 reproduces the pre-weighting heatmap exactly.
       depth_weight_alpha: 1.0
+      # Info panel of the Touch Playback Explorer: the single-touch table (measured velocity, depth, area, validity) is the one of this
+      # feature-outcomes run (path relative to configs/; its table stage folder incl. output suffix), and the N1-N11 mapping is configs/neuron_labels.yaml (path relative to configs/).
+      feature_outcomes_config: feature_outcomes_cov25_final.yaml
+      neuron_labels_config: neuron_labels.yaml
       # Contact vertices come from parameters.contact_depth_field, as in the
       # processing DAG, so the viewer draws the assignment the pipeline writes.
     depends_on: []

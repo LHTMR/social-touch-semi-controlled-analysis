@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -216,49 +217,58 @@ def _save_playback_cache(
                 measured_parts.append(np.asarray(measured, dtype=bool))
 
     cp_counts = np.asarray(counts, dtype=np.int64)
-    if pts_parts:
-        # float32 and int32 are the parquet's own dtypes: no information is lost.
-        cp_pts = np.concatenate(pts_parts, axis=0).astype(np.float32)
-        cp_vtx = np.concatenate(vtx_parts).astype(np.int32)
-        cp_depth = np.concatenate(depth_parts).astype(np.float64)
-        cp_measured = np.concatenate(measured_parts).astype(bool)
-    else:
-        cp_pts = np.empty((0, 3), dtype=np.float32)
-        cp_vtx = np.empty(0, dtype=np.int32)
-        cp_depth = np.empty(0, dtype=np.float64)
-        cp_measured = np.empty(0, dtype=bool)
 
     provenance = list(data.depth_field_provenance)
     optional_arrays: dict = {}
     if data.session_data.forearm_vertex_colors is not None:
         optional_arrays["forearm_vertex_colors"] = data.session_data.forearm_vertex_colors
 
+    def _packed(parts: list, shape_tail: tuple, dtype) -> np.ndarray:
+        """Concatenate *parts* straight into one preallocated *dtype* array (no float64 intermediate: a large session has 3e8 contact points)."""
+        n = sum(len(x) for x in parts)
+        out = np.empty((n, *shape_tail), dtype=dtype)
+        at = 0
+        for x in parts:
+            out[at:at + len(x)] = x  # float64 -> float32 / int64 -> int32 are the parquet's own dtypes: no information is lost
+            at += len(x)
+        return out
+
+    # The four big arrays are built, written and freed one at a time (peak = one array), the same archive layout as ``np.savez_compressed``.
+    big = {
+        "cp_pts": lambda: _packed(pts_parts, (3,), np.float32),
+        "cp_vtx": lambda: _packed(vtx_parts, (), np.int32),
+        "cp_depth": lambda: _packed(depth_parts, (), np.float64),
+        "cp_measured": lambda: _packed(measured_parts, (), bool),
+    }
+    small = dict(
+        cache_schema_version=np.array(PLAYBACK_CACHE_SCHEMA_VERSION, dtype=np.int64),
+        touch_keys=touch_keys,
+        touch_block_ids=touch_block_ids,
+        gesture_types=gesture_types,
+        frame_spikes_data=frame_spikes_data,
+        frame_spikes_counts=frame_spikes_counts,
+        frame_iff_data=frame_iff_data,
+        cp_counts=cp_counts,
+        forearm_vertices=data.session_data.forearm_vertices,
+        depth_provenance_block_files=np.array([pv.source_block_file for pv in provenance], dtype=str),
+        depth_provenance_sidecar_paths=np.array([pv.sidecar_path for pv in provenance], dtype=str),
+        depth_provenance_spaces=np.array([pv.coordinate_space for pv in provenance], dtype=str),
+        **optional_arrays,
+    )
+
+    def _member(zf, name: str, arr: np.ndarray) -> None:
+        with zf.open(name + ".npy", "w", force_zip64=True) as fh:
+            np.lib.format.write_array(fh, np.asanyarray(arr), allow_pickle=False)
+
     tmp_path = cache_path.with_name(cache_path.name + ".tmp")
     try:
-        with open(tmp_path, "wb") as fh:
-            np.savez_compressed(
-                fh,
-                cache_schema_version=np.array(PLAYBACK_CACHE_SCHEMA_VERSION, dtype=np.int64),
-                touch_keys=touch_keys,
-                touch_block_ids=touch_block_ids,
-                gesture_types=gesture_types,
-                frame_spikes_data=frame_spikes_data,
-                frame_spikes_counts=frame_spikes_counts,
-                frame_iff_data=frame_iff_data,
-                cp_counts=cp_counts,
-                cp_pts=cp_pts,
-                cp_vtx=cp_vtx,
-                cp_depth=cp_depth,
-                cp_measured=cp_measured,
-                forearm_vertices=data.session_data.forearm_vertices,
-                depth_provenance_block_files=np.array(
-                    [pv.source_block_file for pv in provenance], dtype=str),
-                depth_provenance_sidecar_paths=np.array(
-                    [pv.sidecar_path for pv in provenance], dtype=str),
-                depth_provenance_spaces=np.array(
-                    [pv.coordinate_space for pv in provenance], dtype=str),
-                **optional_arrays,
-            )
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+            for name, arr in small.items():
+                _member(zf, name, arr)
+            for name, build in big.items():
+                arr = build()
+                _member(zf, name, arr)
+                del arr
         os.replace(tmp_path, cache_path)
     except BaseException:
         # Remove the partial archive, then let the original error propagate.

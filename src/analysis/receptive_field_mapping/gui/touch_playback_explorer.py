@@ -1,6 +1,9 @@
-"""Touch Playback Explorer GUI — dual 3D view for per-touch animation.
+"""Touch Playback Explorer GUI — triple 3D view for per-touch animation.
 
-Presents two side-by-side PyVista 3D forearm views:
+Every single touch is trimmed to its contact (first to last frame with contact points, see
+``data.touch_playback_info``); Left / Right arrow keys step to the previous / next single touch of the session.
+
+Presents three side-by-side PyVista 3D forearm views:
   - Left:  current-frame contact points on the forearm point cloud (PLY vertex
            colours when available, grey otherwise), coloured by **penetration
            depth in millimetres** on a ``cool`` colourmap with its own
@@ -15,6 +18,11 @@ Presents two side-by-side PyVista 3D forearm views:
            total weight), or no neural value — and never "zero response".  The
            toolbar counts the contacted vertices in that state, because grey
            alone cannot distinguish an excluded vertex from an untouched one.
+  - Third: the RF map of the whole single touch (depth-weighted mean IFF in Hz,
+           the pipeline's ``mean_depthw`` map, computed by the pipeline's own
+           ``_compute_touch_rf``), static for the selected single touch, with a
+           colour bar in Hz.  An info dock lists labels, measured values,
+           validity and duration of the single touch.
 
 A toolbar provides session / trial / touch dropdowns, playback controls
 (Play, Play All, Stop), a speed spinbox, a heatmap mode combo, and a frame
@@ -24,16 +32,15 @@ counter.
 import logging
 import os
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import pyvista as pv
 import vtk
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QElapsedTimer, QEvent, QObject, Qt, QTimer
 from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -41,6 +48,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSplitter,
     QToolBar,
@@ -49,10 +57,22 @@ from PyQt5.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
+from analysis.receptive_field_mapping.gui.touch_timeline_plot import TouchTimelinePlot
+
 from analysis.receptive_field_mapping.data.contact_depth_field_io import (
     penetration_from_signed_mm,
 )
 from analysis.receptive_field_mapping.data.touch_playback_data import PlaybackData, TouchEvent
+from analysis.receptive_field_mapping.data.touch_playback_info import (
+    NoContactError,
+    SingleTouchInfo,
+    TouchKey,
+    info_text,
+    outward_view,
+    touch_key,
+    touch_rf_map,
+    trim_touch_to_contact,
+)
 from analysis.receptive_field_mapping.data.touch_frame_weights import (
     touch_frame_penetrating_contacts,
     touch_label,
@@ -259,6 +279,62 @@ DEPTH_SCALAR_BAR_TITLE: str = "Penetration (mm)"
 # to the wrong plotter and silently coloured by the wrong quantity.
 DEPTH_SCALARS_NAME: str = "penetration_mm"
 
+# Third view: the RF map of the whole single touch (pipeline ``mean_depthw``, Hz).
+# Same colormap as the right panel (both are firing rate in Hz), its own array and
+# scalar-bar title (constant across touches, see DEPTH_SCALAR_BAR_TITLE).
+RF_MAP_CMAP: str = "inferno"
+RF_MAP_SCALARS_NAME: str = "rf_map_hz"
+RF_MAP_SCALAR_BAR_TITLE: str = "RF map: mean IFF (Hz)"
+
+# Middle view colour scale. Log mode colours on log10 of the IFF in Hz (colour-bar ticks stay in Hz); a cell with exactly 0 Hz cannot be logged and gets
+# ZERO_HZ_COLOR (legend swatch "0 Hz"), distinct from the grey of "no estimate". Display only: the data are unchanged.
+HEATMAP_CMAP: str = "inferno"
+ZERO_HZ_COLOR: str = "#2b6cb0"
+ZERO_HZ_LEGEND: str = "0 Hz"
+IFF_BAR_TITLE_LINEAR: str = "IFF (Hz)"
+IFF_BAR_TITLE_LOG: str = "IFF (Hz), log scale"
+SPIKE_BAR_TITLE: str = "Spike density"
+
+
+def log_color_range(positive_min: Optional[float], session_max: float) -> Tuple[float, float]:
+    """Fixed log colour range ``(lo, hi)`` in Hz of one single touch: ``hi`` = the session's maximum IFF (as in linear mode); ``lo`` = the smallest
+    positive value of the touch's RF map, but at least one decade below ``hi`` (``lo <= hi / 10``); with no positive value, ``hi / 1000``.
+    """
+    if not np.isfinite(session_max) or session_max <= 0.0:
+        raise ValueError(f"log_color_range: the session maximum IFF must be positive, got {session_max}")
+    hi = float(session_max)
+    if positive_min is None:
+        return hi / 1000.0, hi
+    return min(float(positive_min), hi / 10.0), hi
+
+
+def log_display_scalars(values: np.ndarray, lo: float) -> np.ndarray:
+    """Display values for the log scale: NaN stays NaN (no estimate); positive values are clipped up to *lo* (a colour-range floor, drawn in the lowest
+    colour); exactly 0 goes to ``lo / 10``, below the range, which the mapper paints with ``ZERO_HZ_COLOR``. Negative values raise."""
+    v = np.array(values, dtype=np.float64)
+    finite = np.isfinite(v)
+    if (v[finite] < 0).any():
+        raise ValueError("log_display_scalars: negative IFF value")
+    out = v.copy()
+    pos = finite & (v > 0)
+    out[pos] = np.maximum(v[pos], lo)
+    out[finite & (v == 0)] = lo / 10.0
+    return out
+
+
+# Playback runs on a wall clock: one tick every PLAYBACK_TICK_MS (~30 fps) shows the row at ``origin + elapsed * speed`` (data rows are 1 kHz, so
+# 1 row = 1 ms), skipping rows as needed; every skipped row is still accumulated into the heatmap. Speed 1x = real time.
+PLAYBACK_TICK_MS: int = 33
+PLAYBACK_SPEEDS: Tuple[float, ...] = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0)
+DEFAULT_PLAYBACK_SPEED: float = 1.0
+ROWS_PER_MS: float = 1.0
+VIDEO_FPS: int = 30
+
+# View titles (drawn as text inside each plotter).
+LEFT_VIEW_TITLE: str = "Contact depth, current frame"
+RIGHT_VIEW_TITLE: str = "Heatmap accumulating from contact start"
+MAP_VIEW_TITLE: str = "RF map of this single touch (depth-weighted)"
+
 
 def frame_penetration_mm(touch: TouchEvent, frame_idx: int) -> np.ndarray:
     """Return frame *frame_idx*'s ``(K_i,)`` penetration depths in millimetres.
@@ -417,6 +493,43 @@ def add_contact_patch(
         copy_mesh=False,
     )
     actor.mapper.scalar_range = clim
+    return actor
+
+
+def _ordered_touches(data: PlaybackData) -> List[TouchEvent]:
+    """Every single touch of *data* in session order: block (numeric) -> trial -> single touch id."""
+    out: List[TouchEvent] = []
+    for bid in data.block_order_ids:
+        for tid in data.trial_ids_by_block[bid]:
+            out.extend(data.touches_by_block_trial[(bid, tid)])
+    return out
+
+
+class _ArrowKeyFilter(QObject):
+    """Application-level Left / Right handler: previous / next single touch, whichever widget of *window* has the focus.
+
+    Installed on the ``QApplication`` so a focused combo box, spin box, slider or 3D view cannot swallow the key. The slider stays operable by
+    mouse, Up / Down, PageUp / PageDown, Home and End. An open combo-box popup keeps its own arrow keys.
+    """
+
+    def __init__(self, window: "TouchPlaybackExplorer") -> None:
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() != QEvent.KeyPress or event.key() not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Space):
+            return False
+        if event.modifiers() != Qt.NoModifier or QApplication.activePopupWidget() is not None:
+            return False
+        if not isinstance(obj, QWidget) or obj.window() is not self._window:
+            return False
+        if event.key() == Qt.Key_Space:
+            # Swallowed here, so a focused button or check box never sees it; a held key does not toggle repeatedly.
+            if not event.isAutoRepeat():
+                self._window.toggle_play_stop()
+            return True
+        self._window.step_single_touch(-1 if event.key() == Qt.Key_Left else 1)
+        return True
 
 
 class TouchPlaybackExplorer(QMainWindow):
@@ -434,6 +547,11 @@ class TouchPlaybackExplorer(QMainWindow):
         the processing DAG's, and both scripts read it with no default.  Passing
         ``0.0`` reproduces the unweighted heatmap this window drew before depth
         weighting existed.
+    touch_infos:
+        **Keyword-only and required.** ``session label -> {(block_order_id, trial_id,
+        single_touch_id): SingleTouchInfo}`` (``data.touch_playback_info.load_touch_infos``):
+        labels and measured values of every single touch for the info panel.
+        Every single touch of every session must have an entry; one without raises.
     sessions:
         Optional list of ``(label, PlaybackData)`` tuples for the session
         selector.  If ``None``, defaults to ``[("Session 1", playback_data)]``.
@@ -448,6 +566,7 @@ class TouchPlaybackExplorer(QMainWindow):
         playback_data: PlaybackData,
         *,
         depth_weight_alpha: float,
+        touch_infos: Mapping[str, Mapping[TouchKey, SingleTouchInfo]],
         sessions: Optional[List[Tuple[str, PlaybackData]]] = None,
         title: str = "Touch Playback Explorer",
         parent: Optional[QWidget] = None,
@@ -460,12 +579,43 @@ class TouchPlaybackExplorer(QMainWindow):
         self._sessions: List[Tuple[str, PlaybackData]] = (
             sessions if sessions is not None else [("Session 1", playback_data)]
         )
+        self._touch_infos = touch_infos
+        for label, data in self._sessions:
+            if label not in touch_infos:
+                raise ValueError(f"TouchPlaybackExplorer: no single-touch info for session {label!r}")
+            missing = [
+                touch_key(te) for touches in data.touches_by_block_trial.values() for te in touches
+                if touch_key(te) not in touch_infos[label]
+            ]
+            if missing:
+                raise ValueError(
+                    f"TouchPlaybackExplorer: {len(missing)} single touch(es) of session {label!r} are missing from the single-touch "
+                    f"table, first (block, trial, single touch) = {missing[0]}"
+                )
+        self._session_label: str = self._sessions[0][0]
+        self._touch_order: List[TouchEvent] = _ordered_touches(self._data)
         self._initialized = False
+        # The touch as loaded (all frames) and the one played (trimmed to its contact frames).
+        self._full_touch: Optional[TouchEvent] = None
         self._current_touch: Optional[TouchEvent] = None
+        self._rf_map: Optional[np.ndarray] = None
+        self._no_contact_message: Optional[str] = None
+        self._forearm_cloud_map: Optional[pv.PolyData] = None
+        self._rf_map_actor = None
+        # Left view: one contact actor + scalar bar per session, updated in place every frame (never re-created per frame).
+        self._contact_actor = None
+        self._contact_cloud: Optional[pv.PolyData] = None
+        # Middle view colour scale (display only).
+        self._log_scale: bool = False
+        self._log_lo: float = 1.0
+        self._heat_bar_title: Optional[str] = None
+        self._displayed_frame: int = 0
         self._current_frame: int = 0
         self._syncing: bool = False  # camera link re-entrancy guard
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._advance_frame)
+        self._clock = QElapsedTimer()
+        self._clock_origin_row: int = 0
         self._play_queue: list[TouchEvent] = []  # for Play All
         self._forearm_cloud_left: Optional[pv.PolyData] = None
         self._forearm_cloud_right: Optional[pv.PolyData] = None
@@ -487,6 +637,8 @@ class TouchPlaybackExplorer(QMainWindow):
         self._session_max_iff: float = 1.0
 
         self._build_ui()
+        self._arrow_filter = _ArrowKeyFilter(self)
+        QApplication.instance().installEventFilter(self._arrow_filter)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -515,6 +667,7 @@ class TouchPlaybackExplorer(QMainWindow):
         root.addLayout(slider_row)
         self._frame_slider.valueChanged.connect(self._on_slider_changed)
 
+        # Row 1 (about 80 %): three 3D views + the info panel. Row 2 (about 20 %): time series of the single touch.
         splitter = QSplitter(Qt.Horizontal)
 
         self._plotter_left = QtInteractor(self)
@@ -523,10 +676,35 @@ class TouchPlaybackExplorer(QMainWindow):
         self._plotter_right = QtInteractor(self)
         splitter.addWidget(self._plotter_right.interactor)
 
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
+        self._plotter_map = QtInteractor(self)
+        splitter.addWidget(self._plotter_map.interactor)
 
-        root.addWidget(splitter, 1)
+        # Info panel of the current single touch.
+        self._info_label = QLabel("")
+        self._info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._info_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self._info_label.setWordWrap(True)
+        self._info_label.setMargin(6)
+        self._info_label.setMinimumWidth(330)
+        info_scroll = QScrollArea()  # scrolls instead of forcing row 1 taller than its 80 %
+        info_scroll.setWidgetResizable(True)
+        info_scroll.setMinimumWidth(350)
+        info_scroll.setWidget(self._info_label)
+        splitter.addWidget(info_scroll)
+
+        for i in range(3):
+            splitter.setStretchFactor(i, 1)
+        splitter.setStretchFactor(3, 0)
+
+        self._timeline = TouchTimelinePlot(self)
+        self._rows = QSplitter(Qt.Vertical)
+        self._rows.addWidget(splitter)
+        self._rows.addWidget(self._timeline)
+        self._rows.setChildrenCollapsible(False)
+        self._rows.setStretchFactor(0, 4)
+        self._rows.setStretchFactor(1, 1)
+        self._rows.setSizes([800, 200])
+        root.addWidget(self._rows, 1)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Controls")
@@ -580,6 +758,14 @@ class TouchPlaybackExplorer(QMainWindow):
         self._heatmap_mode_combo.currentIndexChanged.connect(self._on_heatmap_mode_changed)
         toolbar.addWidget(self._heatmap_mode_combo)
 
+        toolbar.addWidget(QLabel("Scale:"))
+        self._scale_combo = QComboBox()
+        self._scale_combo.addItem("Linear")
+        self._scale_combo.addItem("Log")
+        self._scale_combo.setToolTip("Colour scale of the middle (IFF) view. Log colours on log10 of the IFF in Hz; cells at exactly 0 Hz get their own colour.")
+        self._scale_combo.currentIndexChanged.connect(self._on_scale_changed)
+        toolbar.addWidget(self._scale_combo)
+
         toolbar.addSeparator()
 
         # Playback buttons
@@ -602,14 +788,14 @@ class TouchPlaybackExplorer(QMainWindow):
         toolbar.addSeparator()
 
         # Speed spinbox
-        toolbar.addWidget(QLabel("Speed:"))
-        self._speed_spin = QDoubleSpinBox()
-        self._speed_spin.setRange(0.1, 300.0)
-        self._speed_spin.setValue(33.0)
-        self._speed_spin.setSingleStep(1.0)
-        self._speed_spin.setDecimals(1)
-        self._speed_spin.valueChanged.connect(self._on_speed_changed)
-        toolbar.addWidget(self._speed_spin)
+        toolbar.addWidget(QLabel("Speed (1\u00d7 = real time):"))
+        self._speed_combo = QComboBox()
+        for sp in PLAYBACK_SPEEDS:
+            self._speed_combo.addItem(f"{sp:g}\u00d7" + (" (real time)" if sp == 1.0 else ""), sp)
+        self._speed_combo.setCurrentIndex(PLAYBACK_SPEEDS.index(DEFAULT_PLAYBACK_SPEED))
+        self._speed_combo.setToolTip("1\u00d7 = real time (wall time = data time); smaller values are slow motion.")
+        self._speed_combo.currentIndexChanged.connect(self._on_speed_changed)
+        toolbar.addWidget(self._speed_combo)
 
         toolbar.addSeparator()
 
@@ -617,6 +803,9 @@ class TouchPlaybackExplorer(QMainWindow):
         self._frame_label = QLabel("Frame: 0 / 0")
         self._frame_label.setFixedWidth(100)
         toolbar.addWidget(self._frame_label)
+
+        toolbar.addSeparator()
+        toolbar.addWidget(QLabel("\u2190 \u2192: previous / next single touch"))
 
         toolbar.addSeparator()
 
@@ -737,8 +926,10 @@ class TouchPlaybackExplorer(QMainWindow):
                 f"TouchPlaybackExplorer: session index {index} out of range "
                 f"(have {len(self._sessions)} sessions)"
             )
-        _, new_data = self._sessions[index]
+        label, new_data = self._sessions[index]
         self._data = new_data
+        self._session_label = label
+        self._touch_order = _ordered_touches(new_data)
         self._session_max_iff = self._compute_session_max_iff()
         self._populate_block_combo(new_data)
 
@@ -808,29 +999,140 @@ class TouchPlaybackExplorer(QMainWindow):
         """Set the current touch and reset all per-touch state.
 
         This is the single funnel every Session / Block / Trial / Touch change
-        goes through, so it is where the left panel's penetration-depth colour
-        scale is computed and cached: once per touch, over **all** of its frames,
-        and then held fixed while those frames play. It raises rather than
-        degrading if the touch carries no depth — see ``touch_penetration_clim``.
+        goes through. *touch* is the touch as loaded (all frames); the one played
+        is trimmed to its contact frames (``trim_touch_to_contact``), and the
+        third view's RF map is the pipeline's map of the full touch (identical to
+        the trimmed touch's, since the pipeline skips frames without contact).
+        The left panel's penetration-depth colour scale is computed once per
+        touch over all of its played frames and held fixed. A touch without any
+        contact frame is not played: the info panel and the log say so, the views
+        are cleared, nothing is defaulted.
         """
-        self._current_touch = touch
+        self._full_touch = touch
         self._current_frame = 0
-        self._depth_clim = touch_penetration_clim(touch)
+        n_verts = len(self._data.session_data.forearm_vertices)
+        self._iff_accum = empty_accumulator(n_verts)
+        self._spike_accum = empty_accumulator(n_verts)
+        try:
+            played = trim_touch_to_contact(touch)
+        except NoContactError as exc:
+            logger.error("TouchPlaybackExplorer: %s", exc)
+            self._current_touch = None
+            self._depth_clim = None
+            self._rf_map = None
+            self._no_contact_message = str(exc)
+            self._frame_label.setText("Frame: 0 / 0")
+            self._depth_scale_label.setText("Depth: no contact")
+            self._frame_slider.blockSignals(True)
+            self._frame_slider.setRange(0, 0)
+            self._frame_slider.setValue(0)
+            self._frame_slider.setEnabled(False)
+            self._slider_value_label.setText("0 / 0")
+            self._frame_slider.blockSignals(False)
+            self._update_info_panel()
+            self._timeline.set_touch(None)
+            self._clear_views()
+            return
+        self._no_contact_message = None
+        self._current_touch = played
+        self._depth_clim = touch_penetration_clim(played)
         self._depth_scale_label.setText(depth_scale_text(self._depth_clim))
-        n_frames = len(touch.frame_spikes)
+        n_frames = len(played.frame_spikes)
         self._frame_label.setText(f"Frame: 0 / {n_frames}")
 
         self._frame_slider.blockSignals(True)
-        self._frame_slider.setMaximum(max(0, n_frames - 1))
+        self._frame_slider.setRange(0, max(0, n_frames - 1))
         self._frame_slider.setValue(0)
         self._frame_slider.setEnabled(n_frames > 0)
         self._slider_value_label.setText(f"0 / {n_frames}")
         self._frame_slider.blockSignals(False)
 
-        # Reset running spike + IFF accumulators.
-        n_verts = len(self._data.session_data.forearm_vertices)
-        self._iff_accum = empty_accumulator(n_verts)
-        self._spike_accum = empty_accumulator(n_verts)
+        self._rf_map = touch_rf_map(touch, n_verts, self._depth_weight_alpha)
+        self._update_rf_map_view()
+        self._update_info_panel()
+        self._timeline.set_touch(played)
+        if self._contact_actor is not None:
+            self._contact_actor.mapper.scalar_range = self._depth_clim
+        if self._log_active():
+            # The log colour range is fixed per single touch: rebuilt once here, not per frame.
+            self._update_log_range()
+            self._add_heatmap_mesh()
+
+    def _update_info_panel(self) -> None:
+        touch = self._full_touch
+        if touch is None:
+            self._info_label.setText("")
+            return
+        info = self._touch_infos[self._session_label][touch_key(touch)]
+        self._info_label.setStyleSheet("" if info.in_table else "background: #ffe08a; color: #5a3a00;")
+        played = None if self._current_touch is None else len(self._current_touch.frame_spikes)
+        text = info_text(info, touch, played, self._rf_map)
+        if self._no_contact_message is not None:
+            text = f"{self._no_contact_message}\n\n{text}"
+        self._info_label.setText(text)
+
+    def _update_rf_map_view(self) -> None:
+        """Write the current touch's RF map into the third view (NaN = grey = no estimate) and rescale its colour bar to the map."""
+        if self._forearm_cloud_map is None or self._rf_map_actor is None:
+            return
+        rf = self._rf_map
+        if rf is None:
+            rf = np.full(len(self._data.session_data.forearm_vertices), np.nan, dtype=np.float64)
+        self._forearm_cloud_map[RF_MAP_SCALARS_NAME] = rf
+        self._forearm_cloud_map.Modified()
+        hi = float(np.nanmax(rf)) if np.isfinite(rf).any() else 0.0
+        self._rf_map_actor.mapper.scalar_range = (0.0, hi if hi > 0.0 else 1.0)
+        self._plotter_map.render()
+
+    def _clear_views(self) -> None:
+        """Blank all three views (a touch with no contact frame): no contact patch, no heatmap, no RF map."""
+        self._reset_heatmap()
+        if self._contact_actor is not None:
+            self._contact_actor.SetVisibility(False)
+        if DEPTH_SCALAR_BAR_TITLE in self._plotter_left.scalar_bars:
+            self._plotter_left.scalar_bars[DEPTH_SCALAR_BAR_TITLE].SetVisibility(False)
+        self._plotter_left.render()
+        self._update_rf_map_view()
+
+    # ------------------------------------------------------------------
+    # Single-touch navigation (Left / Right arrow keys)
+    # ------------------------------------------------------------------
+
+    def step_single_touch(self, delta: int) -> None:
+        """Move to the previous (-1) / next (+1) single touch of the session, in block -> trial -> touch order; no wrap-around."""
+        if not self._initialized or self._full_touch is None:
+            return
+        order = self._touch_order
+        here = next(i for i, t in enumerate(order) if touch_key(t) == touch_key(self._full_touch))
+        target = here + delta
+        if target < 0 or target >= len(order):
+            return
+        self._stop()
+        self._select_touch_in_ui(order[target])
+        self._load_touch(order[target])
+        self._render_frame(0)
+
+    def _select_touch_in_ui(self, touch: TouchEvent) -> None:
+        """Point the Block / Trial / Touch combos at *touch*, refilling the trial and touch lists, without triggering any handler."""
+        data = self._data
+        bid, tid = touch.block_order_id, touch.trial_id
+        combos = (self._block_combo, self._trial_combo, self._touch_combo)
+        for c in combos:
+            c.blockSignals(True)
+        self._block_combo.setCurrentIndex(data.block_order_ids.index(bid))
+        self._trial_combo.clear()
+        for t in data.trial_ids_by_block[bid]:
+            self._trial_combo.addItem(f"Trial {t}")
+        self._trial_combo.setCurrentIndex(data.trial_ids_by_block[bid].index(tid))
+        self._touch_combo.clear()
+        touches = data.touches_by_block_trial[(bid, tid)]
+        for te in touches:
+            self._touch_combo.addItem(f"Touch {te.single_touch_id} ({te.gesture_type})")
+        self._touch_combo.setCurrentIndex(
+            next(i for i, te in enumerate(touches) if te.single_touch_id == touch.single_touch_id)
+        )
+        for c in combos:
+            c.blockSignals(False)
 
     def _render_forearm(self) -> None:
         """Render the forearm point cloud on both plotters.
@@ -844,6 +1146,16 @@ class TouchPlaybackExplorer(QMainWindow):
         self._plotter_left.set_background("black")
         self._plotter_right.clear()
         self._plotter_right.set_background("black")
+        self._plotter_map.clear()
+        self._plotter_map.set_background("black")
+        self._contact_actor = None
+        self._contact_cloud = None
+        for plotter, title in (
+            (self._plotter_left, LEFT_VIEW_TITLE),
+            (self._plotter_right, RIGHT_VIEW_TITLE),
+            (self._plotter_map, MAP_VIEW_TITLE),
+        ):
+            plotter.add_text(title, position="upper_edge", font_size=9, color="white", name="view_title")
 
         vertices = self._data.session_data.forearm_vertices
         vertex_colors = self._data.session_data.forearm_vertex_colors
@@ -877,25 +1189,31 @@ class TouchPlaybackExplorer(QMainWindow):
         heatmap_scalars = np.full(len(vertices), np.nan, dtype=np.float64)
         cloud_right["heatmap"] = heatmap_scalars
         self._forearm_cloud_right = cloud_right
-        clim = self._current_heatmap_clim()
-        self._plotter_right.add_mesh(
-            cloud_right,
-            scalars="heatmap",
-            cmap="inferno",
-            clim=clim,
+        self._heat_bar_title = None
+        self._add_heatmap_mesh()
+
+        # Third — the RF map of the selected single touch (static), NaN grey.
+        cloud_map = pv.PolyData(vertices)
+        cloud_map[RF_MAP_SCALARS_NAME] = np.full(len(vertices), np.nan, dtype=np.float64)
+        self._forearm_cloud_map = cloud_map
+        self._rf_map_actor = self._plotter_map.add_mesh(
+            cloud_map,
+            scalars=RF_MAP_SCALARS_NAME,
+            cmap=RF_MAP_CMAP,
+            clim=(0.0, 1.0),
             nan_color=[0.3, 0.3, 0.3],
             show_scalar_bar=True,
-            scalar_bar_args={"title": "", "n_labels": 5, "color": "white", "fmt": "%.3g"},
+            scalar_bar_args={"title": RF_MAP_SCALAR_BAR_TITLE, "n_labels": 5, "color": "white", "fmt": "%.3g"},
             render_points_as_spheres=False,
             point_size=3,
             name="forearm",
             copy_mesh=False,
         )
 
-        self._plotter_left.view_xy()
-        self._plotter_right.view_xy()
+        self._apply_default_camera()
         self._plotter_left.render()
         self._plotter_right.render()
+        self._plotter_map.render()
 
     def _reset_heatmap(self) -> None:
         """Reset the right plotter's heatmap to all-NaN without touching cameras."""
@@ -930,6 +1248,8 @@ class TouchPlaybackExplorer(QMainWindow):
             self._iff_accum if self._heatmap_mode == "iff" else self._spike_accum
         )
         scalars = mean_heatmap_scalars(channel.value_sum, self._iff_accum.point_count)
+        if self._log_active():
+            scalars = log_display_scalars(scalars, self._log_lo)
         self._forearm_cloud_right["heatmap"] = scalars
         self._forearm_cloud_right.Modified()
         self._update_no_estimate_label(channel)
@@ -956,26 +1276,71 @@ class TouchPlaybackExplorer(QMainWindow):
             f"{counts.nan_value} no neural value)"
         )
 
+    def _log_active(self) -> bool:
+        return self._log_scale and self._heatmap_mode == "iff"
+
+    def _linear_heatmap_clim(self) -> Tuple[float, float]:
+        return (0.0, self._session_max_iff) if self._heatmap_mode == "iff" else (0.0, 1.0)
+
+    def _update_log_range(self) -> None:
+        """Fixed log colour range of the current single touch (see ``log_color_range``)."""
+        rf = self._rf_map
+        pos = None
+        if rf is not None:
+            vals = rf[np.isfinite(rf) & (rf > 0)]
+            pos = float(vals.min()) if vals.size else None
+        self._log_lo, _ = log_color_range(pos, self._session_max_iff)
+
+    def _add_heatmap_mesh(self) -> None:
+        """(Re)create the middle view's mesh, colour bar and legend for the active mode and scale. Not called per frame."""
+        if self._forearm_cloud_right is None:
+            return
+        plotter = self._plotter_right
+        log = self._log_active()
+        title = SPIKE_BAR_TITLE if self._heatmap_mode == "spike" else (IFF_BAR_TITLE_LOG if log else IFF_BAR_TITLE_LINEAR)
+        if self._heat_bar_title is not None and self._heat_bar_title != title and self._heat_bar_title in plotter.scalar_bars:
+            plotter.remove_scalar_bar(self._heat_bar_title)
+        self._heat_bar_title = title
+        extra = {}
+        if log:
+            clim = (self._log_lo, self._session_max_iff)
+            extra = {"log_scale": True, "below_color": ZERO_HZ_COLOR}
+        else:
+            clim = self._linear_heatmap_clim()
+        self._heat_actor = plotter.add_mesh(
+            self._forearm_cloud_right,
+            scalars="heatmap",
+            cmap=HEATMAP_CMAP,
+            clim=clim,
+            nan_color=[0.3, 0.3, 0.3],
+            show_scalar_bar=True,
+            scalar_bar_args={"title": title, "n_labels": 5, "color": "white", "fmt": "%.3g"},
+            render_points_as_spheres=False,
+            point_size=3,
+            name="forearm",
+            copy_mesh=False,
+            **extra,
+        )
+        if log:
+            plotter.add_legend(labels=[(ZERO_HZ_LEGEND, ZERO_HZ_COLOR)], bcolor=None, face="rectangle", loc="lower left", size=(0.14, 0.06))
+        else:
+            plotter.remove_legend()
+
+    def _on_scale_changed(self, index: int) -> None:
+        self._log_scale = index == 1
+        self._refresh_heatmap_display()
+
+    def _refresh_heatmap_display(self) -> None:
+        if self._initialized and self._forearm_cloud_right is not None:
+            self._update_log_range()
+            self._add_heatmap_mesh()
+            self._recompute_heatmap_from_scratch()
+
     def _on_heatmap_mode_changed(self, index: int) -> None:
         """Switch the active heatmap mode and rebuild the display."""
         self._heatmap_mode = "iff" if index == 1 else "spike"
-        # Re-add the right-panel mesh with the correct clim for the new mode.
-        if self._initialized and self._forearm_cloud_right is not None:
-            clim = self._current_heatmap_clim()
-            self._plotter_right.add_mesh(
-                self._forearm_cloud_right,
-                scalars="heatmap",
-                cmap="inferno",
-                clim=clim,
-                nan_color=[0.3, 0.3, 0.3],
-                show_scalar_bar=True,
-                scalar_bar_args={"title": "", "n_labels": 5, "color": "white", "fmt": "%.3g"},
-                render_points_as_spheres=False,
-                point_size=3,
-                name="forearm",
-                copy_mesh=False,
-            )
-            self._recompute_heatmap_from_scratch()
+        self._scale_combo.setEnabled(self._heatmap_mode == "iff")
+        self._refresh_heatmap_display()
 
     def _recompute_heatmap_from_scratch(self) -> None:
         """Reset accumulators and replay accumulation up to the current frame."""
@@ -992,6 +1357,55 @@ class TouchPlaybackExplorer(QMainWindow):
         self._update_heatmap_scalars()
         self._plotter_right.render()
 
+    def _draw_contact_frame(self, frame_idx: int) -> None:
+        """Left view: this frame's contact points coloured by penetration, updated **in place**.
+
+        The actor and its colour bar are created once (first frame with contact points) and reused; per frame only the points, the vertex cells and
+        the scalars of the same PolyData change. A frame without contact points hides the actor (no dummy point, nothing forward-filled); the
+        colour range is fixed per single touch and set in ``_load_touch``.
+        """
+        pts = np.asarray(self._current_touch.frame_contact_pts[frame_idx], dtype=np.float64)
+        if len(pts) == 0:
+            if self._contact_actor is not None:
+                self._contact_actor.SetVisibility(False)
+            return
+        pen = frame_penetration_mm(self._current_touch, frame_idx)
+        if self._contact_cloud is None:
+            cloud = pv.PolyData(pts)
+            cloud[DEPTH_SCALARS_NAME] = pen
+            self._contact_actor = add_contact_patch(self._plotter_left, cloud, self._depth_clim)
+            self._contact_cloud = cloud
+        else:
+            cloud = self._contact_cloud
+            k = len(pts)
+            cloud.points = pts
+            cloud.verts = np.column_stack([np.ones(k, dtype=np.int64), np.arange(k, dtype=np.int64)]).ravel()
+            cloud[DEPTH_SCALARS_NAME] = pen
+            cloud.Modified()
+        self._contact_actor.SetVisibility(True)
+        if DEPTH_SCALAR_BAR_TITLE in self._plotter_left.scalar_bars:
+            self._plotter_left.scalar_bars[DEPTH_SCALAR_BAR_TITLE].SetVisibility(True)
+
+    # ------------------------------------------------------------------
+    # Space: play / stop
+    # ------------------------------------------------------------------
+
+    def toggle_play_stop(self) -> None:
+        """Stop when playing; otherwise play the current single touch on from the displayed frame (from the start when it is at its end)."""
+        if not self._initialized:
+            return
+        if self._timer.isActive():
+            self._stop()
+            return
+        if self._current_touch is None:
+            return
+        n_frames = len(self._current_touch.frame_spikes)
+        if self._displayed_frame + 1 >= n_frames:
+            self._play()
+            return
+        self._current_frame = self._displayed_frame + 1
+        self._start_clock(self._current_frame)
+
     def _render_frame(self, frame_idx: int) -> None:
         """Update both 3D views to display *frame_idx* of the current touch.
 
@@ -1005,7 +1419,9 @@ class TouchPlaybackExplorer(QMainWindow):
         n_frames = len(self._current_touch.frame_spikes)
         frame_idx = max(0, min(frame_idx, n_frames - 1))
         self._current_frame = frame_idx
+        self._displayed_frame = frame_idx
         self._frame_label.setText(f"Frame: {frame_idx + 1} / {n_frames}")
+        self._timeline.set_frame(frame_idx)
 
         self._frame_slider.blockSignals(True)
         self._frame_slider.setValue(frame_idx)
@@ -1020,22 +1436,7 @@ class TouchPlaybackExplorer(QMainWindow):
                 "only way a touch becomes current, so reaching here means a touch "
                 "was set behind its back."
             )
-        pts = self._current_touch.frame_contact_pts[frame_idx]
-        if len(pts) > 0:
-            contact_cloud = pv.PolyData(np.asarray(pts, dtype=np.float64))
-            contact_cloud[DEPTH_SCALARS_NAME] = frame_penetration_mm(
-                self._current_touch, frame_idx
-            )
-            add_contact_patch(self._plotter_left, contact_cloud, self._depth_clim)
-        else:
-            # No valid contacts this frame — replace with a single NaN-valued
-            # dummy so the named actor (and its colourbar) is cleared from the
-            # previous frame without the scale itself disappearing.
-            empty = pv.PolyData(np.zeros((1, 3), dtype=np.float64))
-            empty[DEPTH_SCALARS_NAME] = np.array([np.nan], dtype=np.float64)
-            add_contact_patch(
-                self._plotter_left, empty, self._depth_clim, point_size=1
-            )
+        self._draw_contact_frame(frame_idx)
 
         # ---- Right view: accumulate spike + IFF heatmap (incremental, O(K)) ----
         accumulate_touch_frame(
@@ -1052,37 +1453,44 @@ class TouchPlaybackExplorer(QMainWindow):
     # Camera linking
     # ------------------------------------------------------------------
 
+    def _apply_default_camera(self) -> None:
+        """Default view of the three 3-D views: from the outward side of the skin where the session's contacts land (see ``outward_view``)."""
+        touched = np.concatenate([
+            np.asarray(v, dtype=np.int64)
+            for touches in self._data.touches_by_block_trial.values() for t in touches for v in t.frame_vertex_indices if len(v)
+        ])
+        normal, up, _ = outward_view(self._data.session_data.forearm_vertices, touched)
+        for plotter in (self._plotter_left, self._plotter_right, self._plotter_map):
+            plotter.view_vector(tuple(normal), viewup=tuple(up))
+
     def _setup_camera_link(self) -> None:
-        """Link the cameras of both plotters via VTK ModifiedEvent observers.
+        """Link the cameras of the three plotters via VTK ModifiedEvent observers.
 
         A ``_syncing`` flag prevents infinite re-entrancy when one camera
-        change triggers the other (same pattern as the Qt blockSignals guard).
+        change triggers the others (same pattern as the Qt blockSignals guard).
         """
-        cam_left = self._plotter_left.camera
-        cam_right = self._plotter_right.camera
+        plotters = (self._plotter_left, self._plotter_right, self._plotter_map)
 
-        def _sync_left_to_right(obj, event):  # noqa: ANN001
-            if self._syncing:
-                return
-            self._syncing = True
-            cam_right.SetPosition(cam_left.GetPosition())
-            cam_right.SetFocalPoint(cam_left.GetFocalPoint())
-            cam_right.SetViewUp(cam_left.GetViewUp())
-            self._plotter_right.render()
-            self._syncing = False
+        def make_sync(source):
+            def _sync(obj, event):  # noqa: ANN001
+                if self._syncing:
+                    return
+                self._syncing = True
+                try:
+                    cam = source.camera
+                    for other in plotters:
+                        if other is source:
+                            continue
+                        other.camera.SetPosition(cam.GetPosition())
+                        other.camera.SetFocalPoint(cam.GetFocalPoint())
+                        other.camera.SetViewUp(cam.GetViewUp())
+                        other.render()
+                finally:
+                    self._syncing = False
+            return _sync
 
-        def _sync_right_to_left(obj, event):  # noqa: ANN001
-            if self._syncing:
-                return
-            self._syncing = True
-            cam_left.SetPosition(cam_right.GetPosition())
-            cam_left.SetFocalPoint(cam_right.GetFocalPoint())
-            cam_left.SetViewUp(cam_right.GetViewUp())
-            self._plotter_left.render()
-            self._syncing = False
-
-        cam_left.AddObserver("ModifiedEvent", _sync_left_to_right)
-        cam_right.AddObserver("ModifiedEvent", _sync_right_to_left)
+        for plotter in plotters:
+            plotter.camera.AddObserver("ModifiedEvent", make_sync(plotter))
 
     # ------------------------------------------------------------------
     # Deferred VTK initialisation
@@ -1105,7 +1513,7 @@ class TouchPlaybackExplorer(QMainWindow):
         has been painted at least once, so this runs via a zero-delay timer
         from ``showEvent``.
         """
-        for plotter in (self._plotter_left, self._plotter_right):
+        for plotter in (self._plotter_left, self._plotter_right, self._plotter_map):
             try:
                 plotter.interactor.Initialize()
             except Exception:
@@ -1137,30 +1545,39 @@ class TouchPlaybackExplorer(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
+        QApplication.instance().removeEventFilter(self._arrow_filter)
         self._plotter_left.close()
         self._plotter_right.close()
+        self._plotter_map.close()
         super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # Playback controls
     # ------------------------------------------------------------------
 
-    def _on_speed_changed(self, _value: float) -> None:
+    def _speed(self) -> float:
+        return float(self._speed_combo.currentData())
+
+    def _start_clock(self, origin_row: int) -> None:
+        """(Re)start the wall clock so that row *origin_row* is shown now, and start the tick timer."""
+        self._clock_origin_row = int(origin_row)
+        self._clock.restart()
+        self._timer.start(PLAYBACK_TICK_MS)
+
+    def _on_speed_changed(self, _index: int) -> None:
         if self._timer.isActive():
-            interval_ms = max(1, int(33 / self._speed_spin.value()))
-            self._timer.setInterval(interval_ms)
+            self._start_clock(self._current_frame)  # re-base so the speed change does not jump
 
     def _play(self) -> None:
         """Start playback of the current touch from frame 0."""
         self._timer.stop()
         self._play_queue.clear()
-        if self._current_touch is None:
+        if self._full_touch is None:
             return
         # Restart from frame 0: reset accumulators and heatmap (no camera reset)
-        self._load_touch(self._current_touch)
+        self._load_touch(self._full_touch)
         self._reset_heatmap()
-        interval_ms = max(1, int(33 / self._speed_spin.value()))
-        self._timer.start(interval_ms)
+        self._start_clock(0)
 
     def _play_all(self) -> None:
         """Queue all touches in the selected trial and play sequentially."""
@@ -1177,8 +1594,7 @@ class TouchPlaybackExplorer(QMainWindow):
         self._load_touch(touches[0])
         self._reset_heatmap()
         self._play_queue = list(touches[1:])
-        interval_ms = max(1, int(33 / self._speed_spin.value()))
-        self._timer.start(interval_ms)
+        self._start_clock(0)
 
     def _stop(self) -> None:
         """Stop playback and clear the play queue."""
@@ -1186,9 +1602,17 @@ class TouchPlaybackExplorer(QMainWindow):
         self._play_queue.clear()
 
     def _advance_frame(self) -> None:
-        """Advance one frame; called by QTimer on each tick."""
+        """Show the row due on the wall clock; called by QTimer on each tick."""
         if self._current_touch is None:
-            self._timer.stop()
+            # The loaded touch has no contact frame (the info panel says so); Play All goes on with the next one.
+            if self._play_queue:
+                next_touch = self._play_queue.pop(0)
+                self._load_touch(next_touch)
+                self._reset_heatmap()
+                self._sync_combos_to_touch(next_touch)
+                self._start_clock(0)
+            else:
+                self._timer.stop()
             return
         n_frames = len(self._current_touch.frame_spikes)
         if self._current_frame >= n_frames:
@@ -1199,12 +1623,19 @@ class TouchPlaybackExplorer(QMainWindow):
                 self._reset_heatmap()
                 # Update combos to reflect the new touch (for Play All)
                 self._sync_combos_to_touch(next_touch)
+                self._start_clock(0)
             else:
                 self._timer.stop()
             return
-        self._render_frame(self._current_frame)
-        # _render_frame sets self._current_frame = frame_idx; advance to next
-        self._current_frame += 1
+        # Wall-clock driven: the row due now; rows in between are accumulated (not rendered), the last row is never dropped.
+        due = self._clock_origin_row + int(self._clock.elapsed() * self._speed() * ROWS_PER_MS)
+        target = min(n_frames - 1, due)
+        if target < self._current_frame:
+            return
+        for fi in range(self._current_frame, target):
+            accumulate_touch_frame(self._iff_accum, self._spike_accum, self._current_touch, fi, self._depth_weight_alpha)
+        self._render_frame(target)
+        self._current_frame = target + 1
 
     def _sync_combos_to_touch(self, touch: TouchEvent) -> None:
         """Update block/trial/touch combos to reflect *touch* without triggering playback."""
@@ -1292,6 +1723,15 @@ class TouchPlaybackExplorer(QMainWindow):
         touches: List[TouchEvent],
     ) -> None:
         """Render all *touches* to two off-screen 1920x1080 MP4 files at 120 FPS."""
+        skipped = []
+        played_touches = []
+        for t in touches:
+            try:
+                played_touches.append(trim_touch_to_contact(t))
+            except NoContactError as exc:
+                logger.error("TouchPlaybackExplorer export: %s", exc)
+                skipped.append(f"single touch {t.single_touch_id}")
+        touches = played_touches
         total_frames = sum(len(t.frame_spikes) for t in touches)
         if total_frames == 0:
             return
@@ -1299,7 +1739,7 @@ class TouchPlaybackExplorer(QMainWindow):
         vertices = self._data.session_data.forearm_vertices
         vertex_colors = self._data.session_data.forearm_vertex_colors
         n_verts = len(vertices)
-        clim = self._current_heatmap_clim()
+        clim = self._linear_heatmap_clim()  # the exported video stays on the linear scale
         use_vertex_colors = (
             vertex_colors is not None
             and vertex_colors.shape == (n_verts, 3)
@@ -1325,8 +1765,8 @@ class TouchPlaybackExplorer(QMainWindow):
             dst.camera.clipping_range = src.camera.clipping_range
 
         try:
-            pl_left.open_movie(left_path, framerate=120)
-            pl_right.open_movie(right_path, framerate=120)
+            pl_left.open_movie(left_path, framerate=VIDEO_FPS)
+            pl_right.open_movie(right_path, framerate=VIDEO_FPS)
         except Exception as exc:
             QMessageBox.critical(
                 self, "Export Error",
@@ -1379,10 +1819,17 @@ class TouchPlaybackExplorer(QMainWindow):
                 depth_clim = touch_penetration_clim(touch)
 
                 n_frames = len(touch.frame_spikes)
+                # One video frame per 1000 / VIDEO_FPS * speed ms of data (1x = real time); every row is accumulated, only these are drawn.
+                step = max(1, int(round(1000.0 / VIDEO_FPS * self._speed() * ROWS_PER_MS)))
                 for fi in range(n_frames):
                     if progress.wasCanceled():
                         cancelled = True
                         break
+
+                    if not (fi % step == 0 or fi == n_frames - 1):
+                        accumulate_touch_frame(iff_accum, spike_accum, touch, fi, self._depth_weight_alpha)
+                        frame_counter += 1
+                        continue
 
                     # Left: contact points, coloured by penetration depth.
                     pts = touch.frame_contact_pts[fi]
@@ -1430,5 +1877,6 @@ class TouchPlaybackExplorer(QMainWindow):
         if not cancelled and os.path.exists(left_path) and os.path.exists(right_path):
             QMessageBox.information(
                 self, "Export complete",
-                f"Videos saved:\n  {left_path}\n  {right_path}",
+                f"Videos saved:\n  {left_path}\n  {right_path}"
+                + (f"\n\nSkipped (no contact frame): {', '.join(skipped)}" if skipped else ""),
             )

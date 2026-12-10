@@ -328,11 +328,12 @@ class TestBlocksAreRefusedWhenAmbiguous:
 
 class TestCacheWriteFailsLoudly:
     def test_write_error_propagates_and_leaves_no_file(self, session, monkeypatch):
-        def failing_savez(file, **arrays):
-            file.write(b"partial")
+        # the cache is written array by array into a zip archive (np.lib.format.write_array per member)
+        def failing_write_array(fp, array, *args, **kwargs):
+            fp.write(b"partial")
             raise MemoryError("synthetic")
 
-        monkeypatch.setattr(tpd.np, "savez_compressed", failing_savez)
+        monkeypatch.setattr(tpd.np.lib.format, "write_array", failing_write_array)
         with pytest.raises(MemoryError, match="synthetic"):
             load_playback_data(session["prepared"], session["ply"],
                                depth_blocks_dir=session["blocks_dir"], session_id=SESSION)

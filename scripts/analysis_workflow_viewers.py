@@ -126,6 +126,8 @@ def explore_touch_playback_flow(
     contact_depth_field: Optional[dict] = None,
     *,
     depth_weight_alpha: float,
+    feature_outcomes_config: Path,
+    neuron_labels_config: Path,
 ) -> None:
     """
     Launch the Touch Playback Explorer GUI for the given sessions.
@@ -149,6 +151,8 @@ def explore_touch_playback_flow(
         input_items,
         contact_depth_field=contact_depth_field,
         depth_weight_alpha=depth_weight_alpha,
+        feature_outcomes_config=feature_outcomes_config,
+        neuron_labels_config=neuron_labels_config,
     )
 
 
@@ -431,6 +435,14 @@ def main() -> int:
                     _required_option(
                         dag_handler, "explore_touch_playback", "depth_weight_alpha"
                     )
+                ),
+                # Both required, no defaults: the info panel reads the final run's single-touch table
+                # (path of its feature-outcomes config, relative to configs/) and the N1-N11 mapping.
+                "feature_outcomes_config": configs_dir / str(
+                    _required_option(dag_handler, "explore_touch_playback", "feature_outcomes_config")
+                ),
+                "neuron_labels_config": configs_dir / str(
+                    _required_option(dag_handler, "explore_touch_playback", "neuron_labels_config")
                 ),
             },
         },
