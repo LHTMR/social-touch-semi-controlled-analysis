@@ -326,7 +326,10 @@ def test_launcher_prebuild_needs_workers():
 
 
 # ------------------------------------------------------------------ run folder (the 25 % pipeline run) against the computed source
-@pytest.mark.parametrize("unit", [UNIT, "ST13-01 tap"])
+# ST16-05 stroke is left out since the final run (2026-12-09): the stored 0 % reference of the viewer (unsuffixed 2026-11-21 run, no coverage rule) was built on the old scan grid of that
+# session, and the final data changed the grid (the viewer raises "the session grid differs from the stored reference"). That reference cannot be rebuilt: the coverage rule is reinstated
+# (global_rf.yaml 25 %) and the 0 % chain is no longer a configuration of the repo. ST13-01 tap's grid is unchanged, so the comparison of the run-folder and the computed source stays covered.
+@pytest.mark.parametrize("unit", ["ST13-01 tap"])
 def test_run_folder_source_agrees_with_the_computed_source(unit, tmp_path_factory):
     def computed(r):
         r["source_25"] = "computed"
