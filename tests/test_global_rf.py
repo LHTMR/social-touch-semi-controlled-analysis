@@ -193,3 +193,35 @@ def test_feature_outcomes_config_with_coverage_block_raises():
     raw["coverage"] = {"threshold_count": 1}
     with pytest.raises(ValueError, match="coverage rule was removed"):
         FC.parse_config(raw, path, path.read_text(encoding="utf-8"))
+
+
+# ---- large half whose start cell has no value under the coverage rule (frame-placement rerun, 2026-12-08)
+def _large_inputs(monkeypatch, hole_at_start: bool):
+    n = 61
+    gu, gv = np.meshgrid(np.arange(float(n)), np.arange(float(n)), indexing="ij")
+    session = {"grid_u": gu, "grid_v": gv, "uv_to_mm": 1.0, "cell_mm": (1.0, 1.0), "gesture": "tap"}
+    core = np.zeros((n, n), bool)
+    core[28:33, 28:33] = True                                   # centre (30, 30)
+    small = SL.HalfOutline("small", 40, np.arange(40), SL.STATUS_OK, "", cone(), {"core": core, "mid": core, "foot": core}, (30, 30), None)
+    z = cone()
+    if hole_at_start:
+        z[27:34, 27:34] = np.nan                                # the neighbourhood of the start cell is blanked, the hill is elsewhere
+        z[40:45, 40:45] = 9.0
+    monkeypatch.setattr(SL.UM, "build_half_map", lambda *a, **k: type("HM", (), {"z": z})())
+    return load_config(CONFIG), session, small
+
+
+def test_large_start_without_value_raises_unless_declared(monkeypatch):
+    cfg, session, small = _large_inputs(monkeypatch, hole_at_start=True)
+    with pytest.raises(ValueError, match="no_value_inside_reference"):
+        SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap")
+    h = SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap", "start cell uncovered")
+    assert h.status == SL.STATUS_NO_OUTLINE and h.masks is None and h.reason.startswith(SL.REASON_START_UNCOVERED) and h.n == 40
+
+
+def test_large_start_declared_but_covered_raises(monkeypatch):
+    cfg, session, small = _large_inputs(monkeypatch, hole_at_start=False)
+    h = SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap")
+    assert h.status == SL.STATUS_OK
+    with pytest.raises(ValueError, match="declared as start uncovered"):
+        SL.large_outline(cfg, session, {}, np.arange(40), small, "X tap", "start cell uncovered")
