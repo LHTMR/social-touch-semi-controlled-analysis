@@ -41,6 +41,9 @@ python scripts/analysis_workflow_viewers.py
 # Launch the GUI pipeline runner
 python scripts/launch_analysis_runner_gui.py
 
+# Stroke-direction hotspot (fig 1, fig 3, tables) into a new folder; see docs/decisions/2026-12-11_stroke_direction_hotspot.md
+python scripts/stroke_direction_hotspot.py --out <new output folder>
+
 # Groups-of-5 chain, smoke run on 3 units (ST16-03 tap, ST18-01 tap, ST13-03 stroke; <= 6 workers, outputs in *_smoke folders)
 python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_feature_outcomes_smoke.yaml
 # The full chain is the disabled block of nodes at the end of configs/analyse_workflow_processing_dag.yaml (settings: configs/feature_outcomes.yaml)

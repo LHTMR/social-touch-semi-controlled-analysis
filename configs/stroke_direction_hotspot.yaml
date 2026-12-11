@@ -1,0 +1,79 @@
+# Stroke-direction hotspot analysis (decision record: docs/decisions/2026-12-11_stroke_direction_hotspot.md).
+# Question: does the single-stroke hotspot of distal-going strokes lie at a different place along the arm than that of proximal-going strokes? Per neuron, strokes only, no pooling.
+# Input paths are relative to the project data root; the old-label file is relative to the repository root.
+
+inputs:
+  touch_table: 4_analysed/0_foundation/30_build_touch_table_cov25_final/touch_table_all.csv
+  prepared_sessions_dir: 4_analysed/0_foundation/10_prepare_sessions
+  single_touch_store_dir: 4_analysed/2_spatial/10_map_single_touch
+  population_cache_dir: 4_analysed/0_foundation/20_compute_series
+  population_cache_suffix: _series_augmented_population_cache.npz
+  geometry_dir: 4_analysed/2_spatial/50_extract_boundaries/iff_mean
+  geometry_method: radial
+  max_slim_to_raw_distance_mm: 5.0
+  # direction labels of the 2026-11-19 study (researcher-drawn elbow end on the scanned hand); they only fix which end of each neuron's motion axis is the elbow
+  old_direction_labels: configs/stroke_direction_old_direction_labels.csv
+
+selection:
+  small_contact_mm2: 350.0        # strokes with a contact area below this are analysed
+  min_stroke_length_mm: 10.0      # a stroke moving less on the skin has no direction
+  min_cos_to_axis: 0.5            # and its path must lie within 60 degrees of the arm axis
+  max_hotspot_ties: 10            # more tied hotspot vertices than this raises
+  min_axis_strokes: 2
+  min_old_label_strokes: 30
+  min_old_label_agreement: 0.9
+  min_strokes_per_direction: 10   # fewer in either direction: drawn, labelled n<10, left out of the Holm family
+
+statistics:
+  seed: 20261210
+  confidence: 0.95
+  label_shuffle: {draws: 200000, chunk: 2000, seed_offset: 2}      # distal-minus-proximal gap, direction labels shuffled within the neuron
+  bootstrap: {draws: 20000, chunk: 2000, seed_offset: 1}           # percentile interval of the gap, strokes resampled inside each direction
+  location_control: {draws: 20000, chunk: 1000}                    # Freedman-Lane, shares the generator of the bootstrap
+
+# neuron table: study id, name on figures (Figure 2 mapping), neuron type, session folder
+neurons:
+- {id: ST14-01, label: N1, type: SAI, session: 2022-06-15_ST14-01}
+- {id: ST16-05, label: N2, type: SAI, session: 2022-06-17_ST16-05}
+- {id: ST13-01, label: N3, type: SAII, session: 2022-06-14_ST13-01}
+- {id: ST16-02, label: N4, type: SAII, session: 2022-06-17_ST16-02}
+- {id: ST18-04, label: N5, type: SAII, session: 2022-06-22_ST18-04}
+- {id: ST14-04, label: N6, type: Field, session: 2022-06-15_ST14-04}
+- {id: ST18-01, label: N7, type: Field, session: 2022-06-22_ST18-01}
+- {id: ST13-03, label: N8, type: HFA, session: 2022-06-14_ST13-03}
+- {id: ST14-02, label: N9, type: HFA, session: 2022-06-15_ST14-02}
+- {id: ST13-02, label: N10, type: CT, session: 2022-06-14_ST13-02}
+- {id: ST16-03, label: N11, type: CT, session: 2022-06-17_ST16-03}
+
+type_colors: {SAI: '#E69F00', SAII: '#56B4E9', CT: '#009E73', Field: '#0072B2', HFA: '#D55E00'}
+
+figure:
+  proximal_color: '#D55E00'
+  distal_color: '#0072B2'
+  proximal_marker: v              # hollow triangle pointing down
+  distal_marker: ^                # filled triangle pointing up
+  marker_size_pt: 8
+  pair_distance_pt: 5.0           # distance between the proximal and distal centre lines of one neuron (design S3)
+  points_per_x_unit: 63.53        # points per x unit of the fixed 11.0 in wide layout, converts point distances into x units
+  violin_peak_width: 0.34         # x units, the same for every half violin
+  violin_alpha: 0.28
+  visible_range_mm: [-10.0, 10.0] # violins are clipped here
+  arrow_ticks_mm: [-7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5]   # y spine = distal/proximal double arrow, dashed lines at the non-zero ticks
+  arrow_extension_mm: 0.7         # the arrow ends this far beyond the outermost tick (arrowheads at +-8.2), still inside the visible range
+  figsize_in: [11.0, 4.3]
+  band_color: '#f3f3f3'           # every other neuron (N1, N3, ...)
+  zero_line: {color: '0.2', lw: 1.8}
+  star_height_pt: 7.0
+  star_spacing_pt: 8.5
+  star_line_width: 1.7
+  label_font_pt: 11
+  label_alignment_tolerance_pt: 0.5
+  label_check_dpi: 600
+  dpi: 130
+  grid:                            # figure 3: one panel per neuron, hotspot against stroke start
+    ticks_mm: [-40, -20, 0, 20, 40]
+    diagonal_mm: [-70, 70]
+    figsize_in: [15, 11]
+    dpi: 110
+    marker_size: 22
+    marker_alpha: 0.6
