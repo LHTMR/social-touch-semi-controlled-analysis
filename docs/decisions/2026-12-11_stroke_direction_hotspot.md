@@ -61,7 +61,7 @@ so a timing offset is not the main cause of the large gaps** (N7 alone follows t
 - Half violins (Scott bandwidth, same maximum width, direction colour at low alpha, drawn over the data range, clipped at the visible range) of the single-stroke positions, outer left of the proximal and outer right of the distal triangle.
 - y axis: **spine trimmed to a distal/proximal double arrow from -7.5 to +7.5 mm** with the words distal and proximal beyond its ends, **visible range -10 to +10 mm**, dashed light-grey lines at +-2.5, +-5 and +-7.5, dark dashed zero line (average hotspot). **No x axis.**
 - **One ink-aligned significance row** above the data: Holm-corrected label-shuffle level (***, **, *, ns), asterisks drawn as geometric markers and text labels shifted so all ink centres lie on one line (spread 0.06 pt, limit 0.5 pt). No brackets.
-- Under each pair a bar and the neuron name (N1 to N11, Figure 2 mapping) in the neuron-type colour (SAI #E69F00, SAII #56B4E9, CT #009E73, Field #0072B2, HFA #D55E00); every other neuron on a light grey band; one type legend and one marker legend above the plot.
+- Under each pair a bar and the neuron name (N1 to N11, Figure 2 mapping) in the neuron-type colour (SAI #E69F00, SAII #56B4E9, CT #009E73, Field #0072B2, HFA #D55E00); every other neuron on a light grey band; one type legend (types in order of first appearance along N1 to N11: SAI, SAII, Field, HFA, CT, derived from the neuron table of the config) and one marker legend above the plot.
 - Figure 3 (hotspot position against stroke start position per neuron, ticks +-40) accompanies it. All design values live in `configs/stroke_direction_hotspot.yaml`.
 
 ## Where things are

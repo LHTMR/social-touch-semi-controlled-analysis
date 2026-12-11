@@ -20,6 +20,33 @@ def test_config_is_valid_and_ordered():
     assert nr.color[nr.ids[0]] == cfg["type_colors"]["SAI"]
 
 
+def test_type_legend_order_follows_the_neurons():
+    cfg = load_config(DEFAULT_CONFIG)
+    assert Neurons.from_config(cfg).type_order == ("SAI", "SAII", "Field", "HFA", "CT")     # order of first appearance along N1..N11
+    cfg2 = copy.deepcopy(cfg)
+    for n in cfg2["neurons"]:
+        if n["label"] in ("N1", "N2"):
+            n["type"] = "CT"
+    assert Neurons.from_config(cfg2).type_order == ("CT", "SAII", "Field", "HFA")
+    cfg3 = copy.deepcopy(cfg)
+    cfg3["neurons"][0]["type"] = "unknown"
+    with pytest.raises(ValueError):
+        load_config_from(cfg3)
+
+
+def load_config_from(cfg, tmp=None):
+    """validate an in-memory config the way load_config does (uses the same checks through a YAML round trip)"""
+    import io
+    from ruamel.yaml import YAML
+    buf = io.StringIO()
+    YAML(typ="rt").dump(cfg, buf)
+    import tempfile, pathlib
+    with tempfile.TemporaryDirectory() as d:
+        p = pathlib.Path(d) / "c.yaml"
+        p.write_text(buf.getvalue(), encoding="utf8")
+        return load_config(p)
+
+
 def test_config_rejects_missing_key(tmp_path):
     p = tmp_path / "c.yaml"
     p.write_text(DEFAULT_CONFIG.read_text(encoding="utf8").replace("min_cos_to_axis", "min_cos_to_axis_x"), encoding="utf8")

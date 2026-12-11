@@ -39,7 +39,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG) -> dict:
         miss = [k for k in keys if k not in cfg[sec]]
         if miss:
             raise ValueError(f"{path}: {sec} is missing {miss}")
-    for k in ("neurons", "type_colors", "type_order"):
+    for k in ("neurons", "type_colors"):
         if k not in cfg:
             raise ValueError(f"{path}: {k!r} missing")
     ids = [n["id"] for n in cfg["neurons"]]
@@ -62,6 +62,15 @@ class Neurons:
     type: dict
     session: dict
     color: dict
+
+    @property
+    def type_order(self) -> tuple:
+        """Neuron types in order of first appearance along the neurons N1..Nk (the legend order of figure 1)."""
+        seen = []
+        for n in self.ids:
+            if self.type[n] not in seen:
+                seen.append(self.type[n])
+        return tuple(seen)
 
     @classmethod
     def from_config(cls, cfg: dict) -> "Neurons":

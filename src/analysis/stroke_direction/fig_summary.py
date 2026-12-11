@@ -110,7 +110,10 @@ def render_summary(groups: pd.DataFrame, diff: pd.DataFrame, strokes: pd.DataFra
          Line2D([], [], color=fg["zero_line"]["color"], ls="--", lw=fg["zero_line"]["lw"], label="average hotspot")]
     lg1 = ax.legend(handles=h, ncol=3, loc="lower left", bbox_to_anchor=(0.0, 1.0), frameon=False, handletextpad=0.4, columnspacing=1.2)
     ax.add_artist(lg1)
-    types = [t for t in cfg["type_order"] if t in set(neurons.type.values())]
+    types = list(neurons.type_order)
+    missing = [t for t in types if t not in cfg["type_colors"]]
+    if missing or set(types) != set(neurons.type.values()):
+        raise ValueError(f"neuron types without a colour or missing in the legend: {missing}")
     ax.legend(handles=[Line2D([], [], color=cfg["type_colors"][t], lw=5, solid_capstyle="butt", label=t) for t in types], ncol=len(types), loc="lower right", bbox_to_anchor=(1.0, 1.0),
               frameon=False, handlelength=1.2, handletextpad=0.4, columnspacing=1.0)
     reg.add("legend", lg1, ax)

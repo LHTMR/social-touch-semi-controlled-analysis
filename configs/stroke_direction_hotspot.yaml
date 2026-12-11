@@ -46,7 +46,6 @@ neurons:
 - {id: ST16-03, label: N11, type: CT, session: 2022-06-17_ST16-03}
 
 type_colors: {SAI: '#E69F00', SAII: '#56B4E9', CT: '#009E73', Field: '#0072B2', HFA: '#D55E00'}
-type_order: [SAI, SAII, CT, Field, HFA]
 
 figure:
   proximal_color: '#D55E00'
