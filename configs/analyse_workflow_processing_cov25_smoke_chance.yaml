@@ -1,0 +1,44 @@
+# Smoke DAG of the chance test of the 25 % coverage run: only the chance-test node, on the 3 units of configs/feature_outcomes_smoke_cov25.yaml (1 shuffle per fit, scope.chance_shuffles), folders suffixed _smoke_cov25, at most 2 workers. Used to measure seconds and memory per shuffle.
+# The earlier smoke stages are not in it (their stored keys are stale, see analyse_workflow_processing_cov25_smoke_fits.yaml); the chance test reads the finished smoke fits.
+# Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25_smoke_chance.yaml
+
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, 
+      valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, 
+      valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, 
+      valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
+  # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
+  # to the project data root (e.g. "../../03_metadata/MNG-DataSummary.xlsx").
+  # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
+  neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  # Chance test: shuffled-outcome refits of every fit with 20 or more groups (one JSON per shuffle).
+  # Output: 4_analysed/4_cross/90_test_chance_smoke_cov25/cache_perm/
+  cross_test_chance:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: []

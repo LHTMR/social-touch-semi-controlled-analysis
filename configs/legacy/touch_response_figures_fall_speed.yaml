@@ -1,0 +1,20 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (<projects folder>/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
+# The all-outcomes figures of the fall-speed run. Read through figures/figure_run_settings.py when the environment variable
+# TOUCH_RESPONSE_FIGURE_SETTINGS names this file. Every key is required and an unknown key raises.
+firing_dir: '<data root>/4_analysed - backup - 2026-11-04\4_cross\10_touch_response_curves_fall_speed'
+map_dir: '<data root>/4_analysed - backup - 2026-11-04\4_cross\10_touch_response_curves_map_outcomes_fall_speed'
+root: '<figure-review folder>\touch_response_curves_gallery_2026-11-02\all_13_outcomes_fall_speed'
+n_table_map_outcomes: 6
+tables_hold_excluded_outcomes: false
+n_not_computable: 0
+readme_opening: >-
+  Tap velocity here is fall speed per tap: the distance from the highest to the lowest point of the touch at the part of the hand that touches, along the skin normal, divided by the time
+  between them. It replaces the speed over the last 100 ms before contact. Touches, groups, reference maps, perimeters, map outcomes and all curves were rebuilt from it (6935 valid touches, 6254 groups).
+  Stroke velocity, depth and area did not change. The map tables hold these 6 outcomes only.
+proposals_not_computable_line: "- No firing curve set is without a result: ST13-02's mid band is no longer empty under the rebuilt perimeter."
+readme_not_computable_line: "- Not computable: none here. ST13-02's mid band is no longer empty under the rebuilt perimeter."
+page_note: ""
+two_scores_example: ""
+two_scores_example_panel: ""
+simulation_note: ""

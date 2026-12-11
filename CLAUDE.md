@@ -40,6 +40,10 @@ python scripts/analysis_workflow_viewers.py
 
 # Launch the GUI pipeline runner
 python scripts/launch_analysis_runner_gui.py
+
+# Groups-of-5 chain, smoke run on 3 units (ST16-03 tap, ST18-01 tap, ST13-03 stroke; <= 6 workers, outputs in *_smoke folders)
+python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_feature_outcomes_smoke.yaml
+# The full chain is the disabled block of nodes at the end of configs/analyse_workflow_processing_dag.yaml (settings: configs/feature_outcomes.yaml)
 ```
 
 There is no linter or formatter configured. Python ≥3.10 is required.
@@ -56,6 +60,7 @@ and sets `pythonpath = ["src"]` for pytest.
 | `analysis/pipeline/` | Shared constants, output directory names, session discovery, stage runner |
 | `analysis/touch_analytics/` | Feature pipeline sub-packages: `preparation/`, `representation/`, `feature_extraction/`, `reduction/`, `clustering/`, `comparing/`, `evaluation/`; top-level `*_pipeline.py` entry points drive each stage |
 | `analysis/receptive_field_mapping/` | Spike heatmaps on forearm surface via SLIM UV projection; split into `surface/` (SLIM UV, projection), `metrics/` (boundary, grid, PCA), `rendering/` (all figure renderers), `pipelines/` (Prefect flow entry points), `data/` (loaders/IO), `gui/` (PyVista/PyQt5 viewers) |
+| `analysis/feature_outcomes/` | Groups-of-5 chain glue: stage functions behind the DAG nodes `touch_build_touch_table` to `cross_report_feature_outcomes` (single-touch table, global RF, group search, group maps, outcomes, equation fits, chance test, collected tables, verify step, offline results page), inputs manifest, skipped-grid-point counter |
 | `utils/pipeline/` | `DagConfigModel` — ruamel.yaml round-trip model for GUI-driven DAG YAML editing |
 | `utils/gui/analysis_runner_gui/` | PyQt5 GUI pipeline runner: three-column layout (workflow selector, task panel, session dirs), Prefect server manager, console, DAG graph view, config dialogs |
 | `_vendor/` | Vendored utilities from the parent repo (~500 LOC): task caching, DAG config, monitoring, KinectConfig, path tools |
@@ -102,7 +107,7 @@ cross-repo code imports. These are the only external code dependencies:
 
 ### Authorship — OVERRIDE default AI behaviour
 
-**All commits must be authored solely by Basil Duvernoy <basil.duvernoy@gmail.com>.**
+**All commits must be authored solely by the repository author.**
 
 - **Never** append a `Co-Authored-By:` trailer to any commit message.
 - No AI assistant may appear as an author or co-author in any git object.

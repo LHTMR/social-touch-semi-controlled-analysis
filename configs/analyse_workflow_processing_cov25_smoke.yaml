@@ -1,0 +1,105 @@
+# Smoke DAG of the 25 % coverage run: the stages of analyse_workflow_processing_cov25.yaml on the 3 units of configs/feature_outcomes_smoke_cov25.yaml, folders suffixed _smoke_cov25, at most 2 workers.
+# Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25_smoke.yaml
+
+# Workers (decision 2026-11-23, 4 cores at Idle priority): 4 for the table, inputs and search stages, 3 for global RF, 2 for group maps and group outcomes (each worker holds a session of single-touch matrices and
+# the memoised bending matrices, several GB; the 2026-11-21 full run was stopped by the memory guard with 6 workers in the global RF stage).
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, 
+      valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, 
+      valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, 
+      valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
+  # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
+  # to the project data root (e.g. "../../03_metadata/MNG-DataSummary.xlsx").
+  # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
+  neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  # Single-touch table of the groups-of-5 chain (rule set of the 2026-11-19 run): per single touch tap fall speed or stroke contact speed, along-normal depth, contact area and the validity flag, from the series CSVs and the Kinect data. Writes the velocity tables with it.
+  # Output: 4_analysed/0_foundation/30_build_touch_table/{per_tap_fall_speed,per_stroke_contact_speed,touch_table_all}.csv (+ .sha256), exports
+  touch_build_touch_table:
+    category: foundation
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: []
+
+  # Global receptive field per neuron x contact type, split into small (< 350 mm2) and large contact single touches; outlines of both halves.
+  # Output: 4_analysed/2_spatial/70_build_global_rf/unit_<neuron>_<contact>.pkl, unit_summary.csv
+  spatial_build_global_rf:
+    category: spatial_sensitivity
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: [touch_build_touch_table]
+
+  # Inputs manifest of the chain: versions, git commit, SHA-256 of every input file, config snapshot, coverage record (no rule), worker cap.
+  # Output: 4_analysed/4_cross/40_feature_outcomes_inputs/inputs_manifest.json
+  cross_feature_outcomes_inputs:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: [touch_build_touch_table, spatial_build_global_rf]
+
+  # Deterministic search for groups of 5 single touches of every neuron x contact type (fixed number of steps, seed from neuron and contact type).
+  # Output: 4_analysed/4_cross/50_search_groups/{groups.csv,s1_summary.json,search_budget.json}
+  cross_search_groups:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: [cross_feature_outcomes_inputs]
+
+  # Map and area-curve outline of every group of 5 single touches.
+  # Output: 4_analysed/4_cross/60_build_group_maps/{_cache,_rows}/
+  cross_build_group_maps:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: [cross_search_groups]
+
+  # Outlines grown inside the unit's small-contact foot, zone firing, raw maximum and zone areas of every group (7 outcomes).
+  # Output: 4_analysed/4_cross/70_build_group_outcomes/{group_outcomes,footseed_groups,missing_zone_values}.csv
+  cross_build_group_outcomes:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: [cross_build_group_maps, spatial_build_global_rf]

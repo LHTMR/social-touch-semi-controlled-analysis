@@ -7,6 +7,51 @@ from .rf_data_loader import (
     parse_contact_points,
     load_grouped_spatial_data,
 )
+from .contact_depth_field_io import (
+    COORDINATE_SPACES,
+    TERMINAL_RF_CENTERED_SPACES,
+    SIGNED_DEPTH_COLUMN,
+    VERTEX_ID_COLUMN,
+    CoordinateSpaceError,
+    DepthFieldSchemaError,
+    ReferencePlyMismatchError,
+    DepthField,
+    load_depth_field,
+    penetration_mm,
+    penetration_from_signed_mm,
+    declared_coordinate_space,
+    depth_field_path_for_csv,
+    forearm_ply_path_for_sidecar,
+    validate_depth_field_schema,
+)
+from .contact_depth_field_interpolated_io import (
+    InterpolatedDepthFieldError,
+    interpolated_depth_field_path_for_csv,
+    iter_block_row_groups,
+    read_block_metadata,
+    read_block_rows,
+    read_session_metadata,
+    read_session_rows,
+)
+from .vertex_accumulator import (
+    AccumResult,
+    empty_accumulator,
+    accumulate_vertex_values,
+    accumulate_vertex_values_into,
+)
+from .vertex_estimate import (
+    NoEstimateCounts,
+    weighted_sum_over_penetrating_frames_or_nan,
+    has_estimate,
+    count_no_estimate,
+)
+from .vertex_weights import vertex_weights
+from .touch_frame_weights import (
+    PenetratingContacts,
+    touch_frame_penetrating_contacts,
+    touch_frame_weights,
+    touch_label,
+)
 from .rf_extraction_io import (
     RF_CAMERA_SETTINGS_FILENAME,
     load_neuron_contacts,
@@ -48,8 +93,13 @@ from .touch_population_data import (
 from .touch_playback_data import (
     PlaybackSessionData,
     TouchEvent,
+    DepthFieldProvenance,
     PlaybackData,
     load_playback_data,
+    open_playback_stream,
+    PlaybackBlock,
+    PlaybackStream,
+    PLAYBACK_CACHE_SCHEMA_VERSION,
 )
 from .rf_explorer_data import (
     ExplorerSessionData,
@@ -65,8 +115,6 @@ from .rf_population_heatmap import (
     GESTURE_TYPES,
     compute_rf_heatmap,
     compute_unique_touch_count,
-    compute_threshold_from_ratio,
-    apply_vertex_threshold,
     build_gesture_touch_indices,
 )
 
@@ -77,6 +125,47 @@ __all__ = [
     "resolve_forearm_ply",
     "parse_contact_points",
     "load_grouped_spatial_data",
+    # contact_depth_field_io
+    "COORDINATE_SPACES",
+    "TERMINAL_RF_CENTERED_SPACES",
+    "SIGNED_DEPTH_COLUMN",
+    "VERTEX_ID_COLUMN",
+    "CoordinateSpaceError",
+    "DepthFieldSchemaError",
+    "ReferencePlyMismatchError",
+    "DepthField",
+    "load_depth_field",
+    "penetration_mm",
+    "penetration_from_signed_mm",
+    "declared_coordinate_space",
+    "depth_field_path_for_csv",
+    "forearm_ply_path_for_sidecar",
+    "validate_depth_field_schema",
+    # contact_depth_field_interpolated_io
+    "InterpolatedDepthFieldError",
+    "interpolated_depth_field_path_for_csv",
+    "iter_block_row_groups",
+    "read_block_metadata",
+    "read_block_rows",
+    "read_session_metadata",
+    "read_session_rows",
+    # vertex_accumulator
+    "AccumResult",
+    "empty_accumulator",
+    "accumulate_vertex_values",
+    "accumulate_vertex_values_into",
+    # vertex_estimate
+    "NoEstimateCounts",
+    "weighted_sum_over_penetrating_frames_or_nan",
+    "has_estimate",
+    "count_no_estimate",
+    # vertex_weights
+    "vertex_weights",
+    # touch_frame_weights
+    "touch_frame_weights",
+    "touch_frame_penetrating_contacts",
+    "PenetratingContacts",
+    "touch_label",
     # rf_extraction_io
     "RF_CAMERA_SETTINGS_FILENAME",
     "load_neuron_contacts",
@@ -116,8 +205,13 @@ __all__ = [
     # touch_playback_data
     "PlaybackSessionData",
     "TouchEvent",
+    "DepthFieldProvenance",
     "PlaybackData",
     "load_playback_data",
+    "open_playback_stream",
+    "PlaybackBlock",
+    "PlaybackStream",
+    "PLAYBACK_CACHE_SCHEMA_VERSION",
     # rf_explorer_data
     "ExplorerSessionData",
     "ExplorerData",
@@ -130,7 +224,5 @@ __all__ = [
     "GESTURE_TYPES",
     "compute_rf_heatmap",
     "compute_unique_touch_count",
-    "compute_threshold_from_ratio",
-    "apply_vertex_threshold",
     "build_gesture_touch_indices",
 ]

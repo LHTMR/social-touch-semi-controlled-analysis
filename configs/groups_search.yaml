@@ -1,0 +1,40 @@
+# Deterministic search for groups of 5 single touches (neuron x contact type), ported from the 2026-11-19 sandbox run.
+# Read only by src/analysis/receptive_field_mapping/groups/config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+
+group_size: 5
+spread_limits:                   # largest allowed max - min inside one group
+  velocity_mm_s: 50.0
+  depth_mm: 3.8
+  log10_area: 0.22
+search_steps: 50000              # fixed number of ruin-and-recreate steps (stops early when the upper bound is reached)
+seed_rule: sha256_first8_big_endian   # seed = int of the first 8 bytes of sha256("<neuron>|<contact type>"), big endian
+
+# Where the single touches of the units come from (plan phase 3): the single-touch table the repo's own table stage wrote (touch_table_all.csv of the run, its
+# 'valid' column decides). expected_valid_by_unit: valid single touches of every unit of a complete run; a unit present in the table must equal its entry.
+# (The two frozen tables of the 2026-11-19 run stay available as configs/legacy/groups_search_2026-11-19.yaml for the phase-1 equivalence tests.)
+inputs:
+  table_source: repo_built
+  reprocessed_neuron: ST18-01      # the neuron whose DAG outputs were rebuilt on the reprocessed (cloth-free) scan; the table readers still split it from the other ten, which changes no number with the repo-built table
+  expected_valid_by_unit:
+    "ST13-01 stroke": 264
+    "ST13-01 tap": 300
+    "ST13-02 stroke": 186
+    "ST13-02 tap": 76
+    "ST13-03 stroke": 148
+    "ST13-03 tap": 178
+    "ST14-01 stroke": 91
+    "ST14-01 tap": 151
+    "ST14-02 stroke": 530
+    "ST14-02 tap": 218
+    "ST14-04 stroke": 34
+    "ST14-04 tap": 100
+    "ST16-02 stroke": 509
+    "ST16-02 tap": 246
+    "ST16-03 stroke": 52
+    "ST16-03 tap": 36
+    "ST16-05 stroke": 1329
+    "ST16-05 tap": 651
+    "ST18-01 stroke": 1285
+    "ST18-01 tap": 548
+    "ST18-04 stroke": 138
+    "ST18-04 tap": 75

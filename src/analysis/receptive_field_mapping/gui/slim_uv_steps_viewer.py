@@ -285,7 +285,7 @@ class SlimUvStepsViewer(QMainWindow):
                 name="forearm",
             )
 
-        # Overlay points (centroid / boundary vertices).
+        # Overlay points (centre / boundary vertices).
         for name, pts in step.overlay_points.items():
             if pts is None or len(pts) == 0:
                 continue
@@ -297,7 +297,7 @@ class SlimUvStepsViewer(QMainWindow):
                     [pts_arr, np.zeros(len(pts_arr), dtype=pts_arr.dtype)]
                 )
             color = step.overlay_colors.get(name, "red")
-            point_size = 18 if name == "centroid" else 6
+            point_size = 18 if name == "centre" else 6
             self._plotter.add_points(
                 pts_arr,
                 color=color,

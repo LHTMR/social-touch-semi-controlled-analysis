@@ -6,7 +6,7 @@ delegates per-feature and per-gesture rendering to
 
 Output layout per group::
 
-    4_analysed/stimulus_compare_sessions/{group_name}/
+    4_analysed/3_stimulus/20_compare_sessions/{group_name}/
         pooled_feature_summary.csv
         session_comparison_sentinel.json
         {gesture_type}/
@@ -19,12 +19,13 @@ import logging
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 
-from analysis.pipeline.output_dirs import STIMULUS_COMPARE_SESSIONS
+from analysis.pipeline.output_dirs import STIMULUS_COMPARE_SESSIONS, analysed_dir
 from analysis.pipeline.shared_constants import (
     GESTURE_TYPES,
     TOUCH_ID_COLS_WITH_SESSION,
@@ -161,7 +162,7 @@ def run_stimulus_session_comparison(
         aggregation methods).  Groups with ``enabled: false`` are skipped.
     output_dir:
         Root output directory for this task
-        (e.g. ``database_path / '4_analysed' / STIMULUS_COMPARE_SESSIONS``).
+        (e.g. ``analysed_dir(database_path, STIMULUS_COMPARE_SESSIONS)``).
     plot_type:
         Visual style for each feature plot: ``'box_strip'`` (box + jittered
         dots, default), ``'violin'``, or ``'bar_error'`` (mean ± std).
@@ -293,7 +294,7 @@ def run_stimulus_session_comparison(
 
         neuron_type_map: dict[str, str] | None = None
         if neuron_summary_xlsx is not None:
-            scheme = build_session_color_scheme(session_ids, Path(neuron_summary_xlsx))
+            scheme = build_session_color_scheme(session_ids, resolve_under_data_root(neuron_summary_xlsx))
             colors = scheme.session_color
             neuron_type_map = scheme.session_neuron_type
         else:

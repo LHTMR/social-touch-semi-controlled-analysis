@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 from .base import FeatureExtractor
-from .statistical import _EXCLUDE_FROM_AGGREGATION
+from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 
 
 class _IffWindowedBase(FeatureExtractor):
@@ -28,7 +28,7 @@ class _IffWindowedBase(FeatureExtractor):
 
         numeric_cols = [
             col for col in group.columns
-            if col not in _EXCLUDE_FROM_AGGREGATION
+            if col not in FRAME_NON_FEATURE_COLUMNS
             and pd.api.types.is_numeric_dtype(group[col])
         ]
 

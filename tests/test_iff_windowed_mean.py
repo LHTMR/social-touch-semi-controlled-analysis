@@ -1,33 +1,12 @@
 """Unit tests for MeanDuringIffExtractor and MeanBeforeIffExtractor."""
 from __future__ import annotations
 
-import sys
-import types
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-# Stub analysis.touch_analytics to avoid running its heavy __init__.py.
-for _pkg in ('analysis', 'analysis.touch_analytics', 'analysis.touch_analytics.representation'):
-    if _pkg not in sys.modules:
-        _mod = types.ModuleType(_pkg)
-        _parts = _pkg.split('.')
-        _pkg_dir = _SRC / Path(*_parts)
-        if _pkg_dir.exists():
-            _mod.__path__ = [str(_pkg_dir)]
-        _mod.__package__ = _pkg
-        sys.modules[_pkg] = _mod
-    if '.' in _pkg:
-        _parent_name, _child_name = _pkg.rsplit('.', 1)
-        setattr(sys.modules[_parent_name], _child_name, sys.modules[_pkg])
-
-from analysis.touch_analytics.representation.feature_characterization import (  # noqa: E402
+from analysis.touch_analytics.representation.feature_characterization import (
     MeanDuringIffExtractor,
     MeanBeforeIffExtractor,
     get_feature_extractor,

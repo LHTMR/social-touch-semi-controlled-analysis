@@ -1,0 +1,9 @@
+# LEGACY (plan phase 6b, 2026-11-20): reads the sandbox snapshot of the baseline per-single-touch curves (../../../../../GitHub/touch_projects/...). The baseline curves are out of scope of the
+# groups-of-5 port and no active DAG node runs them; production configs hold no sandbox path (tests/test_no_sandbox_paths.py scans everything outside configs/legacy/).
+# Where the touch response figures read each neuron's category. Read with ruamel.yaml. Every key is required.
+# The figures read both sources and compare them: a neuron they disagree on, or that one lacks, is shown as that.
+
+# The study's neuron table: its unit name column, and its first column for the category.
+neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+# <neuron>_<contact type>_session.pkl per neuron x contact type, each holding unit_type.
+session_pickles_dir: "../../../../../GitHub/touch_projects/figure_review_2026-10-05/rf_boundary_methods_investigation/moving_window_k30_fullrange/similarity_boxes_validtouches_nomin/references_valid_touches"

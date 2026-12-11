@@ -1,0 +1,44 @@
+# Smoke DAG of the equation fits of the 25 % coverage run: only the fit node, on the 3 units of configs/feature_outcomes_smoke_cov25.yaml, folders suffixed _smoke_cov25, at most 2 workers.
+# The earlier smoke stages are not in it: their stored keys no longer match (comment edits of the step configs after they ran, commit c43794b) and their folders are sealed; the fit stage reads only the finished group outcomes of 70_build_group_outcomes_smoke_cov25.
+# Start: python scripts/analysis_workflow_processing.py --dag-config configs/analyse_workflow_processing_cov25_smoke_fits.yaml
+
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs: [valid_configs_ST13-01, valid_configs_ST13-02, 
+      valid_configs_ST13-03, valid_configs_ST14-01, valid_configs_ST14-02, 
+      valid_configs_ST14-04, valid_configs_ST16-02, valid_configs_ST16-03, 
+      valid_configs_ST16-05, valid_configs_ST18-01, valid_configs_ST18-04]
+  # Path to MNG-DataSummary.xlsx (neuron type metadata). Absolute, or relative
+  # to the project data root (e.g. "../../03_metadata/MNG-DataSummary.xlsx").
+  # Used by stimulus_response_tuning and stimulus_response_instruction_tuning.
+  neuron_summary_xlsx: "../../03_metadata/MNG-DataSummary.xlsx"
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  # Equation search for every neuron x contact type x outcome (one JSON per fit; skipped grid points are counted into it).
+  # Output: 4_analysed/4_cross/80_fit_equations_smoke_cov25/cache/
+  cross_fit_equations:
+    category: cross_domain
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      config_path: configs/feature_outcomes_smoke_cov25.yaml
+      workers: 2
+    depends_on: []

@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (
 
 from ruamel.yaml.comments import CommentedSeq
 
+from utils.gui.analysis_runner_gui.collapsible_section import CollapsibleSection
 from utils.gui.analysis_runner_gui.cluster_group_dialog import ClusterGroupDialog, ClusterGroupReadOnlyDialog
 from utils.gui.analysis_runner_gui.feature_combination_dialog import FeatureCombinationDialog
 from utils.gui.analysis_runner_gui.grid_group_dialog import GridGroupDialog, GridGroupReadOnlyDialog
@@ -33,7 +34,19 @@ from utils.gui.analysis_runner_gui.radar_group_dialog import RadarGroupDialog
 from utils.gui.analysis_runner_gui.yaml_edit_dialog import YamlEditDialog
 from utils.pipeline.dag_config_model import DagConfigModel
 
+from analysis.pipeline.task_registry import get_task_meta
+from analysis.receptive_field_mapping.boundary import registry as boundary_registry
+
 _COMPLEX_FG = QColor("#336699")
+
+# Node-name prefix for the per-method boundary-extraction DAG nodes
+# (``spatial_extract_boundary__radial`` etc.). Their method-specific options are
+# rendered from the registry's params schema — never hardcoded by method name.
+_BOUNDARY_METHOD_NODE_PREFIX = "spatial_extract_boundary__"
+
+# Default size used when the median filter is toggled on from a disabled (null) state.
+# Must be a positive odd integer (renderer requirement).
+_MEDIAN_FILTER_DEFAULT = 3
 
 # Full universe of items for checklist options keyed by option name.
 # Without this, unchecking an item removes it from the YAML and it vanishes on restart.
@@ -64,6 +77,8 @@ _CHECKLIST_UNIVERSES: dict[str, list[str]] = {
         "pressure_mean",
         "hand_velocity_amplitude_mean",
         "contact_depth_mean",
+        "contact_depth_along_normal_mean",
+        "contact_depth_along_normal_unflagged_mean",
         "hand_velocity_signed_mean",
     ],
 }
@@ -77,7 +92,7 @@ _OPTION_ENUMS: dict[str, list[tuple[str, object]]] = {
         ("cylindrical_unwrap", "cylindrical_unwrap"),
     ],
     "mesh_method": [
-        ("Delaunay (default)", "delaunay"),
+        ("Camera-view Delaunay (default)", "delaunay"),
         ("Ball Pivoting Algorithm", "bpa"),
     ],
     "heatmap_space": [
@@ -126,6 +141,125 @@ _OPTION_ENUMS: dict[str, list[tuple[str, object]]] = {
         ("Magenta", "magenta"),
     ],
 }
+
+_OPTION_VISIBILITY: dict[str, dict[str, set]] = {
+    "neuron_mode":     {"iff_metric": {"iff"}},
+}
+
+# Ordered catalogue of option groups (render order + display label).
+_OPTION_GROUPS: list[tuple[str, str]] = [
+    ("neuron", "Neuron firing"),
+    ("method", "Processing & parameters"),
+    ("visual", "Visualization"),
+]
+
+# Which group each option key belongs to. One group per (shared, method-agnostic)
+# option key. Per-method boundary-extraction params are NOT listed here: they are
+# classified from their own ``ParamSpec.group`` via :func:`option_group_of`, so
+# adding a boundary method touches no hardcoded map in this module.
+_OPTION_GROUP_OF: dict[str, str] = {
+    # neuron firing
+    "neuron_mode": "neuron",
+    "iff_metric": "neuron",
+    "response_metric": "neuron",
+    # preprocessing & methods (shared across boundary methods, method-agnostic)
+    "depth_weight_alpha": "method",
+    "contact_depth_field": "method",
+    "median_filter_size": "method",
+    "use_tuned_params": "method",
+    "use_manual_stroke_axis": "method",
+    "projection_method": "method",
+    # visualization
+    "heatmap_space": "visual",
+    "cmap": "visual",
+    "flip_u": "visual",
+    "contour_color": "visual",
+    "circular_crop_margin": "visual",
+    "show_interactive": "visual",
+}
+
+# Tasks that opt in to grouped rendering. Every non-force_processing option of a
+# grouped task MUST resolve a group (via :func:`option_group_of`, enforced at
+# render). The per-method boundary nodes (``spatial_extract_boundary__*``) are
+# grouped generically — see :func:`_is_grouped_task` — rather than being listed
+# individually, so a new boundary method needs no edit here.
+_GROUPED_TASKS: set[str] = {
+    "spatial_map_single_touch",
+    "spatial_map_baseline",
+    "spatial_compare_boundaries",
+    "spatial_compare_proximal_distal",
+    "spatial_compare_tap_stroke",
+    "spatial_extract_rf_profiles",
+}
+
+
+# NOTE (deferred follow-up — not in Phase 6 scope): the barrier node
+# ``spatial_extract_boundaries`` keeps every per-method node in its ``depends_on``.
+# If a user toggles a ``spatial_extract_boundary__*`` node OFF, that node never
+# runs → is never ``mark_completed`` → the barrier's ``can_run`` (which needs all
+# deps completed) never satisfies → every downstream stage stalls. Keeping the
+# barrier's ``depends_on`` in sync on toggle is NOT a localized change to this
+# module: the enabled toggle lives in ``task_panel.py`` / ``dag_graph_view.py``,
+# and ``DagConfigModel`` exposes no depends_on mutation API. Left as a follow-up
+# (see the plan's "Known Follow-ups"); doing it here would couple barrier/method
+# node identity into generic GUI code.
+def _is_boundary_method_task(task_name: str) -> bool:
+    """Return True for a per-method boundary node (``spatial_extract_boundary__<name>``)."""
+    return task_name.startswith(_BOUNDARY_METHOD_NODE_PREFIX)
+
+
+def boundary_method_of_task(task_name: str) -> str:
+    """Return the registry method name encoded in a boundary-method node name.
+
+    Fail-fast: raises ``ValueError`` if *task_name* is not a boundary-method node,
+    or if the encoded method is not registered (via ``registry.get_method``).
+    """
+    if not _is_boundary_method_task(task_name):
+        raise ValueError(
+            f"'{task_name}' is not a boundary-method node "
+            f"(expected prefix '{_BOUNDARY_METHOD_NODE_PREFIX}')"
+        )
+    method_name = task_name[len(_BOUNDARY_METHOD_NODE_PREFIX):]
+    boundary_registry.get_method(method_name)  # validates / raises on unknown
+    return method_name
+
+
+def boundary_param_specs(task_name: str):
+    """Return the ordered ``{key: ParamSpec}`` schema for a boundary-method node.
+
+    Pure (no Qt); the single source of truth for which options of a boundary
+    node are method-specific and how each renders. Fail-fast via
+    :func:`boundary_method_of_task`.
+    """
+    method_name = boundary_method_of_task(task_name)
+    return {
+        spec.key: spec
+        for spec in boundary_registry.params_schema_of(method_name)
+    }
+
+
+def option_group_of(task_name: str, key: str) -> str:
+    """Resolve the collapsible-group id for option *key* under *task_name*.
+
+    A boundary node's method-specific option is grouped by its ``ParamSpec.group``;
+    every other (shared) option is grouped by :data:`_OPTION_GROUP_OF`. Fail-fast:
+    raises ``ValueError`` for an option that resolves no group.
+    """
+    if _is_boundary_method_task(task_name):
+        specs = boundary_param_specs(task_name)
+        if key in specs:
+            return specs[key].group
+    if key in _OPTION_GROUP_OF:
+        return _OPTION_GROUP_OF[key]
+    raise ValueError(
+        f"Task '{task_name}' option '{key}' has no group "
+        f"(not in _OPTION_GROUP_OF and not a boundary method param)"
+    )
+
+
+def _is_grouped_task(task_name: str) -> bool:
+    """Return True if *task_name* renders its options inside collapsible groups."""
+    return task_name in _GROUPED_TASKS or _is_boundary_method_task(task_name)
 
 
 def _is_profile_dict(val: Any) -> bool:
@@ -266,6 +400,7 @@ class TaskDetailPanel(QWidget):
         super().__init__(parent)
         self._model: DagConfigModel | None = None
         self._task_name: str | None = None
+        self._sections: dict[str, QWidget] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -283,6 +418,22 @@ class TaskDetailPanel(QWidget):
             "border-bottom: 1px solid #c0c0c0;"
         )
         outer.addWidget(self._header)
+
+        # Pinned description, built once here rather than per task.  Built in
+        # show_task it would be destroyed by the clear loop below and skipped
+        # entirely by the option-less early return, so the one task that most
+        # needs explaining -- the one with no options -- would show nothing.
+        # Selectable so a task id or an output filename can be copied out.
+        self._description = QLabel()
+        self._description.setWordWrap(True)
+        self._description.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._description.setStyleSheet(
+            "padding: 6px 8px;"
+            "color: #444444;"
+            "background: #f6f6f6;"
+            "border-bottom: 1px solid #d8d8d8;"
+        )
+        outer.addWidget(self._description)
 
         # Scroll area for options
         scroll = QScrollArea()
@@ -302,16 +453,23 @@ class TaskDetailPanel(QWidget):
     # ------------------------------------------------------------------
 
     def show_task(self, model: DagConfigModel, task_name: str) -> None:
-        """Clear the panel and rebuild for *task_name*."""
+        """Clear the panel and rebuild for *task_name*.
+
+        The wording comes from the task registry, which is the single owner of
+        every task's label and description; an unregistered task raises there
+        rather than being papered over with a placeholder.
+        """
         self._model = model
         self._task_name = task_name
         self._header.setText(task_name)
+        self._description.setText(get_task_meta(task_name).description)
 
         # Clear option sections — keep only the trailing stretch
         while self._layout.count() > 1:
             item = self._layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
+        self._sections.clear()
 
         # force_processing is rendered in the task list row, not here
         options = {
@@ -325,31 +483,108 @@ class TaskDetailPanel(QWidget):
             self._layout.insertWidget(0, lbl)
             return
 
-        for i, (key, val) in enumerate(options.items()):
-            if key in _OPTION_ENUMS:
-                widget = self._make_enum_section(key, val)
-            elif key == "camera_angle_mode" and isinstance(val, dict) and "auto" in val:
-                widget = self._make_camera_angle_mode_section(key, val)
-            elif key == "cluster_groups" and isinstance(val, (list, CommentedSeq)):
-                widget = self._make_downstream_cluster_groups_section(key, val)
-            elif key in _CHECKLIST_UNIVERSES and isinstance(val, (list, CommentedSeq)):
-                widget = self._make_checklist_section(key, val)
-            elif key == "cluster_groups" and _is_cluster_groups_dict(val):
-                widget = self._make_cluster_groups_section(key, val)
-            elif _is_radar_groups_dict(key, val):
-                widget = self._make_radar_groups_section(key, val)
-            elif _is_grid_groups_dict(val):
-                widget = self._make_grid_groups_section(key, val)
-            elif _is_profile_dict(val):
-                widget = self._make_profile_section(key, val)
-            elif _is_feature_combinations_dict(val):
-                widget = self._make_combination_section(key, val)
-            elif _is_feature_dict(val):
-                cols = 1 if len(val) <= 6 else 3
-                widget = self._make_feature_section(key, val, cols=cols)
-            else:
-                widget = self._make_scalar_section(key, val)
-            self._layout.insertWidget(i, widget)
+        # Build a section widget per option, recording it in self._sections so
+        # conditional-visibility toggling can find it regardless of nesting.
+        sections: list[tuple[str, QWidget]] = []
+        for key, val in options.items():
+            widget = self._build_option_section(key, val)
+            self._sections[key] = widget
+            sections.append((key, widget))
+
+        if _is_grouped_task(task_name):
+            self._insert_grouped(task_name, options, sections)
+        else:
+            for i, (_key, widget) in enumerate(sections):
+                self._layout.insertWidget(i, widget)
+
+        for controller, dependents in _OPTION_VISIBILITY.items():
+            if controller not in options:
+                continue
+            current_val = options[controller]
+            for dep_key, visible_when in dependents.items():
+                if dep_key in self._sections:
+                    self._sections[dep_key].setVisible(current_val in visible_when)
+
+    def _build_option_section(self, key: str, val: Any) -> QWidget:
+        """Dispatch *key*/*val* to the matching per-option section builder."""
+        # Boundary-method nodes render their method-specific options from the
+        # registry's ParamSpec (widget from declared type/choices, not the runtime
+        # value type). Shared options (median_filter_size, cmap, ...) fall through
+        # to the generic dispatch below.
+        if self._task_name is not None and _is_boundary_method_task(self._task_name):
+            specs = boundary_param_specs(self._task_name)
+            if key in specs:
+                return self._make_param_spec_section(key, val, specs[key])
+        if key == "median_filter_size":
+            return self._make_median_filter_section(key, val)
+        if key in _OPTION_ENUMS:
+            return self._make_enum_section(key, val)
+        if key == "camera_angle_mode" and isinstance(val, dict) and "auto" in val:
+            return self._make_camera_angle_mode_section(key, val)
+        if key == "cluster_groups" and isinstance(val, (list, CommentedSeq)):
+            return self._make_downstream_cluster_groups_section(key, val)
+        if key in _CHECKLIST_UNIVERSES and isinstance(val, (list, CommentedSeq)):
+            return self._make_checklist_section(key, val)
+        if key == "cluster_groups" and _is_cluster_groups_dict(val):
+            return self._make_cluster_groups_section(key, val)
+        if _is_radar_groups_dict(key, val):
+            return self._make_radar_groups_section(key, val)
+        if _is_grid_groups_dict(val):
+            return self._make_grid_groups_section(key, val)
+        if _is_profile_dict(val):
+            return self._make_profile_section(key, val)
+        if _is_feature_combinations_dict(val):
+            return self._make_combination_section(key, val)
+        if _is_feature_dict(val):
+            cols = 1 if len(val) <= 6 else 3
+            return self._make_feature_section(key, val, cols=cols)
+        return self._make_scalar_section(key, val)
+
+    def _insert_grouped(
+        self,
+        task_name: str,
+        options: dict[str, Any],
+        sections: list[tuple[str, QWidget]],
+    ) -> None:
+        """Insert *sections* into collapsible group containers by option group.
+
+        Every option must resolve a group via :func:`option_group_of`; an
+        unclassified option raises (fail-fast). Groups are rendered in catalogue
+        order (:data:`_OPTION_GROUPS`, then any boundary ``ParamSpec.group`` in
+        schema order); empty groups are omitted; option order within a group
+        follows YAML order.
+        """
+        group_of = {key: option_group_of(task_name, key) for key in options}
+        catalogue = self._group_catalogue(task_name)
+
+        widget_of = dict(sections)
+        insert_at = 0
+        for group_key, group_label in catalogue:
+            members = [k for k in options if group_of[k] == group_key]
+            if not members:
+                continue
+            container = CollapsibleSection(group_label, expanded=True)
+            for key in members:
+                container.add_widget(widget_of[key])
+            self._layout.insertWidget(insert_at, container)
+            insert_at += 1
+
+    @staticmethod
+    def _group_catalogue(task_name: str) -> list[tuple[str, str]]:
+        """Ordered ``(group_id, label)`` catalogue for *task_name*.
+
+        The shared :data:`_OPTION_GROUPS` come first; a boundary-method node then
+        appends its own ``ParamSpec.group`` ids (in schema order, de-duplicated),
+        labelled from the group id. Purely registry-derived — no per-method rows.
+        """
+        catalogue = list(_OPTION_GROUPS)
+        if _is_boundary_method_task(task_name):
+            seen = {gid for gid, _ in catalogue}
+            for spec in boundary_param_specs(task_name).values():
+                if spec.group not in seen:
+                    catalogue.append((spec.group, _option_header(spec.group)))
+                    seen.add(spec.group)
+        return catalogue
 
     # ------------------------------------------------------------------
     # Section builders
@@ -377,6 +612,103 @@ class TaskDetailPanel(QWidget):
         row_layout.addWidget(combo)
         row_layout.addStretch()
         layout.addWidget(row)
+        return box
+
+    def _make_param_spec_section(self, key: str, val: Any, spec) -> QWidget:
+        """Render a boundary-method param from its :class:`ParamSpec`.
+
+        Widget type is decided by the declared schema, never by the runtime value:
+        a combobox when ``spec.choices`` is set, a checkbox for ``bool``, a numeric
+        line edit for ``int``/``float`` (empty renders as YAML ``null`` only when
+        the param is nullable, i.e. ``spec.default is None``), else a string edit.
+        """
+        box = QGroupBox(_option_header(key))
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(6, 4, 6, 4)
+
+        if spec.choices is not None:
+            entries = [(str(choice), choice) for choice in spec.choices]
+            combo = QComboBox()
+            current_idx = 0
+            for i, (label, saved) in enumerate(entries):
+                combo.addItem(label)
+                if val == saved:
+                    current_idx = i
+            combo.setCurrentIndex(current_idx)
+            combo.currentIndexChanged.connect(self._make_enum_handler(key, entries, combo))
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(combo)
+            row_layout.addStretch()
+            layout.addWidget(row)
+        elif spec.type is bool:
+            cb = QCheckBox("Enabled")
+            cb.setChecked(bool(val))
+            cb.stateChanged.connect(self._make_bool_handler(key, cb))
+            layout.addWidget(cb)
+        elif spec.type in (int, float):
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            edit = QLineEdit("" if val is None else str(val))
+            edit.setFixedWidth(200)
+            if spec.default is None:
+                edit.setPlaceholderText("null (unset)")
+            edit.editingFinished.connect(
+                self._make_param_numeric_handler(key, spec, edit)
+            )
+            row_layout.addWidget(edit)
+            row_layout.addStretch()
+            layout.addWidget(row_widget)
+        else:
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            edit = QLineEdit("" if val is None else str(val))
+            edit.setFixedWidth(200)
+            edit.editingFinished.connect(
+                self._make_scalar_edit_handler(key, "" if val is None else val, edit)
+            )
+            row_layout.addWidget(edit)
+            row_layout.addStretch()
+            layout.addWidget(row_widget)
+        return box
+
+    def _make_median_filter_section(self, key: str, val: Any) -> QWidget:
+        """Checkbox-gated numeric field for the median filter size.
+
+        Unchecking the box writes ``null`` (filter disabled); the size field is
+        greyed out. Checking it restores a positive-odd-integer size. ``val`` is
+        treated as enabled only when it is a positive integer.
+        """
+        box = QGroupBox(_option_header(key))
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(6, 4, 6, 4)
+
+        enabled = isinstance(val, int) and not isinstance(val, bool) and val >= 1
+
+        row_widget = QWidget()
+        row_layout = QHBoxLayout(row_widget)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(6)
+
+        cb = QCheckBox("Enabled")
+        cb.setChecked(enabled)
+
+        edit = QLineEdit(str(val) if enabled else "")
+        edit.setFixedWidth(120)
+        edit.setEnabled(enabled)
+        edit.setPlaceholderText("odd ≥ 1")
+        edit.setToolTip("Median filter window size — must be a positive odd integer.")
+
+        cb.stateChanged.connect(self._make_median_filter_toggle_handler(key, cb, edit))
+        edit.editingFinished.connect(self._make_median_filter_edit_handler(key, cb, edit))
+
+        row_layout.addWidget(cb)
+        row_layout.addWidget(edit)
+        row_layout.addStretch()
+        layout.addWidget(row_widget)
         return box
 
     def _make_scalar_section(self, key: str, val: Any) -> QWidget:
@@ -892,6 +1224,10 @@ class TaskDetailPanel(QWidget):
             _, saved_val = entries[index]
             self._model.set_task_option(self._task_name, key, saved_val)
             self.task_changed.emit()
+            if key in _OPTION_VISIBILITY:
+                for dep_key, visible_when in _OPTION_VISIBILITY[key].items():
+                    if dep_key in self._sections:
+                        self._sections[dep_key].setVisible(saved_val in visible_when)
         return _handler
 
     def _make_mode_toggle_handler(self, key: str, cb: QCheckBox):
@@ -948,6 +1284,82 @@ class TaskDetailPanel(QWidget):
             self._model.set_task_option(self._task_name, key, new_val)
             self.task_changed.emit()
 
+        return _handler
+
+    def _make_param_numeric_handler(self, key: str, spec, edit: QLineEdit):
+        """Handler for a numeric boundary-param edit driven by *spec* (not value type).
+
+        Casts via ``spec.type``. An empty field writes YAML ``null`` only when the
+        param is nullable (``spec.default is None``); otherwise, and on a cast
+        failure, the field reverts to the stored value (fail-fast — no silent
+        coercion of an invalid entry).
+        """
+        nullable = spec.default is None
+
+        def _handler() -> None:
+            if self._model is None or self._task_name is None:
+                return
+            text = edit.text().strip()
+            current = self._model.get_task_option(self._task_name, key)
+            if text == "":
+                if nullable:
+                    self._model.set_task_option(self._task_name, key, None)
+                    self.task_changed.emit()
+                else:
+                    edit.setText("" if current is None else str(current))
+                return
+            try:
+                new_val = spec.type(text)
+            except (ValueError, TypeError):
+                edit.setText("" if current is None else str(current))
+                return
+            self._model.set_task_option(self._task_name, key, new_val)
+            self.task_changed.emit()
+
+        return _handler
+
+    @staticmethod
+    def _parse_median_filter_size(text: Any) -> int | None:
+        """Return a positive odd int parsed from *text*, or None if invalid."""
+        try:
+            size = int(text)
+        except (ValueError, TypeError):
+            return None
+        if size < 1 or size % 2 == 0:
+            return None
+        return size
+
+    def _make_median_filter_toggle_handler(self, key: str, cb: QCheckBox, edit: QLineEdit):
+        def _handler(_state: int) -> None:
+            if self._model is None or self._task_name is None:
+                return
+            if cb.isChecked():
+                size = self._parse_median_filter_size(edit.text())
+                if size is None:
+                    size = _MEDIAN_FILTER_DEFAULT
+                edit.setText(str(size))
+                edit.setEnabled(True)
+                self._model.set_task_option(self._task_name, key, size)
+            else:
+                edit.setEnabled(False)
+                self._model.set_task_option(self._task_name, key, None)
+            self.task_changed.emit()
+        return _handler
+
+    def _make_median_filter_edit_handler(self, key: str, cb: QCheckBox, edit: QLineEdit):
+        def _handler() -> None:
+            if self._model is None or self._task_name is None:
+                return
+            if not cb.isChecked():
+                return
+            size = self._parse_median_filter_size(edit.text())
+            if size is None:
+                current = self._model.get_task_option(self._task_name, key)
+                revert = current if self._parse_median_filter_size(current) is not None else _MEDIAN_FILTER_DEFAULT
+                edit.setText(str(revert))
+                return
+            self._model.set_task_option(self._task_name, key, size)
+            self.task_changed.emit()
         return _handler
 
     def _make_complex_click_handler(self, key: str, lbl: QLabel):

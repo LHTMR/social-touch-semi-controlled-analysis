@@ -24,7 +24,6 @@ _VALID_NEURON_MODES = NEURON_MODES  # re-exported for backward compatibility
 class PopulationRFGridConfig:
     features: dict[str, dict[str, float]]
     neuron_mode: str
-    vertex_threshold_ratio: float
     per_gesture_type: bool
     compute_baseline: bool = True
 
@@ -68,7 +67,6 @@ def compute_cell_rf(
     rf_values: list,
     touch_mask: np.ndarray,
     n_vertices: int,
-    threshold_ratio: float,
 ) -> np.ndarray:
     selected = np.where(touch_mask)[0]
     n_cell_touches = len(selected)
@@ -80,7 +78,6 @@ def compute_cell_rf(
 
     accumulator = np.zeros(n_vertices, dtype=np.float64)
     contact_count = np.zeros(n_vertices, dtype=np.int64)
-    unique_touch_count = np.zeros(n_vertices, dtype=np.int64)
 
     for idx in selected:
         verts = rf_vertex_indices[idx]
@@ -90,15 +87,8 @@ def compute_cell_rf(
         np.add.at(accumulator, verts, vals)
         np.add.at(contact_count, verts, 1)
 
-        touched_verts = np.unique(verts)
-        np.add.at(unique_touch_count, touched_verts, 1)
-
     contacted = contact_count > 0
     rf_map[contacted] = accumulator[contacted] / contact_count[contacted]
-
-    min_touches = max(1, round(threshold_ratio * n_cell_touches))
-    below_threshold = contacted & (unique_touch_count < min_touches)
-    rf_map[below_threshold] = np.nan
 
     return rf_map
 
@@ -115,7 +105,6 @@ def _save_grid_results(
     touch_ids_list: list,
     gesture_type: str,
     neuron_mode: str,
-    vertex_threshold_ratio: float,
 ) -> None:
     G = len(grid_centers)
     touch_ids_obj = np.empty(G, dtype=object)
@@ -131,7 +120,6 @@ def _save_grid_results(
         "touch_ids": touch_ids_obj,
         "gesture_type": np.array(gesture_type, dtype=object),
         "neuron_mode": np.array(neuron_mode, dtype=object),
-        "vertex_threshold_ratio": np.array(vertex_threshold_ratio, dtype=np.float64),
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,7 +138,6 @@ def _save_grid_results(
         "total_cells": G,
         "non_empty_cells": non_empty,
         "neuron_mode": neuron_mode,
-        "vertex_threshold_ratio": vertex_threshold_ratio,
     }
     with open(summary_path, "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=4)
@@ -164,7 +151,6 @@ def _sweep_grid(
     rf_vertex_indices: list,
     rf_values: list,
     n_vertices: int,
-    threshold_ratio: float,
     touch_triple_keys: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, list]:
     G = len(grid_centers)
@@ -179,7 +165,7 @@ def _sweep_grid(
 
         if n_in_cell > 0:
             rf_maps[g] = compute_cell_rf(
-                rf_vertex_indices, rf_values, mask, n_vertices, threshold_ratio
+                rf_vertex_indices, rf_values, mask, n_vertices
             )
             selected_keys = touch_triple_keys[mask]
             touch_ids_list.append(selected_keys.astype(np.int64))
@@ -218,7 +204,6 @@ def _compute_and_save_baseline(
         rf_values,
         touch_mask,
         n_vertices,
-        config.vertex_threshold_ratio,
     )
 
     safe_type = baseline_type.replace(" ", "_").lower()
@@ -230,7 +215,6 @@ def _compute_and_save_baseline(
         rf_map=rf_map,
         touch_count=np.int64(touch_count),
         neuron_mode=np.array(config.neuron_mode, dtype=object),
-        vertex_threshold_ratio=np.float64(config.vertex_threshold_ratio),
         baseline_type=np.array(baseline_type, dtype=object),
         session_id=np.array(session_id, dtype=object),
     )
@@ -280,7 +264,7 @@ def run_population_rf_grid(
         npz_path = Path(item["npz_path"])
         forearm_ply_path = Path(item["forearm_ply_path"])
         session_id = item["session_id"]
-        touch_features_dir = item.get("touch_features_dir")
+        touch_features_dir = Path(item["touch_features_dir"])
 
         if group_name is not None:
             session_out_dir = output_dir / group_name / session_id
@@ -303,7 +287,16 @@ def run_population_rf_grid(
 
         logger.info("Processing session: %s", session_id)
 
-        pop_data = load_population_data(series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir)
+        if "depth_blocks_dir" not in item:
+            raise ValueError(
+                f"run_population_rf_grid: item for session {session_id!r} has no "
+                f"'depth_blocks_dir' (the blocks directory holding its interpolated "
+                f"contact depth fields)."
+            )
+        pop_data = load_population_data(
+            series_csv_path, forearm_ply_path, touch_features_dir=touch_features_dir,
+            depth_blocks_dir=Path(item["depth_blocks_dir"]),
+        )
         n_vertices = len(pop_data.forearm_vertices)
         rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_vertices)
 
@@ -367,7 +360,6 @@ def run_population_rf_grid(
                 rf_data.rf_vertex_indices,
                 rf_data.rf_values,
                 n_vertices,
-                config.vertex_threshold_ratio,
                 pop_data.touch_triple_keys,
             )
             _save_grid_results(
@@ -382,7 +374,6 @@ def run_population_rf_grid(
                 touch_ids_list=touch_ids_list,
                 gesture_type="",
                 neuron_mode=config.neuron_mode,
-                vertex_threshold_ratio=config.vertex_threshold_ratio,
             )
             produced.append(session_out_dir / "population_rf_grid_summary.json")
         else:
@@ -409,7 +400,6 @@ def run_population_rf_grid(
                     gtype_rf_vertex_indices,
                     gtype_rf_values,
                     n_vertices,
-                    config.vertex_threshold_ratio,
                     gtype_triple_keys,
                 )
 
@@ -427,7 +417,6 @@ def run_population_rf_grid(
                     touch_ids_list=touch_ids_list,
                     gesture_type=gtype_str,
                     neuron_mode=config.neuron_mode,
-                    vertex_threshold_ratio=config.vertex_threshold_ratio,
                 )
                 produced.append(summary_path)
 
@@ -439,7 +428,6 @@ def run_population_rf_grid(
                 rf_data.rf_vertex_indices,
                 rf_data.rf_values,
                 n_vertices,
-                config.vertex_threshold_ratio,
                 pop_data.touch_triple_keys,
             )
             summary_path = session_out_dir / "population_rf_grid_all_gestures_summary.json"
@@ -455,7 +443,6 @@ def run_population_rf_grid(
                 touch_ids_list=touch_ids_list,
                 gesture_type="all_gestures",
                 neuron_mode=config.neuron_mode,
-                vertex_threshold_ratio=config.vertex_threshold_ratio,
             )
             produced.append(summary_path)
 

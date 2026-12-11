@@ -49,6 +49,7 @@ Algorithm reference
 import os
 import sys
 from pathlib import Path
+from analysis.pipeline.data_root_paths import project_data_root
 
 import matplotlib
 matplotlib.use("Qt5Agg")
@@ -84,7 +85,7 @@ from analysis.receptive_field_mapping.surface.slim_helpers import (  # noqa: E40
 
 #: Absolute or relative path to the forearm segmentation PLY.
 #: Must be set by the user before running this script.
-PLY_PATH: str = r"F:/liu-onedrive-nospecial-carac/_Teams/Social touch Kinect MNG/02_data/semi-controlled/3_merged/2022-06-17_ST16-05/2022-06-17_ST16-05_forearm.ply"
+PLY_PATH: str = str(project_data_root() / "3_merged/2022-06-17_ST16-05/2022-06-17_ST16-05_forearm.ply")
 
 #: Mesh construction method: ``"bpa"`` (Ball-Pivoting Algorithm, recommended)
 #: or ``"delaunay"`` (fast 2.5-D triangulation, no caching).
@@ -699,7 +700,7 @@ if __name__ == "__main__":
     # center_3d is resolved to a cleaned-mesh vertex index below and passed to flatten_*().
 
     raw_mesh = build_mesh(ply_path, MESH_METHOD)
-    V_raw, F_raw = clean_mesh(raw_mesh)
+    V_raw, F_raw = clean_mesh(raw_mesh, max_degenerate_faces_removed=0, session_id="sandbox")
 
     # Map original PLY vertex colors onto the cleaned (reindexed) vertices.
     if orig_colors is not None:

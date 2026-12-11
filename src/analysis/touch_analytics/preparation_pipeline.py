@@ -2,9 +2,13 @@
 """
 Stage 1: preparation pipeline.
 
-Loads raw session CSVs, synthesises the block-ID column, and fills NaN gaps
-in touch columns via cubic (or configurable) interpolation. Saves the cleaned
-DataFrame as ``<session_id>_prepared.csv``.
+Loads raw session CSVs, synthesises the block-ID column, records the
+positional per-block row key ``block_row``, and fills NaN gaps in touch columns
+via linear interpolation within each touch. With ``preparation.contact_from_1khz``
+(default true) the six contact columns are first replaced by their ``_1khz``
+twins and are not interpolated. Adds ``contact_depth_along_normal_unflagged``
+(see :mod:`.preparation.flagged_frames`). Saves the cleaned DataFrame as
+``<session_id>_prepared.csv``.
 
 Output layout
 -------------
@@ -23,13 +27,19 @@ from tqdm import tqdm
 from _vendor.should_process_task import should_process_task, clean_task_outputs
 from .pipeline_shared import _TqdmLineWrapper, session_id_from_path
 from .preparation.loader import load_session_csv
-from .preparation.block_id import ensure_block_id_column
-from .preparation.interpolation import interpolate_touch_columns
+from .preparation.block_id import add_block_row_column, ensure_block_id_column
+from .preparation.interpolation import prepare_touch_columns, resolve_contact_from_1khz
 from .preparation.gesture_type import assign_gesture_type
 from analysis.pipeline.shared_constants import GESTURE_TYPES
 
 
-_DROP_COLUMNS = ['frame_index', 'green_levels', 'time_nerve', 'time_kinect', 'trial_on']
+# ``frame_index`` is deliberately NOT dropped: it is the join key between the
+# merged CSV and the *measured* contact-depth-field sidecars. The receptive-field
+# loaders join the *interpolated* depth field instead, on
+# (``block_order_id``, ``block_row``); ``block_row`` is added by
+# ``add_block_row_column`` before anything is filtered and is never dropped.
+# See docs/data-contracts/contact-depth-field.md.
+_DROP_COLUMNS = ['green_levels', 'time_nerve', 'time_kinect', 'trial_on']
 _GESTURE_TYPES = GESTURE_TYPES  # backward-compat alias
 
 
@@ -78,7 +88,11 @@ def run_preparation(
     input_items
         List of (aggregated_session_csv, database_root_path) tuples.
     preparation_cfg
-        Preparation config dict (currently unused; reserved for future options).
+        Preparation config dict. Its only key is ``contact_from_1khz`` (bool,
+        default true when absent; non-bool raises) -- see
+        :func:`~.preparation.interpolation.prepare_touch_columns`. Any other key
+        raises ``ValueError``. The interpolation method is not configurable: it
+        is always per-touch linear.
     output_dir
         Directory where prepared CSVs are written.
     force
@@ -89,6 +103,7 @@ def run_preparation(
     List of paths to written prepared CSVs.
     """
     preparation_cfg = preparation_cfg or {}
+    contact_from_1khz = resolve_contact_from_1khz(preparation_cfg)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     cached_counts = _load_cached_counts(output_dir)
@@ -110,6 +125,7 @@ def run_preparation(
                 output_dir=output_dir,
                 force=force,
                 cached_counts=cached_counts,
+                contact_from_1khz=contact_from_1khz,
             )
             if result is not None:
                 output_path, counts = result
@@ -119,7 +135,9 @@ def run_preparation(
             progress.update(1)
 
     if session_counts:
-        _write_gesture_type_summary(output_dir, session_counts)
+        # A run over a subset of the sessions keeps the rows of the sessions it did not touch (their prepared CSVs are still on disk).
+        merged_counts = {**cached_counts, **session_counts}
+        _write_gesture_type_summary(output_dir, dict(sorted(merged_counts.items())))
 
     print(f"=== preparation pipeline complete: {len(written)} outputs ===", flush=True)
     return written
@@ -130,6 +148,8 @@ def _prepare_session(
     output_dir: Path,
     force: bool,
     cached_counts: dict[str, dict[str, int]],
+    *,
+    contact_from_1khz: bool,
 ) -> tuple[Path, dict[str, int]] | None:
     session_id = session_id_from_path(input_file)
     output_path = output_dir / f"{session_id}_prepared.csv"
@@ -158,7 +178,9 @@ def _prepare_session(
 
     df = load_session_csv(input_file)
     df = ensure_block_id_column(df)
-    df = interpolate_touch_columns(df)
+    # Before any row is interpolated or dropped: the key counts every block row.
+    df = add_block_row_column(df)
+    df = prepare_touch_columns(df, contact_from_1khz)
     df = assign_gesture_type(df)
     df = df[df['single_touch_id'] != 0]
     df = df.drop(columns=_DROP_COLUMNS, errors='ignore')

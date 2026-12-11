@@ -3,41 +3,15 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
-import types
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
 import pytest
 
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-# Stub analysis.touch_analytics to avoid running its heavy __init__.py
-# (which imports clustering_pipeline, preparation_pipeline, etc.) when we only
-# need the clustering sub-package.
-for _pkg in ('analysis', 'analysis.touch_analytics'):
-    if _pkg not in sys.modules:
-        _mod = types.ModuleType(_pkg)
-        _parts = _pkg.split('.')
-        _pkg_dir = _SRC / Path(*_parts)
-        if _pkg_dir.exists():
-            _mod.__path__ = [str(_pkg_dir)]
-        _mod.__package__ = _pkg
-        sys.modules[_pkg] = _mod
-    # Python normally sets child modules as attributes on the parent so that
-    # unittest.mock.patch can resolve dotted paths like
-    # 'analysis.touch_analytics.clustering.gmm_clusterer.GaussianMixture'.
-    if '.' in _pkg:
-        _parent_name, _child_name = _pkg.rsplit('.', 1)
-        setattr(sys.modules[_parent_name], _child_name, sys.modules[_pkg])
-
-from analysis.touch_analytics.clustering import CLUSTERER_REGISTRY, get_clusterer  # noqa: E402
-from analysis.touch_analytics.clustering.base import ClusteringContext  # noqa: E402
-from analysis.touch_analytics.clustering.gmm_clusterer import GMMClusterer  # noqa: E402
+from analysis.touch_analytics.clustering import CLUSTERER_REGISTRY, get_clusterer
+from analysis.touch_analytics.clustering.base import ClusteringContext
+from analysis.touch_analytics.clustering.gmm_clusterer import GMMClusterer
 
 
 # ---------------------------------------------------------------------------

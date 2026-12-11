@@ -1,0 +1,81 @@
+# RF driver analysis — predictor x outcome layer (stage predictor_outcome,
+# src/analysis/rf_drivers/predictor_outcome.py). Read beside
+# configs/rf_driver_analysis.yaml, which gives the data root, the output folder,
+# the sessions and the curvature radii (curvature.primary_radius_mm and
+# curvature.sensitivity_radii_mm). Every key is required; an unknown key raises.
+
+# Outcomes: descriptor name in 30_descriptive_maps/descriptive_map_descriptors.csv
+# (primary variant, settled estimator) -> plain words. Units come from that table.
+outcomes:
+  area_0.25: "area above a quarter of the peak"
+  area_0.5: "area above half the peak"
+  area_0.75: "area above three quarters of the peak"
+  area_eff: "effective area"
+  sigma_major: "width along the long axis of the field"
+  sigma_minor: "width along the short axis of the field"
+  sigma_along: "width along the stroke"
+  sigma_across: "width across the stroke"
+  elongation: "elongation (long width / short width)"
+  peak_hz: "peak firing"
+  n_hotspots: "number of hot spots"
+  integrated_hz_mm2: "firing integrated over the field"
+
+# Outcomes drawn in the figures and placed first in the summary.
+main_outcomes: [area_0.5, area_eff, sigma_across, elongation, peak_hz]
+
+# Cells (contactor x touch subset) in which neurons are compared with each other.
+across_neuron_contactors: ["one finger tip", "whole hand"]
+across_neuron_subsets: [all, tap, stroke]
+
+# Touch subset -> plain words (every subset named in this file needs an entry).
+subset_words:
+  all: "all touches"
+  tap: "taps"
+  stroke: "strokes"
+  stroke_proximal: "proximal strokes"
+  stroke_distal: "distal strokes"
+  stroke_speed_1: "strokes at 1 cm/s"
+  stroke_speed_3: "strokes at 3 cm/s"
+  stroke_speed_9: "strokes at 9 cm/s"
+  stroke_speed_18: "strokes at 18 cm/s"
+  stroke_speed_24: "strokes at 24 cm/s"
+
+# Across-neuron predictors: columns of 40_neuron_table/rf_neuron_table.csv -> plain words.
+categorical_predictors:
+  unit_type: "neuron type"
+  site: "recording site"
+  participant: "participant"
+
+# Skin curvature under the RF region (interior medians of the neuron table), at
+# the primary radius and at each sensitivity radius. mean = (k1 + k2) / 2 and
+# gaussian = k1 x k2 of the two medians.
+curvature_quantities:
+  k1: "largest principal skin curvature"
+  k2: "smallest principal skin curvature"
+  mean: "mean skin curvature"
+  gaussian: "Gaussian skin curvature"
+  curvedness: "skin curvedness"
+figure_curvature_quantity: k1
+
+# Within-neuron contrasts: the difference is the second entry minus the first.
+contrasts:
+  gesture: [tap, stroke]
+  direction: [stroke_proximal, stroke_distal]
+  # Instructed speeds; every pair is contrasted, faster minus slower.
+  speed_levels_cm_s: [1, 3, 9, 18, 24]
+  # Gesture, direction and speed contrasts are made per contactor; pairs of
+  # contactors are contrasted within each subset of contactor_subsets.
+  contactors: ["one finger tip", "two finger pads", "whole hand"]
+  contactor_subsets: [all, tap, stroke]
+
+# Fewer plain values than this: "not estimable, too few plain values".
+min_plain_values: 4
+# A sign count is called available from this many neurons with a certain sign
+# (with 3 the smallest two-sided binomial tail is 0.25).
+min_signed_contrasts: 3
+# Two levels count as separated for the verdict only when each holds this many usable values.
+min_level_size_for_separation: 2
+# The exact tau interval costs 2^(lower bounds) states; more lower bounds than this raises.
+max_censored_for_exact_interval: 16
+# With ties among the plain values the smallest attainable p is enumerated up to this many values.
+max_enumeration_n: 8

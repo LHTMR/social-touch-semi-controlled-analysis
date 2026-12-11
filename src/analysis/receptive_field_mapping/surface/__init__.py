@@ -6,6 +6,7 @@ from .rf_surface_utils import (
     map_scalars_to_mesh,
     mesh_to_pyvista,
     build_delaunay_mesh,
+    build_camera_view_delaunay_mesh,
     apply_rotation_to_mesh,
 )
 from .slim_helpers import (
@@ -58,6 +59,7 @@ __all__ = [
     "map_scalars_to_mesh",
     "mesh_to_pyvista",
     "build_delaunay_mesh",
+    "build_camera_view_delaunay_mesh",
     "apply_rotation_to_mesh",
     # slim_helpers
     "clean_mesh",

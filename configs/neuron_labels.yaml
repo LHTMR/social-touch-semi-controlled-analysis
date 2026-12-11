@@ -1,0 +1,14 @@
+# Display labels of the 11 neurons (Figure 2 mapping of the groups-of-5 article; since 2026-12-07 readers see N1-N11, never the study ids).
+# Read by the Touch Playback Explorer (src/analysis/receptive_field_mapping/data/touch_playback_info.py, ruamel.yaml round-trip); exactly N1..N11, each study id once.
+neuron_labels:
+  N1: ST14-01
+  N2: ST16-05
+  N3: ST13-01
+  N4: ST16-02
+  N5: ST18-04
+  N6: ST14-04
+  N7: ST18-01
+  N8: ST13-03
+  N9: ST14-02
+  N10: ST13-02
+  N11: ST16-03

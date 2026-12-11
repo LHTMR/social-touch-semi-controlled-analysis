@@ -3,9 +3,10 @@
 # Viewer flows and dispatch are defined here; no dependency on analysis_workflow_processing.py.
 import argparse
 import logging
+import sys
 from pathlib import Path
 from multiprocessing import Queue, freeze_support
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from prefect import flow
 
@@ -22,13 +23,55 @@ from analysis.receptive_field_mapping import (
     launch_gallery_viewer,
     launch_rf_surface_viewer,
 )
-from analysis.pipeline.output_dirs import CROSS_CLUSTER_RF
+from analysis.pipeline.output_dirs import CROSS_CLUSTER_RF, SPATIAL_SET_CAMERA, analysed_dir
 from analysis.touch_analytics.gui import launch_preparation_viewer
 from analysis.pipeline import (
     collect_unique_session_dirs,
     discover_input_items,
+    format_run_summary,
     run_pipeline_stages,
 )
+
+
+def _required_option(dag_handler: DagConfigHandler, task_name: str, key: str):
+    """Return ``tasks.<task_name>.options.<key>`` or raise naming both.
+
+    ``DagConfigHandler.get_task_options`` returns ``{}`` for an unknown task, so
+    ``.get(key)`` would turn a deleted config key into ``None`` — and a parameter
+    with no default anywhere in its call chain must never become ``None``: the run
+    would die much later with a ``TypeError`` that does not name the config key.
+
+    This is a deliberate second copy of the closure of the same name in
+    ``scripts/analysis_workflow_processing.py``. The two entry points share no
+    module by design ("no dependency on analysis_workflow_processing.py", line 3),
+    and ``DagConfigHandler`` is vendored, so the alternatives were importing one
+    script into the other or editing vendored code. Six lines duplicated is the
+    cheaper of the three.
+    """
+    options = dag_handler.get_task_options(task_name)
+    if key not in options:
+        raise ValueError(
+            f"Config is missing required option 'tasks.{task_name}.options.{key}'. "
+            f"Present options: {sorted(options)}. There is no default for this "
+            f"value at any level of the call chain."
+        )
+    return options[key]
+
+def _contact_depth_field_parameter(dag_handler: DagConfigHandler) -> dict:
+    """Return ``parameters.contact_depth_field`` of the DAG config, or raise.
+
+    One block per DAG config names the blocks stage holding the interpolated
+    contact depth fields; every task that reads contact vertices takes it from
+    here, so the stages cannot disagree. There is no default: a guessed stage
+    would silently decide which vertex every contact point is credited to.
+    """
+    value = dag_handler.get_parameter("contact_depth_field")
+    if not isinstance(value, dict):
+        raise ValueError(
+            "DAG config: parameters.contact_depth_field is required (a block with "
+            f"'blocks_stage_dir'), got {value!r}."
+        )
+    return dict(value)
 
 
 @flow(name="explore_precompute_caches")
@@ -36,8 +79,12 @@ def explore_precompute_caches_flow(
     input_items: List[Tuple[Path, Path]],
     force_processing: bool = False,
     max_workers: int = 4,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
-    """Pre-compute .npz sidecar caches for the RF Feature-Space Explorer.
+    """Pre-compute .npz caches for the RF Feature-Space Explorer.
+
+    Caches are written to ``analysed_dir(db, VIEWER_EXPLORE_PRECOMPUTE_CACHES)``
+    (resolved per session by ``precompute_explorer_caches``).
 
     Runs ``load_explorer_data()`` for each session in a thread pool so that
     the subsequent ``explore_feature_space`` GUI task opens instantly on a
@@ -49,13 +96,14 @@ def explore_precompute_caches_flow(
     if not input_items:
         return
 
-    precompute_explorer_caches(input_items, max_workers=max_workers)
+    precompute_explorer_caches(input_items, contact_depth_field, max_workers=max_workers)
 
 
 @flow(name="explore_feature_space")
 def explore_feature_space_flow(
     input_items: List[Tuple[Path, Path]],
     force_processing: bool = False,
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """
     Launch the RF Feature-Space Explorer GUI for the given sessions.
@@ -68,13 +116,18 @@ def explore_feature_space_flow(
     if not input_items:
         return
 
-    launch_feature_space_explorer(input_items)
+    launch_feature_space_explorer(input_items, contact_depth_field)
 
 
 @flow(name="explore_touch_playback")
 def explore_touch_playback_flow(
     input_items: List[Tuple[Path, Path]],
     force_processing: bool = False,
+    contact_depth_field: Optional[dict] = None,
+    *,
+    depth_weight_alpha: float,
+    feature_outcomes_config: Path,
+    neuron_labels_config: Path,
 ) -> None:
     """
     Launch the Touch Playback Explorer GUI for the given sessions.
@@ -82,12 +135,25 @@ def explore_touch_playback_flow(
     dependency on RF clustering or visualization.
     ``force_processing`` is accepted for interface consistency but is a no-op:
     the GUI is stateless and always launches fresh.
+
+    ``depth_weight_alpha`` is **keyword-only and required**, exactly as in
+    ``spatial_map_single_touch_flow``: the viewer applies the same depth weighting
+    the pipeline applies, so the heatmap on screen and the saved
+    ``single_touch_rf_maps_mean.npz`` are the same quantity. Keep the viewers DAG
+    value in step with the processing DAG value — they are two configs describing
+    one number, and neither has a default.
     """
     print(f"[Batch Analysis] Launching Touch Playback Explorer for {len(input_items)} item(s)...")
     if not input_items:
         return
 
-    launch_touch_playback_explorer(input_items)
+    launch_touch_playback_explorer(
+        input_items,
+        contact_depth_field=contact_depth_field,
+        depth_weight_alpha=depth_weight_alpha,
+        feature_outcomes_config=feature_outcomes_config,
+        neuron_labels_config=neuron_labels_config,
+    )
 
 
 @flow(name="explore_touch_population")
@@ -96,6 +162,7 @@ def explore_touch_population_flow(
     force_processing: bool = False,
     neuron_mode: str = "iff",
     iff_metric: str = "mean",
+    contact_depth_field: Optional[dict] = None,
 ) -> None:
     """
     Launch the Touch Population Explorer GUI for the given sessions.
@@ -112,7 +179,9 @@ def explore_touch_population_flow(
     if not input_items:
         return
 
-    launch_touch_population_explorer(input_items, neuron_mode=neuron_mode, iff_metric=iff_metric)
+    launch_touch_population_explorer(
+        input_items, contact_depth_field, neuron_mode=neuron_mode, iff_metric=iff_metric
+    )
 
 
 @flow(name="explore_single_touch_rf")
@@ -202,7 +271,8 @@ def explore_rf_gallery_flow(
         )
 
     database_path = input_items[0][1]
-    output_dir = database_path / '4_analysed' / CROSS_CLUSTER_RF
+    output_dir = analysed_dir(database_path, CROSS_CLUSTER_RF)
+    camera_settings_dir = analysed_dir(database_path, SPATIAL_SET_CAMERA)
     available = _discover_processed_groups(output_dir)
 
     for combo_name in cluster_groups:
@@ -219,10 +289,16 @@ def explore_rf_gallery_flow(
                         f"[RF Gallery] Launching viewer for "
                         f"{combo_name}/{clusterer_name}/{gesture_type}..."
                     )
-                    launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                    launch_gallery_viewer(
+                        output_dir, combo_name, clusterer_name, gesture_type,
+                        camera_settings_dir=camera_settings_dir,
+                    )
             else:
                 print(f"[RF Gallery] Launching viewer for {combo_name}/{clusterer_name}...")
-                launch_gallery_viewer(output_dir, combo_name, clusterer_name)
+                launch_gallery_viewer(
+                    output_dir, combo_name, clusterer_name,
+                    camera_settings_dir=camera_settings_dir,
+                )
 
 
 @flow(name="explore_preparation")
@@ -263,7 +339,13 @@ def explore_rf_surface_flow(
     launch_rf_surface_viewer(input_items, neuron_mode=neuron_mode, iff_metric=iff_metric)
 
 
-def main():
+def main() -> int:
+    """Run the viewers DAG and return the process exit code.
+
+    ``0`` means no task failed; ``1`` means at least one did.  A task skipped
+    for a declared reason — disabled, unmet dependency, input guard, bypass —
+    is not a failure.  The caller is ``sys.exit(main())``.
+    """
     freeze_support()
     parser = argparse.ArgumentParser(
         description=(
@@ -299,13 +381,13 @@ def main():
 
     if not session_map:
         logging.warning("No valid session directories found. Exiting.")
-        return
+        return 0
 
     items_to_process = discover_input_items(session_map)
 
     if not items_to_process:
         logging.warning("No input files found. Exiting.")
-        return
+        return 0
 
     task_names = [
         "explore_precompute_caches",
@@ -323,11 +405,14 @@ def main():
         {
             "name": "explore_precompute_caches",
             "func": explore_precompute_caches_flow,
-            "params": lambda: (
-                {"max_workers": int(dag_handler.get_task_options("explore_precompute_caches").get("max_workers", 4))}
-                if "max_workers" in (dag_handler.get_task_options("explore_precompute_caches") or {})
-                else {}
-            ),
+            "params": lambda: {
+                **(
+                    {"max_workers": int(dag_handler.get_task_options("explore_precompute_caches").get("max_workers", 4))}
+                    if "max_workers" in (dag_handler.get_task_options("explore_precompute_caches") or {})
+                    else {}
+                ),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
+            },
         },
         {
             "name": "explore_preparation",
@@ -337,12 +422,29 @@ def main():
         {
             "name": "explore_feature_space",
             "func": explore_feature_space_flow,
-            "params": lambda: {},
+            "params": lambda: {
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
+            },
         },
         {
             "name": "explore_touch_playback",
             "func": explore_touch_playback_flow,
-            "params": lambda: {},
+            "params": lambda: {
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
+                "depth_weight_alpha": float(
+                    _required_option(
+                        dag_handler, "explore_touch_playback", "depth_weight_alpha"
+                    )
+                ),
+                # Both required, no defaults: the info panel reads the final run's single-touch table
+                # (path of its feature-outcomes config, relative to configs/) and the N1-N11 mapping.
+                "feature_outcomes_config": configs_dir / str(
+                    _required_option(dag_handler, "explore_touch_playback", "feature_outcomes_config")
+                ),
+                "neuron_labels_config": configs_dir / str(
+                    _required_option(dag_handler, "explore_touch_playback", "neuron_labels_config")
+                ),
+            },
         },
         {
             "name": "explore_single_touch_rf",
@@ -358,6 +460,7 @@ def main():
             "params": lambda: {
                 "neuron_mode": dag_handler.get_task_options("explore_touch_population").get("neuron_mode", "iff"),
                 "iff_metric": dag_handler.get_task_options("explore_touch_population").get("iff_metric", "mean"),
+                "contact_depth_field": _contact_depth_field_parameter(dag_handler),
             },
         },
         {
@@ -377,10 +480,13 @@ def main():
         },
     ]
 
-    run_pipeline_stages(pipeline_stages, dag_handler, monitor, items_to_process, "batch_run_viewers")
-
+    outcome = run_pipeline_stages(
+        pipeline_stages, dag_handler, monitor, items_to_process, "batch_run_viewers"
+    )
+    print(format_run_summary(outcome), flush=True)
     logging.info("Batch viewer run finished.")
+    return outcome.exit_code
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

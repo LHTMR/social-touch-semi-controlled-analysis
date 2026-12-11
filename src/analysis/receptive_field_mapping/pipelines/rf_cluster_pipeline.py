@@ -32,8 +32,10 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
     load_extraction_summary,
 )
 from analysis.touch_analytics.clustering_pipeline import DATA_TYPE_TO_COLUMNS
+from analysis.touch_analytics.non_feature_columns import raise_on_non_feature_summary_columns
+from analysis.pipeline.session_input_variant import aggregated_session_csv_in
 from analysis.pipeline.shared_constants import GESTURE_TYPES, NERVE_SPIKE_COL, CONTACT_POINTS_COL
-from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES
+from analysis.pipeline.output_dirs import TOUCH_COMPUTE_SERIES, analysed_dir
 from analysis.touch_analytics.pipeline_shared import (
     SHARED_COLUMNS,
     filter_enabled_profiles,
@@ -271,6 +273,7 @@ def _build_cluster_description(
         vc = rows['gesture_type'].value_counts(normalize=True)
         desc['gesture_type_distribution'] = {str(k): round(float(v), 3) for k, v in vc.items()}
 
+    raise_on_non_feature_summary_columns(rows.columns, "clustered touch summary")
     feature_cols = [
         c for c in rows.columns
         if c not in SHARED_COLUMNS
@@ -315,42 +318,39 @@ def _build_cluster_description(
         if display_ranges:
             desc['display_ranges'] = display_ranges
 
-    if metadata_json_path and metadata_json_path.exists():
-        try:
-            with open(metadata_json_path) as f:
+    if metadata_json_path is not None:
+        if not metadata_json_path.exists():
+            raise FileNotFoundError(
+                f"_build_cluster_description: required cluster metadata missing: "
+                f"{metadata_json_path} — re-run touch clustering."
+            )
+        with open(metadata_json_path) as f:
+            try:
                 meta = json.load(f)
-            algo = meta.get('algorithm', 'unknown')
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"_build_cluster_description: malformed JSON in cluster metadata "
+                    f"{metadata_json_path}: {exc}"
+                ) from exc
+        if not isinstance(meta, dict):
+            raise ValueError(
+                f"_build_cluster_description: cluster metadata {metadata_json_path} "
+                f"must be a JSON object, got {type(meta).__name__}."
+            )
+        algo = meta.get('algorithm', 'unknown')
 
-            if algo == 'type_stratified':
-                label_str = str(cluster_label)
-                sep = label_str.rfind('_')
-                if sep != -1:
-                    type_key = label_str[:sep]
-                    idx_str = label_str[sep + 1:]
-                    per_type_meta = meta.get('per_type', {}).get(type_key, {})
-                    pf = per_type_meta.get('primary_feature')
-                    if pf and per_type_meta.get('bin_edges'):
-                        edges = per_type_meta['bin_edges'].get(pf, [])
-                        try:
-                            idx = int(idx_str)
-                            if 0 <= idx < len(edges) - 1:
-                                desc['bin_range'] = {
-                                    'feature': pf,
-                                    'low': round(edges[idx], 2),
-                                    'high': round(edges[idx + 1], 2),
-                                }
-                        except (ValueError, IndexError):
-                            pass
-                    if pf:
-                        desc['primary_feature'] = pf
-            else:
-                if meta.get('primary_feature'):
-                    desc['primary_feature'] = meta['primary_feature']
-                if algo == 'binning' and meta.get('bin_edges'):
-                    pf = meta.get('primary_feature')
-                    edges = meta['bin_edges'].get(pf, [])
+        if algo == 'type_stratified':
+            label_str = str(cluster_label)
+            sep = label_str.rfind('_')
+            if sep != -1:
+                type_key = label_str[:sep]
+                idx_str = label_str[sep + 1:]
+                per_type_meta = meta.get('per_type', {}).get(type_key, {})
+                pf = per_type_meta.get('primary_feature')
+                if pf and per_type_meta.get('bin_edges'):
+                    edges = per_type_meta['bin_edges'].get(pf, [])
                     try:
-                        idx = int(cluster_label)
+                        idx = int(idx_str)
                         if 0 <= idx < len(edges) - 1:
                             desc['bin_range'] = {
                                 'feature': pf,
@@ -359,42 +359,58 @@ def _build_cluster_description(
                             }
                     except (ValueError, IndexError):
                         pass
+                if pf:
+                    desc['primary_feature'] = pf
+        else:
+            if meta.get('primary_feature'):
+                desc['primary_feature'] = meta['primary_feature']
+            if algo == 'binning' and meta.get('bin_edges'):
+                pf = meta.get('primary_feature')
+                edges = meta['bin_edges'].get(pf, [])
+                try:
+                    idx = int(cluster_label)
+                    if 0 <= idx < len(edges) - 1:
+                        desc['bin_range'] = {
+                            'feature': pf,
+                            'low': round(edges[idx], 2),
+                            'high': round(edges[idx + 1], 2),
+                        }
+                except (ValueError, IndexError):
+                    pass
 
-            generation = {'algorithm': algo}
-            if algo == 'binning':
-                generation['n_bins'] = meta.get('n_bins')
-                generation['bin_method'] = meta.get('bin_method')
-                generation['primary_feature'] = meta.get('primary_feature')
-            elif algo == 'kmeans':
-                generation['k'] = meta.get('k')
-            elif algo == 'dbscan':
-                generation['eps'] = meta.get('eps_used')
-                generation['min_samples'] = meta.get('min_samples')
-            elif algo == 'hierarchical':
-                generation['k'] = meta.get('k')
-            elif algo == 'type_stratified':
-                generation['base_algorithm'] = meta.get('base_algorithm')
-                label_str = str(cluster_label)
-                sep = label_str.rfind('_')
-                if sep != -1:
-                    type_key = label_str[:sep]
-                    generation['type'] = type_key
-                    per_type = meta.get('per_type', {}).get(type_key, {})
-                    base = meta.get('base_algorithm')
-                    if base == 'binning':
-                        generation['n_bins'] = per_type.get('n_bins')
-                        generation['primary_feature'] = per_type.get('primary_feature')
-                    elif base == 'kmeans':
-                        generation['k'] = per_type.get('k')
-            elif algo == 'gmm':
-                generation['k'] = meta.get('k')
-                generation['covariance_type'] = meta.get('covariance_type')
-                retained = meta.get('reduction', {}).get('retained_columns', [])
-                if retained:
-                    generation['features'] = retained
-            desc['generation_params'] = generation
-        except Exception:
-            pass
+        generation = {'algorithm': algo}
+        if algo == 'binning':
+            generation['n_bins'] = meta.get('n_bins')
+            generation['bin_method'] = meta.get('bin_method')
+            generation['primary_feature'] = meta.get('primary_feature')
+        elif algo == 'kmeans':
+            generation['k'] = meta.get('k')
+        elif algo == 'dbscan':
+            generation['eps'] = meta.get('eps_used')
+            generation['min_samples'] = meta.get('min_samples')
+        elif algo == 'hierarchical':
+            generation['k'] = meta.get('k')
+        elif algo == 'type_stratified':
+            generation['base_algorithm'] = meta.get('base_algorithm')
+            label_str = str(cluster_label)
+            sep = label_str.rfind('_')
+            if sep != -1:
+                type_key = label_str[:sep]
+                generation['type'] = type_key
+                per_type = meta.get('per_type', {}).get(type_key, {})
+                base = meta.get('base_algorithm')
+                if base == 'binning':
+                    generation['n_bins'] = per_type.get('n_bins')
+                    generation['primary_feature'] = per_type.get('primary_feature')
+                elif base == 'kmeans':
+                    generation['k'] = per_type.get('k')
+        elif algo == 'gmm':
+            generation['k'] = meta.get('k')
+            generation['covariance_type'] = meta.get('covariance_type')
+            retained = meta.get('reduction', {}).get('retained_columns', [])
+            if retained:
+                generation['features'] = retained
+        desc['generation_params'] = generation
 
     return desc
 
@@ -442,7 +458,7 @@ def _resolve_explorer_session_paths(
     for csv_path, database_path in input_items:
         session_id = session_id_from_path(csv_path)
         series_csv_path = (
-            database_path / '4_analysed' / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f'{session_id}_series_augmented.csv'
         )
         if not series_csv_path.exists():
@@ -591,19 +607,19 @@ def run_cluster_rf_extraction(
                     )
                     continue
                 _session_dir = session_dir_map[sid]
-                _agg_csvs = list(_session_dir.glob('*_semicontrolled_aggregated_session.csv'))
-                if not _agg_csvs:
+                _agg_csv = aggregated_session_csv_in(_session_dir)
+                if _agg_csv is None:
                     logger.warning(
                         "No aggregated CSV in %s. Skipping session %s.", _session_dir, sid
                     )
                     continue
                 try:
-                    _session_df = _load_session_aggregated(_agg_csvs[0])
+                    _session_df = _load_session_aggregated(_agg_csv)
                 except ValueError as _exc:
                     logger.warning("Skipping session %s: %s", sid, _exc)
                     continue
                 except Exception:
-                    logger.exception("Error reading %s", _agg_csvs[0].name)
+                    logger.exception("Error reading %s", _agg_csv.name)
                     continue
 
                 session_dfs[sid] = _session_df
@@ -746,12 +762,15 @@ def run_cluster_rf_mapping(
     force: bool = False,
     projection_method: Optional[str] = None,
     disjoint_mask_distance_mm: float = 8.0,
+    *,
+    camera_settings_dir: Path,
 ) -> List[Path]:
     """Backward-compatible wrapper: calls extraction, metrics, and visualization sequentially.
 
     Calls ``run_cluster_rf_extraction()``, ``run_cluster_rf_metrics_computation()``,
     and ``run_cluster_rf_visualization()``, each with its own idempotency sentinel.
-    Callers that previously used this function are unaffected.
+    *camera_settings_dir* (keyword-only, required) is the resolved
+    ``spatial_set_camera`` folder, forwarded to metrics and visualization.
 
     Returns the list of spike_counts.csv paths produced by the extraction step.
     """
@@ -776,6 +795,7 @@ def run_cluster_rf_mapping(
         clustering_profiles=clustering_profiles,
         projection_method=projection_method,
         force=force,
+        camera_settings_dir=camera_settings_dir,
     )
     run_cluster_rf_visualization(
         output_dir=output_dir,
@@ -786,5 +806,6 @@ def run_cluster_rf_mapping(
         projection_method=projection_method,
         disjoint_mask_distance_mm=disjoint_mask_distance_mm,
         force=force,
+        camera_settings_dir=camera_settings_dir,
     )
     return result

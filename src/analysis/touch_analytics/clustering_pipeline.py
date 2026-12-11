@@ -33,6 +33,7 @@ from .clustering import get_clusterer
 from .clustering.base import ClusteringContext
 from .clustering.feature_space_renderer import render_gmm_feature_space
 from .clustering.cartesian_binning_renderer import render_cartesian_bin_partition
+from .non_feature_columns import raise_on_non_feature_summary_columns
 from .reporting import VisualReportingStrategy
 from .pipeline_shared import (
     SHARED_COLUMNS,
@@ -58,6 +59,8 @@ _TOUCH_ID_COLS = list(TOUCH_ID_COLS_WITH_SESSION)
 DATA_TYPE_TO_COLUMNS = {
     'contact_area':           ['contact_area'],
     'contact_depth':          ['contact_depth'],
+    'contact_depth_along_normal': ['contact_depth_along_normal'],
+    'contact_depth_along_normal_unflagged': ['contact_depth_along_normal_unflagged'],
     'hand_velocity':           ['hand_velocity_x', 'hand_velocity_y', 'hand_velocity_z'],
     'hand_velocity_amplitude': ['hand_velocity_amplitude'],
     'hand_acceleration':       ['hand_acceleration_x', 'hand_acceleration_y', 'hand_acceleration_z'],
@@ -208,7 +211,7 @@ def _merge_feature_csvs(feature_names: list[str], extraction_dir: Path) -> pd.Da
         Ordered list of feature names (e.g. ``['max', 'mean']``).
     extraction_dir
         Root of the extraction output tree
-        (e.g. ``database / '4_analysed' / 'stimulus_extract_features'``).
+        (e.g. ``analysed_dir(database, STIMULUS_EXTRACT_FEATURES)``).
 
     Returns
     -------
@@ -304,7 +307,7 @@ def run_clustering(
     ----------
     output_dir
         Root directory for clustering outputs
-        (e.g. ``database / '4_analysed' / 'stimulus_cluster_touches'``).
+        (e.g. ``analysed_dir(database, STIMULUS_CLUSTER_TOUCHES)``).
     cluster_groups
         Dict mapping group_name -> group_spec.  Each spec must contain:
         ``features: {data_type: [agg, ...]}`` and
@@ -833,6 +836,7 @@ def _cluster_combination(
         numeric non-shared columns.  Used by the cluster_groups code path to
         restrict features to exactly those requested in the group spec.
     """
+    raise_on_non_feature_summary_columns(pooled.columns, f"clustering '{combination_name}'")
     if feature_cols_override is not None:
         feature_cols = [c for c in feature_cols_override if c in pooled.columns]
     else:

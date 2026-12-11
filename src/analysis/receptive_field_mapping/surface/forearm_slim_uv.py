@@ -29,9 +29,11 @@ from typing import Any
 import numpy as np
 from scipy.spatial import KDTree
 
+from analysis.pipeline.shared_constants import require_single_touch_rf_estimator
 from analysis.receptive_field_mapping.data.rf_data_loader import (
     load_forearm_vertices,
     load_forearm_vertex_colors,
+    _transfer_ply_colors,
 )
 from .rf_surface_utils import load_or_build_forearm_mesh, _VALID_MESH_METHODS
 from .slim_helpers import clean_mesh, boundary_loop, flatten_slim
@@ -57,8 +59,8 @@ class SlimUvCache:
     ply_mtime: float       # PLY mtime at cache-write time
     ply_hash: str          # SHA-256 of first 4 kB of PLY
     rf_npz_mtime: float    # single-touch RF maps NPZ mtime at cache-write time
-    centroid_3d: np.ndarray  # (3,) float64 — IFF-weighted centroid
-    mesh_method: str = "bpa"  # mesh construction method used ("bpa" or "delaunay")
+    centroid_3d: np.ndarray  # (3,) float64 — peak-IFF centre (raw-PLY position of the max total-IFF vertex); key name kept for cache compatibility
+    mesh_method: str = "bpa"  # mesh construction method used ("bpa" or "delaunay" = camera-view Delaunay)
     config_hash: str = ""  # SHA-256 of the full SLIM UV config parameter set
 
 
@@ -73,19 +75,8 @@ def _ply_hash(ply_path: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _transfer_ply_colors(
-    ply_vertices: np.ndarray,
-    ply_colors_uint8: np.ndarray,
-    mesh_vertices: np.ndarray,
-) -> np.ndarray:
-    """Map PLY RGB colours to mesh vertices via KDTree nearest-neighbour.
-
-    Returns (N_mesh, 4) float64 RGBA in [0, 1] suitable for matplotlib.
-    """
-    tree = KDTree(ply_vertices)
-    _, indices = tree.query(mesh_vertices)
-    rgb = ply_colors_uint8[indices].astype(np.float64) / 255.0
-    return np.column_stack([rgb, np.ones(len(rgb), dtype=np.float64)])
+# ``_transfer_ply_colors`` (PLY→mesh nearest-neighbour colour transfer) now lives
+# in ``data.rf_data_loader`` as the single source of truth, imported above.
 
 
 # ---------------------------------------------------------------------------
@@ -104,8 +95,10 @@ def run_slim_pipeline_core(
     clean_diag_out: dict | None = None,
     slim_diag_out: dict | None = None,
     partial_out: dict | None = None,
+    max_degenerate_faces_removed: int,
+    session_id: str,
 ) -> dict[str, Any]:
-    """Run mesh-build → clean → centroid → SLIM flatten and return raw results.
+    """Run mesh-build → clean → peak-IFF centre → SLIM flatten and return raw results.
 
     Pure-data function shared by the batch ``precompute_forearm_slim_uv`` and
     the interactive GUI worker thread. Does **not** write any files, launch
@@ -116,17 +109,26 @@ def run_slim_pipeline_core(
 
     The caller may pass ``clean_diag_out`` / ``slim_diag_out`` to receive the
     in-progress diagnostics even if ``flatten_slim`` raises — these are mutated
-    in place by ``clean_mesh`` / ``flatten_slim``. ``partial_out`` is similarly
-    populated with pre-flatten arrays (``V_raw``, ``F_raw``, ``V_clean``,
-    ``F_clean``, ``centroid_3d``, ``bloop_pre``, ``raw_mesh_colors``,
-    ``clean_mesh_colors``) before ``flatten_slim`` runs.
+    in place by ``clean_mesh`` / ``flatten_slim``. ``partial_out`` is filled
+    incrementally as each stage completes: ``stage`` names the stage currently
+    running (so after a raise it names the failing stage), and the arrays
+    ``V_raw``/``F_raw`` (after mesh build), ``V_clean``/``F_clean`` (after
+    cleaning), ``raw_mesh_colors``/``clean_mesh_colors`` (after colour
+    transfer), ``centre_3d``/``center_vid`` (after the centre) and
+    ``bloop_pre`` (after the boundary loop) appear as soon as they exist.
+    See :func:`build_partial_slim_steps`.
 
     Returns a dict with keys: ``V_raw``, ``F_raw``, ``clean_diag``, ``V_clean``,
-    ``F_clean``, ``V_final``, ``F_final``, ``uv_final``, ``centroid_3d``,
+    ``F_clean``, ``V_final``, ``F_final``, ``uv_final``, ``centre_3d``,
     ``center_vid``, ``bloop_pre``, ``slim_diag``, ``raw_mesh_colors``,
     ``clean_mesh_colors``.
     """
+    # Throwaway sink when the caller does not want partial results, so each
+    # stage below can record unconditionally.
+    partial: dict = partial_out if partial_out is not None else {}
+
     # Validate mesh_method.
+    partial["stage"] = "input validation"
     if mesh_method not in _VALID_MESH_METHODS:
         raise ValueError(
             f"Unknown mesh_method {mesh_method!r}. "
@@ -134,6 +136,7 @@ def run_slim_pipeline_core(
         )
 
     # 2. Build mesh.
+    partial["stage"] = "mesh build"
     raw_mesh = load_or_build_forearm_mesh(
         forearm_ply_path,
         mesh_method=mesh_method,
@@ -146,20 +149,28 @@ def run_slim_pipeline_core(
         )
     V_raw = np.asarray(raw_mesh.vertices, dtype=np.float64)
     F_raw = np.asarray(raw_mesh.faces, dtype=np.int32)
+    partial.update({"V_raw": V_raw, "F_raw": F_raw})
 
     # 3. Clean mesh.
+    partial["stage"] = "mesh cleaning"
     if clean_diag_out is not None:
         clean_diag_out.setdefault("clean_steps", [])
         clean_diag: dict | None = clean_diag_out
     else:
         clean_diag = {"clean_steps": []} if collect_diagnostics else None
-    V, F = clean_mesh(raw_mesh, diagnostics=clean_diag, clean_steps=clean_steps)
+    V, F = clean_mesh(
+        raw_mesh, diagnostics=clean_diag, clean_steps=clean_steps,
+        max_degenerate_faces_removed=max_degenerate_faces_removed,
+        session_id=session_id,
+    )
     logger.info(
         "Cleaned mesh: %d vertices, %d faces (source: %s)",
         V.shape[0], F.shape[0], forearm_ply_path.name,
     )
+    partial.update({"V_clean": V.copy(), "F_clean": F.copy()})
 
     # 4. Load single-touch RF maps NPZ.
+    partial["stage"] = "RF maps load"
     if not rf_maps_npz.exists():
         raise FileNotFoundError(
             f"Single-touch RF maps NPZ not found: {rf_maps_npz}\n"
@@ -167,12 +178,13 @@ def run_slim_pipeline_core(
         )
 
     npz = np.load(rf_maps_npz, allow_pickle=True)
+    require_single_touch_rf_estimator(npz, rf_maps_npz)
     rf_data: dict = npz["rf_data"].item()
 
     if not rf_data:
         raise ValueError(
             f"No touches in {rf_maps_npz} — cannot determine forearm "
-            "hotspot centroid."
+            "hotspot centre."
         )
 
     # 5. Load raw PLY vertices to resolve NPZ vertex indices to 3D positions.
@@ -192,9 +204,18 @@ def run_slim_pipeline_core(
     else:
         raw_mesh_colors = None
         clean_mesh_colors = None
+    partial.update({
+        "raw_mesh_colors": raw_mesh_colors,
+        "clean_mesh_colors": clean_mesh_colors,
+    })
+    partial["stage"] = "peak-IFF centre"
 
-    # 6. Aggregate per-vertex mean IFF across all touches.
-    #    Pattern mirrors touch_population_explorer.py:654-684.
+    # 6. Aggregate per-vertex TOTAL IFF across all touches: the sum over touches
+    #    of each touch's per-vertex value (the depth-weighted mean IFF over the
+    #    frames that pressed the vertex in). Not divided by the per-vertex touch
+    #    count, so a vertex touched 50 times outweighs one touched once at the
+    #    same per-touch IFF — the centre follows where the neuron fired most in
+    #    total, not where a single touch happened to fire highest.
     iff_sum = np.zeros(n_verts, dtype=np.float64)
     touch_count = np.zeros(n_verts, dtype=np.int64)
 
@@ -213,64 +234,71 @@ def run_slim_pipeline_core(
     if len(contacted_indices) == 0:
         raise ValueError(
             f"No contacted vertices found in {rf_maps_npz} — cannot determine "
-            "forearm hotspot centroid."
+            "forearm hotspot centre."
         )
 
-    per_vertex_mean_iff = iff_sum[contacted_indices] / touch_count[contacted_indices]
+    per_vertex_total_iff = iff_sum[contacted_indices]
 
-    # 7. Compute IFF-weighted 3D centroid.
-    total_weight = per_vertex_mean_iff.sum()
-    if total_weight == 0.0:
+    # 7. Centre = the single contacted vertex with the highest total IFF. A
+    #    weighted average of positions is not used: with two separated hot
+    #    regions (e.g. thumb and hand) it lands in the empty space between them.
+    peak_total_iff = per_vertex_total_iff.max()
+    if peak_total_iff == 0.0:
         raise ValueError(
             f"All aggregated per-vertex IFF values are zero in {rf_maps_npz}. "
-            "Cannot compute IFF-weighted centroid — check that the neuron was "
+            "Cannot locate the peak-IFF centre — check that the neuron was "
             "responding during the recorded touches."
         )
+    peak_vids = contacted_indices[per_vertex_total_iff == peak_total_iff]
+    if len(peak_vids) > 1:
+        raise ValueError(
+            f"Peak total IFF {peak_total_iff!r} in {rf_maps_npz} is shared by "
+            f"{len(peak_vids)} PLY vertices {peak_vids.tolist()} — the "
+            "peak-IFF centre is ambiguous."
+        )
+    peak_ply_vid = int(peak_vids[0])
+    centre_3d = raw_verts[peak_ply_vid].astype(np.float64)
 
-    contacted_positions = raw_verts[contacted_indices]
-    centroid_3d = np.average(contacted_positions, weights=per_vertex_mean_iff, axis=0)
-
-    # 8. KDTree → nearest cleaned-mesh vertex.
+    # 8. KDTree → nearest cleaned-mesh vertex (cleaning may have removed the
+    #    PLY point itself).
     tree = KDTree(V)
-    _, center_vid = tree.query(centroid_3d)
+    snap_dist, center_vid = tree.query(centre_3d)
     center_vid = int(center_vid)
+    logger.info(
+        "Peak-IFF centre: PLY vertex %d (total IFF %.3f) snapped to cleaned "
+        "vertex %d, %.3f mm away",
+        peak_ply_vid, peak_total_iff, center_vid, snap_dist,
+    )
+    partial.update({"centre_3d": centre_3d, "center_vid": center_vid})
 
     # 9. Boundary loop.
+    partial["stage"] = "boundary loop"
     bloop = boundary_loop(F)
+    partial["bloop_pre"] = bloop.copy()
 
-    # 10. Fail-fast if centroid maps to a boundary vertex.
+    # 10. Fail-fast if the centre maps to a boundary vertex.
+    partial["stage"] = "centre-on-boundary check"
     boundary_set = set(int(v) for v in bloop)
     if center_vid in boundary_set:
         raise ValueError(
-            f"IFF-weighted centroid maps to mesh boundary vertex {center_vid}. "
+            f"Peak-IFF centre maps to mesh boundary vertex {center_vid}. "
             "The forearm mesh boundary does not cover the neuron hotspot — "
             "consider re-extracting the forearm PLY with a larger skin region."
         )
 
     # 11. SLIM flattening.
+    partial["stage"] = "SLIM flatten"
     logger.info(
         "Running SLIM (n_iter=%d, center_vid=%d) for %s ...",
         n_iter, center_vid, forearm_ply_path.name,
     )
-    V_clean = V.copy()
-    F_clean = F.copy()
-    bloop_pre = bloop.copy()
+    V_clean = partial["V_clean"]
+    F_clean = partial["F_clean"]
+    bloop_pre = partial["bloop_pre"]
     if slim_diag_out is not None:
         slim_diag: dict | None = slim_diag_out
     else:
         slim_diag = {} if collect_diagnostics else None
-    if partial_out is not None:
-        partial_out.update({
-            "V_raw": V_raw,
-            "F_raw": F_raw,
-            "V_clean": V_clean,
-            "F_clean": F_clean,
-            "centroid_3d": centroid_3d,
-            "center_vid": center_vid,
-            "bloop_pre": bloop_pre,
-            "raw_mesh_colors": raw_mesh_colors,
-            "clean_mesh_colors": clean_mesh_colors,
-        })
     # flatten_slim raises RuntimeError on Tutte-init failure; let it propagate so
     # the caller can launch a diagnostic viewer (slim_diag already holds the
     # tutte_fail_* keys populated by flatten_slim before raising).
@@ -290,7 +318,7 @@ def run_slim_pipeline_core(
         "V_final": V_final,
         "F_final": F_final,
         "uv_final": uv_final,
-        "centroid_3d": centroid_3d,
+        "centre_3d": centre_3d,
         "center_vid": center_vid,
         "bloop_pre": bloop_pre,
         "slim_diag": slim_diag,
@@ -303,58 +331,50 @@ def run_slim_pipeline_core(
 # Step-list construction (shared with GUI worker)
 # ---------------------------------------------------------------------------
 
-def build_slim_steps(
-    *,
+def _raw_steps(
+    SlimStep: type,
     V_raw: np.ndarray,
     F_raw: np.ndarray,
-    clean_diag: dict,
-    V_clean: np.ndarray,
-    F_clean: np.ndarray,
-    centroid_3d: np.ndarray,
-    bloop_pre: np.ndarray,
-    slim_diag: dict,
-    V_final: np.ndarray | None,
-    F_final: np.ndarray | None,
-    uv_final: np.ndarray | None,
     raw_mesh_colors: np.ndarray | None,
-    clean_mesh_colors: np.ndarray | None,
-    mesh_method: str = "bpa",
+    mesh_method: str,
 ) -> list:
-    """Build the ordered list of :class:`SlimStep` snapshots for the viewer.
+    """Raw point cloud + raw mesh snapshots."""
+    return [
+        # 0. Raw point cloud (PLY vertices before meshing).
+        SlimStep(
+            label="Raw point cloud",
+            info=f"{V_raw.shape[0]} points",
+            V=V_raw,
+            F=np.empty((0, 3), dtype=np.int64),
+            vertex_colors=raw_mesh_colors,
+        ),
+        # 1. Raw mesh.
+        SlimStep(
+            label=f"Raw mesh ({mesh_method.upper()})",
+            info=f"{V_raw.shape[0]} verts, {F_raw.shape[0]} faces",
+            V=V_raw,
+            F=F_raw,
+            vertex_colors=raw_mesh_colors,
+        ),
+    ]
 
-    When ``slim_diag`` contains ``tutte_fail_uv`` (flatten_slim raised), the
-    list is built in *failure* mode: cleaning + boundary steps as usual,
-    followed by flipped-triangle diagnostics on the failing Tutte init. In
-    that case ``V_final``/``F_final``/``uv_final`` are ignored and may be
-    ``None``.
+
+def _clean_sub_steps(
+    SlimStep: type,
+    clean_entries: list,
+    V_clean: np.ndarray | None,
+    clean_mesh_colors: np.ndarray | None,
+) -> list:
+    """One snapshot per ``clean_diag["clean_steps"]`` entry.
+
+    Skin colours are transferred from the cleaned mesh by nearest neighbour;
+    ``clean_mesh_colors`` ``None`` (no PLY colours, or the run failed before
+    colour transfer) leaves the snapshots uncoloured.
     """
-    from analysis.receptive_field_mapping.gui.slim_uv_steps_viewer import SlimStep
-    from .slim_helpers import compute_face_distortion, _identify_flipped_triangles
-
-    failure_mode = "tutte_fail_uv" in slim_diag
-
+    if clean_mesh_colors is not None and V_clean is None:
+        raise ValueError("clean_mesh_colors given without V_clean to map them from.")
     steps: list = []
-
-    # 0. Raw point cloud (PLY vertices before meshing).
-    steps.append(SlimStep(
-        label="Raw point cloud",
-        info=f"{V_raw.shape[0]} points",
-        V=V_raw,
-        F=np.empty((0, 3), dtype=np.int64),
-        vertex_colors=raw_mesh_colors,
-    ))
-
-    # 1. Raw mesh.
-    steps.append(SlimStep(
-        label=f"Raw mesh ({mesh_method.upper()})",
-        info=f"{V_raw.shape[0]} verts, {F_raw.shape[0]} faces",
-        V=V_raw,
-        F=F_raw,
-        vertex_colors=raw_mesh_colors,
-    ))
-
-    # 2-8. Clean sub-steps from clean_diag.
-    for entry in clean_diag["clean_steps"]:
+    for entry in clean_entries:
         if len(entry) == 5:
             V_step, F_step, label, info, overlay = entry
         else:
@@ -378,41 +398,53 @@ def build_slim_steps(
             overlay_points=overlay_points,
             overlay_colors=overlay_colors,
         ))
+    return steps
 
-    # 9. Centroid + boundary overlay on cleaned mesh.
+
+def _centre_overlay_step(
+    SlimStep: type,
+    V_clean: np.ndarray,
+    F_clean: np.ndarray,
+    centre_3d: np.ndarray,
+    bloop_pre: np.ndarray,
+    clean_mesh_colors: np.ndarray | None,
+):
+    """Peak-IFF centre + boundary overlay on the cleaned mesh."""
     boundary_points = V_clean[bloop_pre]
-    steps.append(SlimStep(
-        label="Centroid + boundary overlay",
+    return SlimStep(
+        label="Peak-IFF centre + boundary overlay",
         info=(
-            f"centroid_3d=({centroid_3d[0]:.1f}, {centroid_3d[1]:.1f}, "
-            f"{centroid_3d[2]:.1f}); boundary={len(bloop_pre)} verts"
+            f"centre_3d=({centre_3d[0]:.1f}, {centre_3d[1]:.1f}, "
+            f"{centre_3d[2]:.1f}); boundary={len(bloop_pre)} verts"
         ),
         V=V_clean,
         F=F_clean,
         vertex_colors=clean_mesh_colors,
         overlay_points={
             "boundary": boundary_points,
-            "centroid": centroid_3d.reshape(1, 3),
+            "centre": centre_3d.reshape(1, 3),
         },
         overlay_colors={
             "boundary": "gold",
-            "centroid": "red",
+            "centre": "red",
         },
-    ))
+    )
 
-    if failure_mode:
-        # 10-11: Failure-diagnostic steps. Show which triangles flipped during
-        # the Tutte init that exceeded the trim-retry budget.
-        V_fail = slim_diag["tutte_fail_V"]
-        F_fail = slim_diag["tutte_fail_F"]
-        uv_fail = slim_diag["tutte_fail_uv"]
-        flipped_mask = np.asarray(slim_diag["tutte_fail_flipped"], dtype=bool)
-        n_flipped = int(slim_diag.get("tutte_fail_n_flipped", int(flipped_mask.sum())))
-        fail_round = int(slim_diag.get("tutte_fail_round", 0))
-        face_scalars = flipped_mask.astype(np.float64)
 
-        # 10. Failing Tutte init in UV space.
-        steps.append(SlimStep(
+def _tutte_failure_steps(SlimStep: type, slim_diag: dict) -> list:
+    """Flipped-triangle diagnostics for a Tutte init that exceeded the
+    trim-retry budget (``slim_diag`` holds the ``tutte_fail_*`` keys)."""
+    V_fail = slim_diag["tutte_fail_V"]
+    F_fail = slim_diag["tutte_fail_F"]
+    uv_fail = slim_diag["tutte_fail_uv"]
+    flipped_mask = np.asarray(slim_diag["tutte_fail_flipped"], dtype=bool)
+    n_flipped = int(slim_diag.get("tutte_fail_n_flipped", int(flipped_mask.sum())))
+    fail_round = int(slim_diag.get("tutte_fail_round", 0))
+    face_scalars = flipped_mask.astype(np.float64)
+
+    return [
+        # Failing Tutte init in UV space.
+        SlimStep(
             label=f"Tutte init (FAILED: {n_flipped} flipped, round {fail_round + 1})",
             info=(
                 f"{V_fail.shape[0]} verts, {F_fail.shape[0]} faces; "
@@ -424,11 +456,10 @@ def build_slim_steps(
             cmap="Reds",
             clim=(0.0, 1.0),
             scalar_bar_title="flipped",
-        ))
-
-        # 11. Same flipped faces shown on the 3D mesh — locates the anatomy
+        ),
+        # Same flipped faces shown on the 3D mesh — locates the anatomy
         # responsible for the failure (e.g. thumb junction, BPA seam).
-        steps.append(SlimStep(
+        SlimStep(
             label=f"Flipped triangles in 3D ({n_flipped} face(s))",
             info=(
                 f"{V_fail.shape[0]} verts, {F_fail.shape[0]} faces; "
@@ -440,32 +471,92 @@ def build_slim_steps(
             cmap="Reds",
             clim=(0.0, 1.0),
             scalar_bar_title="flipped",
-        ))
+        ),
+    ]
+
+
+def _uv_init_step(
+    SlimStep: type,
+    slim_diag: dict,
+    V_clean: np.ndarray,
+    clean_mesh_colors: np.ndarray | None,
+):
+    """UV initialisation snapshot (UV rendered as 3D with z=0)."""
+    init_uv = slim_diag["init_uv"]
+    V_trim = slim_diag["V_trimmed"]
+    F_trim = slim_diag["F_trimmed"]
+    init_method = slim_diag.get("init_method", "?")
+    trimmed = slim_diag.get("trimmed", False)
+    trim_label = " (mesh trimmed)" if trimmed else ""
+
+    # Colours for the (possibly trimmed) mesh used by UV-init step.
+    if clean_mesh_colors is not None and trimmed:
+        tree = KDTree(V_clean)
+        _, idx = tree.query(V_trim)
+        trim_colors = clean_mesh_colors[idx]
+    else:
+        trim_colors = clean_mesh_colors
+
+    return SlimStep(
+        label=f"UV initialisation ({init_method}){trim_label}",
+        info=f"{V_trim.shape[0]} verts, {F_trim.shape[0]} faces",
+        V=init_uv,
+        F=F_trim,
+        vertex_colors=trim_colors,
+    )
+
+
+def build_slim_steps(
+    *,
+    V_raw: np.ndarray,
+    F_raw: np.ndarray,
+    clean_diag: dict,
+    V_clean: np.ndarray,
+    F_clean: np.ndarray,
+    centre_3d: np.ndarray,
+    bloop_pre: np.ndarray,
+    slim_diag: dict,
+    V_final: np.ndarray | None,
+    F_final: np.ndarray | None,
+    uv_final: np.ndarray | None,
+    raw_mesh_colors: np.ndarray | None,
+    clean_mesh_colors: np.ndarray | None,
+    mesh_method: str = "bpa",
+) -> list:
+    """Build the ordered list of :class:`SlimStep` snapshots for the viewer.
+
+    When ``slim_diag`` contains ``tutte_fail_uv`` (flatten_slim raised), the
+    list is built in *failure* mode: cleaning + boundary steps as usual,
+    followed by flipped-triangle diagnostics on the failing Tutte init. In
+    that case ``V_final``/``F_final``/``uv_final`` are ignored and may be
+    ``None``.
+    """
+    from analysis.receptive_field_mapping.gui.slim_uv_steps_viewer import SlimStep
+    from .slim_helpers import compute_face_distortion, _identify_flipped_triangles
+
+    failure_mode = "tutte_fail_uv" in slim_diag
+
+    # 0-1. Raw point cloud + raw mesh.
+    steps: list = _raw_steps(SlimStep, V_raw, F_raw, raw_mesh_colors, mesh_method)
+
+    # 2-8. Clean sub-steps from clean_diag.
+    steps.extend(_clean_sub_steps(
+        SlimStep, clean_diag["clean_steps"], V_clean, clean_mesh_colors,
+    ))
+
+    # 9. Peak-IFF centre + boundary overlay on cleaned mesh.
+    steps.append(_centre_overlay_step(
+        SlimStep, V_clean, F_clean, centre_3d, bloop_pre, clean_mesh_colors,
+    ))
+
+    if failure_mode:
+        # 10-11: Failure-diagnostic steps. Show which triangles flipped during
+        # the Tutte init that exceeded the trim-retry budget.
+        steps.extend(_tutte_failure_steps(SlimStep, slim_diag))
     else:
         # 10-13: UV-space steps.  Render UV as 3D with z=0.
-        init_uv = slim_diag["init_uv"]
-        V_trim = slim_diag["V_trimmed"]
-        F_trim = slim_diag["F_trimmed"]
-        init_method = slim_diag.get("init_method", "?")
-        trimmed = slim_diag.get("trimmed", False)
-        trim_label = " (mesh trimmed)" if trimmed else ""
-
-        # Colours for the (possibly trimmed) mesh used by UV-init step.
-        if clean_mesh_colors is not None and trimmed:
-            tree = KDTree(V_clean)
-            _, idx = tree.query(V_trim)
-            trim_colors = clean_mesh_colors[idx]
-        else:
-            trim_colors = clean_mesh_colors
-
         # 10. UV initialisation.
-        steps.append(SlimStep(
-            label=f"UV initialisation ({init_method}){trim_label}",
-            info=f"{V_trim.shape[0]} verts, {F_trim.shape[0]} faces",
-            V=init_uv,
-            F=F_trim,
-            vertex_colors=trim_colors,
-        ))
+        steps.append(_uv_init_step(SlimStep, slim_diag, V_clean, clean_mesh_colors))
 
         # 11. SLIM optimised UV — overlay residual flipped triangles (should
         # be zero on a clean run; visible red flecks indicate SLIM did not
@@ -533,6 +624,60 @@ def build_slim_steps(
     return steps
 
 
+def build_partial_slim_steps(
+    *,
+    partial: dict,
+    clean_diag: dict,
+    slim_diag: dict,
+    mesh_method: str,
+) -> list:
+    """Build the :class:`SlimStep` snapshots completed before a failed run.
+
+    ``partial``, ``clean_diag`` and ``slim_diag`` are the out-dicts passed to
+    :func:`run_slim_pipeline_core` as ``partial_out`` / ``clean_diag_out`` /
+    ``slim_diag_out``; each step group is emitted only if the stage that
+    produces it finished (its key is present), in the same order as
+    :func:`build_slim_steps`. Returns an empty list when the run failed during
+    mesh build. A group whose marker key is present but whose companion data
+    is missing or malformed raises — partial capture is never silently thinned.
+    """
+    from analysis.receptive_field_mapping.gui.slim_uv_steps_viewer import SlimStep
+
+    steps: list = []
+    if "V_raw" not in partial:
+        return steps
+
+    # Raw point cloud + raw mesh. PLY colours are transferred after cleaning
+    # and the RF-map load, so an earlier failure leaves these uncoloured.
+    colors_known = "clean_mesh_colors" in partial
+    raw_mesh_colors = partial["raw_mesh_colors"] if colors_known else None
+    clean_mesh_colors = partial["clean_mesh_colors"] if colors_known else None
+    steps.extend(_raw_steps(
+        SlimStep, partial["V_raw"], partial["F_raw"], raw_mesh_colors, mesh_method,
+    ))
+
+    # Clean sub-steps captured so far (all of them once cleaning finished).
+    V_clean = partial["V_clean"] if "V_clean" in partial else None
+    steps.extend(_clean_sub_steps(
+        SlimStep, clean_diag["clean_steps"], V_clean, clean_mesh_colors,
+    ))
+
+    if "bloop_pre" in partial:
+        steps.append(_centre_overlay_step(
+            SlimStep, partial["V_clean"], partial["F_clean"],
+            partial["centre_3d"], partial["bloop_pre"], clean_mesh_colors,
+        ))
+
+    if "tutte_fail_uv" in slim_diag:
+        steps.extend(_tutte_failure_steps(SlimStep, slim_diag))
+    elif "init_uv" in slim_diag:
+        steps.append(_uv_init_step(
+            SlimStep, slim_diag, partial["V_clean"], clean_mesh_colors,
+        ))
+
+    return steps
+
+
 # ---------------------------------------------------------------------------
 # Interactive step-by-step viewer
 # ---------------------------------------------------------------------------
@@ -545,7 +690,7 @@ def _launch_slim_steps_viewer(
     clean_diag: dict,
     V_clean: np.ndarray,
     F_clean: np.ndarray,
-    centroid_3d: np.ndarray,
+    centre_3d: np.ndarray,
     bloop_pre: np.ndarray,
     slim_diag: dict,
     V_final: np.ndarray | None,
@@ -568,7 +713,7 @@ def _launch_slim_steps_viewer(
         clean_diag=clean_diag,
         V_clean=V_clean,
         F_clean=F_clean,
-        centroid_3d=centroid_3d,
+        centre_3d=centre_3d,
         bloop_pre=bloop_pre,
         slim_diag=slim_diag,
         V_final=V_final,
@@ -589,6 +734,39 @@ def _launch_slim_steps_viewer(
 # Precompute
 # ---------------------------------------------------------------------------
 
+def _load_session_camera_settings(camera_settings_dir: Path, session_id: str) -> dict:
+    """Return the ``spatial_set_camera`` entry for *session_id*.
+
+    Raises ``FileNotFoundError`` when ``rf_camera_settings.json`` is missing,
+    ``ValueError`` when it is not valid JSON or has no entry for *session_id*.
+    """
+    from analysis.receptive_field_mapping.data.rf_extraction_io import (
+        RF_CAMERA_SETTINGS_FILENAME,
+    )
+
+    settings_path = Path(camera_settings_dir) / RF_CAMERA_SETTINGS_FILENAME
+    if not settings_path.is_file():
+        raise FileNotFoundError(
+            f"precompute_forearm_slim_uv: session '{session_id}': camera settings "
+            f"file not found: {settings_path}. Run 'spatial_set_camera' first."
+        )
+    try:
+        with open(settings_path) as f:
+            all_cameras = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}': unreadable "
+            f"camera settings file {settings_path}: {exc}"
+        ) from exc
+    if not isinstance(all_cameras, dict) or session_id not in all_cameras:
+        available = sorted(all_cameras) if isinstance(all_cameras, dict) else []
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}' has no entry in "
+            f"{settings_path} (available: {available}). Run 'spatial_set_camera' first."
+        )
+    return all_cameras[session_id]
+
+
 def precompute_forearm_slim_uv(
     forearm_ply_path: Path,
     rf_maps_npz: Path,
@@ -600,11 +778,21 @@ def precompute_forearm_slim_uv(
     clean_steps: dict | None = None,
     mesh_method: str = "bpa",
     max_edge_mm: float | None = None,
+    *,
+    session_id: str,
+    max_degenerate_faces_removed: int,
 ) -> Path:
     """Build SLIM UV cache for a single session.  Raises on any failure.
 
     Parameters
     ----------
+    max_degenerate_faces_removed:
+        Keyword-only, required (set in the DAG task options). Most degenerate
+        mesh faces cleaning may remove and log; more raises ``ValueError``.
+    session_id:
+        Session identifier (keyword-only, required, non-empty). Used for the
+        config hash, the camera-settings lookup and diagnostic labels; it is
+        never guessed from the cache path.
     forearm_ply_path:
         Path to the forearm point-cloud PLY file.
     rf_maps_npz:
@@ -618,12 +806,24 @@ def precompute_forearm_slim_uv(
         Number of SLIM iterations (default 40).
     mesh_method:
         Mesh construction method: ``"bpa"`` (Ball Pivoting Algorithm, default)
-        or ``"delaunay"`` (2.5D Delaunay triangulation).  Raises
+        or ``"delaunay"`` (camera-view Delaunay: triangulated on the
+        line-of-sight projection ``(x/z, y/z)``; needs camera-frame
+        coordinates).  Raises
         :class:`ValueError` for unknown values.
     max_edge_mm:
-        Maximum edge length (mm) for Delaunay edge filtering.  Only used when
+        Maximum 3D edge length (mm) for camera-view Delaunay edge filtering.  Only used when
         ``mesh_method="delaunay"``.  When ``None``, defaults to
         ``3.0 * avg_nn`` (auto-computed from point density).
+    save_diagnostics:
+        When True, write the step-by-step diagnostic figures. Requires
+        *camera_settings_dir*.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding
+        ``rf_camera_settings.json``. Required when *save_diagnostics* is True.
+        When given, the file must exist and hold an entry for *session_id*
+        (checked before any computation); the QC and diagnostic figures then
+        use that camera. When ``None``, the camera file is not read and the QC
+        figures use the computed skin-normal view.
 
     Returns
     -------
@@ -641,14 +841,35 @@ def precompute_forearm_slim_uv(
     ValueError
         If ``rf_maps_npz`` contains no touches (empty ``rf_data`` dict).
     ValueError
-        If all aggregated per-vertex IFF values are zero (cannot compute
-        weighted centroid).
+        If all aggregated per-vertex IFF values are zero (no peak-IFF centre).
     ValueError
-        If the IFF-weighted centroid maps to a boundary vertex.
+        If the maximum total IFF is shared by more than one vertex (ambiguous
+        peak-IFF centre).
+    ValueError
+        If the peak-IFF centre maps to a boundary vertex.
     RuntimeError
         If the cotangent-harmonic initialisation has flipped triangles
         (propagated from ``flatten_slim``).
     """
+    if not session_id:
+        raise ValueError(
+            "precompute_forearm_slim_uv: session_id must be a non-empty string."
+        )
+    if save_diagnostics and camera_settings_dir is None:
+        raise ValueError(
+            f"precompute_forearm_slim_uv: session '{session_id}': "
+            "save_diagnostics=True requires camera_settings_dir (the "
+            "spatial_set_camera folder) for the diagnostic figures."
+        )
+
+    # 0. Load the session camera up front so a missing or unreadable file
+    # fails before the expensive SLIM computation.
+    cam_settings: dict | None = (
+        _load_session_camera_settings(camera_settings_dir, session_id)
+        if camera_settings_dir is not None
+        else None
+    )
+
     # 1. Default cache path.
     if cache_path is None:
         cache_path = forearm_ply_path.with_name(
@@ -674,6 +895,8 @@ def precompute_forearm_slim_uv(
             clean_diag_out=clean_diag_capture,
             slim_diag_out=slim_diag_capture,
             partial_out=partial_capture,
+            max_degenerate_faces_removed=max_degenerate_faces_removed,
+            session_id=session_id,
         )
     except RuntimeError as exc:
         if (
@@ -687,13 +910,13 @@ def precompute_forearm_slim_uv(
                 exc,
             )
             _launch_slim_steps_viewer(
-                session_id=cache_path.parent.name,
+                session_id=session_id,
                 V_raw=partial_capture["V_raw"],
                 F_raw=partial_capture["F_raw"],
                 clean_diag=clean_diag_capture,
                 V_clean=partial_capture["V_clean"],
                 F_clean=partial_capture["F_clean"],
-                centroid_3d=partial_capture["centroid_3d"],
+                centre_3d=partial_capture["centre_3d"],
                 bloop_pre=partial_capture["bloop_pre"],
                 slim_diag=slim_diag_capture,
                 V_final=None,
@@ -713,7 +936,7 @@ def precompute_forearm_slim_uv(
     V = result["V_final"]
     F = result["F_final"]
     uv = result["uv_final"]
-    centroid_3d = result["centroid_3d"]
+    centre_3d = result["centre_3d"]
     center_vid_pre = result["center_vid"]
     bloop_pre = result["bloop_pre"]
     slim_diag = result["slim_diag"]
@@ -722,7 +945,7 @@ def precompute_forearm_slim_uv(
 
     # 12. Re-derive center_vid and boundary after potential mesh trimming inside
     #     flatten_slim.  In the common (no-trim) case these are unchanged.
-    _, center_vid = KDTree(V).query(centroid_3d)
+    _, center_vid = KDTree(V).query(centre_3d)
     center_vid = int(center_vid)
     bloop = boundary_loop(F)
 
@@ -740,7 +963,6 @@ def precompute_forearm_slim_uv(
     phash = _ply_hash(forearm_ply_path)
 
     # 13b. Compute config hash from current parameters for staleness detection.
-    session_id_for_hash = cache_path.parent.name or "unknown"
     clean_steps_dict = (
         dict(clean_steps) if clean_steps is not None
         else {
@@ -752,7 +974,7 @@ def precompute_forearm_slim_uv(
         }
     )
     cfg = make_default_config(
-        session_id=session_id_for_hash,
+        session_id=session_id,
         mesh_method=mesh_method,
         max_edge_mm=float(max_edge_mm) if max_edge_mm is not None else 0.0,
         n_iter=n_iter,
@@ -772,25 +994,18 @@ def precompute_forearm_slim_uv(
         ply_mtime=np.float64(ply_mtime),
         ply_hash=np.array(phash, dtype='U64'),
         rf_npz_mtime=np.float64(rf_npz_mtime),
-        centroid_3d=centroid_3d.astype(np.float64),
+        # NPZ key kept as 'centroid_3d' for cache-reader compatibility; it holds
+        # the peak-IFF centre.
+        centroid_3d=centre_3d.astype(np.float64),
         mesh_method=np.array(mesh_method, dtype='U16'),
         config_hash=np.array(cfg_hash, dtype='U64'),
     )
 
     logger.info("SLIM UV cache written → %s", cache_path)
 
-    # 15. Load RF camera settings (used by both QC and diagnostic figures).
+    # 15. RF camera settings were loaded in step 0 (used by both QC and
+    # diagnostic figures).
     out_dir = cache_path.parent
-    session_id = out_dir.name
-    cam_settings: dict | None = None
-    if camera_settings_dir is not None:
-        settings_path = camera_settings_dir / "rf_camera_settings.json"
-        try:
-            with open(settings_path) as _f:
-                all_cameras: dict = json.load(_f)
-            cam_settings = all_cameras.get(session_id)
-        except Exception:
-            cam_settings = None
 
     # 16. Save QC figures (300 DPI) next to the cache for visual verification.
     from .slim_qc_figures import save_slim_qc_figures, save_slim_diagnostic_figures
@@ -827,7 +1042,7 @@ def precompute_forearm_slim_uv(
             clean_diag=clean_diag,
             V_clean=V_clean,
             F_clean=F_clean,
-            centroid_3d=centroid_3d,
+            centre_3d=centre_3d,
             bloop_pre=bloop_pre,
             slim_diag=slim_diag,
             V_final=V,

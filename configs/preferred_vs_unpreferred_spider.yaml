@@ -1,0 +1,50 @@
+# Preferred versus not preferred combination of velocity, depth and area per neuron x contact type (planned main figure of the groups-of-5 paper).
+# Read only by src/analysis/feature_outcomes/preferred_spider/config.py (ruamel.yaml round-trip; a missing or unknown key raises, there are no defaults).
+# Decisions and reasons: docs/figures/preferred_vs_unpreferred_spider.md.
+# Paths are absolute or relative to the project data root (the semi-controlled folder, analysis.pipeline.data_root_paths); feature_outcomes_config is relative to this file.
+
+# The feature-outcomes run the tables come from: its neuron types, expected groups per unit and output suffix are checked against the input tables.
+feature_outcomes_config: feature_outcomes_cov25_final.yaml
+
+inputs:
+  group_outcomes: 4_analysed/4_cross/70_build_group_outcomes_cov25_final/group_outcomes.csv
+  groups: 4_analysed/4_cross/50_search_groups_cov25_final/groups.csv
+
+outputs:
+  folder: 4_analysed/4_cross/98_preferred_vs_unpreferred_spider_cov25_final
+  figure: preferred_vs_unpreferred_spider_mean_peak_iff.png
+  table: preferred_vs_unpreferred_table.csv
+  caption: caption.txt
+
+# Display names (Figure 2 mapping of the manuscript): N1..N11 -> neuron id.
+neuron_labels:
+  N1: ST14-01
+  N2: ST16-05
+  N3: ST13-01
+  N4: ST16-02
+  N5: ST18-04
+  N6: ST14-04
+  N7: ST18-01
+  N8: ST13-03
+  N9: ST14-02
+  N10: ST13-02
+  N11: ST16-03
+
+# The one outcome of the figure: mean peak IFF (instantaneous firing frequency) of a group of 5 single touches.
+outcome:
+  column: own__max_iff_raw_hz
+  title: Mean peak IFF
+
+# Preferred = top share of the groups of a unit by the outcome, not preferred = bottom share; k = max(min_groups, ceil(share * groups)).
+# A unit with fewer than min_finite_groups groups with an outcome value raises (smallest real count: 6 groups, ST14-04 stroke and ST16-03 tap).
+selection:
+  share: 0.10
+  min_groups: 3
+  min_finite_groups: 6
+
+# Journal width and resolution; units with fewer groups than few_groups_below carry the hatch. expected_few_group_units must be exactly the units that do (checked, both directions).
+figure:
+  width_mm: 174.0
+  dpi: 300
+  few_groups_below: 11
+  expected_few_group_units: ["ST14-04 stroke", "ST16-03 stroke", "ST16-03 tap"]

@@ -2,7 +2,8 @@
 import pandas as pd
 import numpy as np
 from .base import FeatureExtractor
-from analysis.pipeline.shared_constants import NERVE_SPIKE_COL
+from analysis.touch_analytics.contact_rows import CONTACT_ROW_MEAN_COLUMNS, contact_row_mask
+from analysis.touch_analytics.non_feature_columns import FRAME_NON_FEATURE_COLUMNS
 
 try:
     from scipy.stats import skew as _scipy_skew
@@ -11,29 +12,15 @@ except ImportError:
 
 _DEFAULT_AGGREGATIONS = ['mean', 'median', 'std', 'min', 'max', 'range', 'skewness']
 
-_EXCLUDE_FROM_AGGREGATION = frozenset({
-    # Orchestrator / touch-ID columns
-    'block_order_id', 'trial_id', 'single_touch_id',
-    'type_metadata', 'gesture_type',
-    'mean_contact_x', 'mean_contact_y', 'mean_contact_z',
-    'spike_elicited', 'session_id',
-    # Frame indexing
-    'frame', 'frame_id', 'Unnamed: 0',
-    # Source metadata
-    'source_block_file', 'contact_area_metadata',
-    # Nerve event marker (binary, not a continuous signal)
-    NERVE_SPIKE_COL,
-    # Raw sticker positions (consumed by hand_position transform)
-    'sticker_blue_position_x', 'sticker_blue_position_y', 'sticker_blue_position_z',
-    'sticker_green_position_x', 'sticker_green_position_y', 'sticker_green_position_z',
-    'sticker_yellow_position_x', 'sticker_yellow_position_y', 'sticker_yellow_position_z',
-})
-
 
 class StatisticalExtractor(FeatureExtractor):
     """
     Generic aggregator: discovers all numeric columns in the input and
     summarizes each with configurable statistical aggregations.
+
+    The ``mean`` of the depth and area columns (contact_rows.CONTACT_ROW_MEAN_COLUMNS) runs over the contact rows of the
+    single touch only (contact_area > 0), the same rule as the batch path of the extraction pipeline; a single touch
+    without a contact row gets NaN. Every other aggregation and column uses all rows.
     """
 
     def extract(self, group: pd.DataFrame, config: dict) -> dict:
@@ -41,16 +28,17 @@ class StatisticalExtractor(FeatureExtractor):
 
         numeric_cols = [
             col for col in group.columns
-            if col not in _EXCLUDE_FROM_AGGREGATION
+            if col not in FRAME_NON_FEATURE_COLUMNS
             and pd.api.types.is_numeric_dtype(group[col])
         ]
 
+        contact = contact_row_mask(group) if any(c in CONTACT_ROW_MEAN_COLUMNS for c in numeric_cols) else None
         row = {}
         for col in numeric_cols:
             series = group[col]
             for agg in aggregations:
                 if agg == 'mean':
-                    row[f'{col}_mean'] = series.mean()
+                    row[f'{col}_mean'] = series[contact].mean() if col in CONTACT_ROW_MEAN_COLUMNS else series.mean()
                 elif agg == 'median':
                     row[f'{col}_median'] = series.median()
                 elif agg == 'std':

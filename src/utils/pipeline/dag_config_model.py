@@ -13,6 +13,8 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
+from utils.pipeline.coverage_guard import reject_coverage_keys
+
 
 class DagConfigModel:
     """In-memory representation of a DAG YAML config with round-trip fidelity.
@@ -33,6 +35,7 @@ class DagConfigModel:
             raise ValueError(
                 f"DAG config file is empty or invalid: {config_path}"
             )
+        reject_coverage_keys(self._data, f"DAG config {config_path}")
         self._dirty = False
 
     # ------------------------------------------------------------------
@@ -134,6 +137,54 @@ class DagConfigModel:
         self._get_task(task_name)["enabled"] = enabled
         self._dirty = True
 
+    def is_task_bypassed(self, task_name: str) -> bool:
+        """Return the task's persisted ``bypass`` flag.
+
+        ``bypass`` is a *required* key on every task — a bypassed task is marked
+        completed without running or verifying anything, so an absent key must
+        not be read as "false".  An unreadable flag is a config error and raises,
+        matching :class:`~analysis.pipeline.dag_plan.DagPlan`, which rejects the
+        same config at load time rather than guessing.
+        """
+        task = self._get_task(task_name)
+        if "bypass" not in task:
+            raise KeyError(
+                f"Task '{task_name}' declares no 'bypass' key in {self._path}"
+            )
+        value = task["bypass"]
+        if not isinstance(value, bool):
+            raise TypeError(
+                f"Task '{task_name}' has non-boolean bypass {value!r} in {self._path}"
+            )
+        return value
+
+    def set_task_bypassed(self, task_name: str, bypass: bool) -> None:
+        """Persist the task's ``bypass`` flag, keeping it directly after ``enabled``.
+
+        The repo-wide task key order is ``category, enabled, bypass, options,
+        depends_on``.  A plain assignment appends a missing key at the end of the
+        map, so a first write is done with :meth:`CommentedMap.insert` at the
+        position after ``enabled`` instead.
+        """
+        task = self._get_task(task_name)
+        if "bypass" in task:
+            task["bypass"] = bypass
+            self._dirty = True
+            return
+        if not isinstance(task, CommentedMap):
+            raise TypeError(
+                f"Task '{task_name}' is a {type(task).__name__}, not a round-trip "
+                f"CommentedMap, so 'bypass' cannot be positioned after 'enabled'"
+            )
+        keys = list(task.keys())
+        if "enabled" not in keys:
+            raise KeyError(
+                f"Task '{task_name}' declares no 'enabled' key in {self._path}, "
+                f"so 'bypass' has no anchor to be inserted after"
+            )
+        task.insert(keys.index("enabled") + 1, "bypass", bypass)
+        self._dirty = True
+
     def get_task_options(self, task_name: str) -> dict[str, Any]:
         return dict(self._get_task(task_name).get("options", {}) or {})
 
@@ -229,8 +280,32 @@ class DagConfigModel:
         deps = self._get_task(task_name).get("depends_on", [])
         return list(deps) if deps else []
 
-    def get_task_description(self, task_name: str) -> str | None:
-        return self._get_task(task_name).get("description")
+    def set_task_dependencies(self, task_name: str, dependencies: list[str]) -> None:
+        """Overwrite the task's ``depends_on`` list, keeping its rendered style.
+
+        The shipped configs mix block-style and flow-style sequences, so the
+        replacement copies whichever style the existing value carried; a
+        flow-style ``depends_on: [a, b]`` stays on one logical line instead of
+        being silently re-rendered as a block list.
+
+        This is the model's mutation API for the DAG topology.  Nothing in the
+        GUI calls it on an ``enabled`` toggle: the declared topology describes
+        the DAG, not one run's choices, and rewriting it to express a per-run
+        decision is what ``bypass`` exists to avoid.
+        """
+        task = self._get_task(task_name)
+        if "depends_on" not in task:
+            raise KeyError(
+                f"Task '{task_name}' declares no 'depends_on' key in {self._path}"
+            )
+        existing = task["depends_on"]
+        seq = CommentedSeq(dependencies)
+        if isinstance(existing, CommentedSeq) and existing.fa.flow_style():
+            seq.fa.set_flow_style()
+        else:
+            seq.fa.set_block_style()
+        task["depends_on"] = seq
+        self._dirty = True
 
     # ------------------------------------------------------------------
     # Cluster groups — CRUD for stimulus_cluster_touches groups and downstream refs
@@ -408,7 +483,7 @@ class DagConfigModel:
         """Write (or overwrite) the named entry in *task_name*.options[*opt_key*].
 
         *spec* is a plain dict with keys ``enabled``, ``neuron_mode``,
-        ``per_gesture_type``, ``vertex_threshold_ratio``, ``compute_baseline``,
+        ``per_gesture_type``, ``compute_baseline``,
         and ``features``.  Each value in ``spec["features"]`` must be a dict
         with ``min``, ``max``, ``step``, ``span`` keys; it is written as a
         flow-style ``CommentedMap`` so the YAML renders on one line.
@@ -426,7 +501,7 @@ class DagConfigModel:
 
         entry = CommentedMap()
         for key in ("enabled", "neuron_mode", "per_gesture_type",
-                    "vertex_threshold_ratio", "compute_baseline"):
+                    "compute_baseline"):
             if key in spec:
                 entry[key] = spec[key]
 
@@ -472,4 +547,5 @@ class DagConfigModel:
         """Re-read the file from disk, discarding in-memory changes."""
         with open(self._path, "r") as fh:
             self._data = self._yaml.load(fh)
+        reject_coverage_keys(self._data, f"DAG config {self._path}")
         self._dirty = False

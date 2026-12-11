@@ -8,7 +8,7 @@ all sessions and renders:
 
 Output layout::
 
-    4_analysed/stimulus_response_tuning/
+    4_analysed/3_stimulus/20_response_tuning/
         response_tuning_sentinel.json
         {feature}/
             {gesture_subset}/
@@ -24,7 +24,8 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from analysis.pipeline.data_root_paths import resolve_under_data_root
+from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
@@ -480,31 +481,36 @@ def _write_sentinel(sentinel: Path, n_sessions: int, n_features: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _metadata_dir_for(
+    metadata_dirs: Mapping[Path, Path], database_path: Path,
+) -> Path:
+    """Return the resolved metadata folder for *database_path*, raising if absent."""
+    key = Path(database_path)
+    if key not in metadata_dirs:
+        raise ValueError(
+            f"_metadata_dir_for: no metadata folder given for database "
+            f"'{key}'. Known databases: {sorted(str(k) for k in metadata_dirs)}"
+        )
+    return Path(metadata_dirs[key])
+
+
 def _load_session_metadata_df(
-    database_path: Path,
-    metadata_dir: str,
+    metadata_dir: Path,
     metadata_filename: str,
     session_id: str,
     needed_cols: list[str],
 ) -> pd.DataFrame:
     """Load a per-session metadata CSV and validate that required columns exist.
 
-    Builds the path as::
-
-        database_path / '4_analysed' / metadata_dir /
-            metadata_filename.format(session_id=session_id)
+    Builds the path as ``metadata_dir / metadata_filename.format(session_id=...)``,
+    where *metadata_dir* is the resolved folder supplied by the caller.
 
     Raises
     ------
     ValueError
         If the file does not exist or any column in *needed_cols* is missing.
     """
-    csv_path = (
-        database_path
-        / "4_analysed"
-        / metadata_dir
-        / metadata_filename.format(session_id=session_id)
-    )
+    csv_path = Path(metadata_dir) / metadata_filename.format(session_id=session_id)
     if not csv_path.exists():
         raise ValueError(
             f"_load_session_metadata_df: metadata CSV not found for session "
@@ -632,6 +638,8 @@ def run_response_tuning(
     session_config_paths: list[tuple[Path, Path]],
     options: dict,
     output_base_dir: Path,
+    *,
+    metadata_dirs: Mapping[Path, Path],
 ) -> None:
     """Render tuning curve PNGs for all sessions and response metrics.
 
@@ -666,7 +674,11 @@ def run_response_tuning(
         - ``force_processing`` — if ``True``, re-render even when sentinel exists.
     output_base_dir:
         Root output directory, e.g.
-        ``database_path / '4_analysed' / STIMULUS_RESPONSE_TUNING``.
+        ``analysed_dir(database_path, STIMULUS_RESPONSE_TUNING)``.
+    metadata_dirs:
+        Resolved per-session metadata folder (``touch_prepare_sessions``
+        output) for each ``database_path`` in *session_config_paths*
+        (keyword-only, required; read when ``count_category_by`` is set).
 
     Raises
     ------
@@ -687,7 +699,6 @@ def run_response_tuning(
     force_processing: bool = bool(options.get("force_processing", False))
     smoothing_sigma: float = float(options.get("smoothing_sigma", 0.0))
     overlap_ratio: float = float(options.get("overlap_ratio", 0.0))
-    metadata_dir: str = str(options.get("metadata_dir", "touch_prepare_sessions"))
     metadata_filename: str = str(options.get("metadata_filename", "{session_id}_prepared.csv"))
     count_category_by: dict = dict(options.get("count_category_by") or {})
 
@@ -792,7 +803,8 @@ def run_response_tuning(
             if count_category_by:
                 needed_cols = list(dict.fromkeys(count_category_by.values()))
                 meta_df = _load_session_metadata_df(
-                    database_path, metadata_dir, metadata_filename, session_id, needed_cols
+                    _metadata_dir_for(metadata_dirs, database_path),
+                    metadata_filename, session_id, needed_cols,
                 )
                 touch_id_cols = list(TOUCH_ID_COLS)
                 meta_deduped = (
@@ -917,9 +929,9 @@ def run_response_tuning(
             raise ValueError(
                 "run_response_tuning: 'neuron_summary_xlsx' is not set in the task options. "
                 "Set configs/analyse_workflow_processing_dag.yaml parameters.neuron_summary_xlsx "
-                "to the path of MNG-DataSummary.xlsx (absolute, or relative to the database root)."
+                "to the path of MNG-DataSummary.xlsx (absolute, or relative to the project data root)."
             )
-        xlsx_path = Path(neuron_summary_xlsx_str)
+        xlsx_path = resolve_under_data_root(neuron_summary_xlsx_str)
         if not xlsx_path.is_absolute():
             xlsx_path = database_path / xlsx_path
         if not xlsx_path.is_file():

@@ -1,0 +1,17 @@
+# Outcomes of every group of 5 single touches (neuron x contact type): outline start inside the unit's small-contact foot, zone firing inside the group's own
+# outlines, largest raw IFF, zone areas. Ported from the 2026-11-19 sandbox stage s3_outlines_and_outcomes.
+# Read only by src/analysis/receptive_field_mapping/groups/outcome_config.py (ruamel.yaml round-trip; missing or unknown keys raise).
+# The largest raw IFF of each single touch is computed from the repo's own max_basic single-touch store (groups/single_touch_inputs.py load_raw_max).
+
+# Groups of one unit per worker job (speed only; the outcomes do not depend on it). A single-touch map takes about 5 s, so a unit of 263 groups is cut into jobs.
+groups_per_job: 20
+
+shared_configs:
+  global_rf: global_rf.yaml        # holds the area-curve parameters (via group_maps) and the single-touch table source (via groups_search)
+
+# Neuron x contact type units that have no small-contact outline (plan edge case 7.1, decided 2026-11-20). Their groups have no reference outline: the six
+# outline outcomes (zone firing and zone areas) get status no_reference_outline, are blank and are not fitted; the largest raw IFF is still computed and
+# fitted. Checked in both directions: a unit listed here must have no small-contact outline, and a unit without one must be listed, otherwise the stage raises.
+no_small_outline_units:
+  - unit: ST16-03 tap
+    reason: "25 small single touches, below min_single_touches 30: no small-contact outline"

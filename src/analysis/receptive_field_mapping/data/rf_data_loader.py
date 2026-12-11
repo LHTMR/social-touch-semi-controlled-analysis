@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import open3d as o3d  # type: ignore
 import pandas as pd
+from scipy.spatial import KDTree
 
 from analysis.touch_analytics.touch_config import DISCRETIZATION_CONFIG
 
@@ -34,7 +35,8 @@ def load_forearm_vertices(ply_path: Optional[Path]) -> Optional[np.ndarray]:
     Returns ``None`` when *ply_path* is ``None`` or the file does not exist.
     On cache hit (sidecar mtime ≥ PLY mtime) loads the .npy directly.
     On cache miss, loads via open3d, saves the sidecar, then returns the array.
-    Raises ``ValueError`` for a cached .npy with the wrong shape.
+    Raises ``ValueError`` for a cached .npy with the wrong shape; a failure to
+    write the sidecar propagates.
     """
     if ply_path is None or not ply_path.exists():
         return None
@@ -55,10 +57,16 @@ def load_forearm_vertices(ply_path: Optional[Path]) -> Optional[np.ndarray]:
     if pts.size == 0:
         return None
 
+    # A failed cache write raises; it is written to a temporary name and renamed
+    # once complete, so a partial ``.npy`` is never left for a later load to trust.
+    tmp_path = npy_path.with_name(npy_path.name + ".tmp")
     try:
-        np.save(npy_path, pts.astype(np.float64))
-    except Exception:
-        logger.warning("Could not save forearm vertices cache: %s", npy_path)
+        with open(tmp_path, "wb") as fh:
+            np.save(fh, pts.astype(np.float64))
+        tmp_path.replace(npy_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     return pts
 
@@ -103,11 +111,94 @@ def resolve_forearm_ply(session_dir: Path, session_id: str) -> Optional[Path]:
     the same space to avoid misalignment.  Returns ``None`` if the
     RF-centered PLY does not exist.
     """
-    rf_centered = session_dir / f'{session_id}_forearm.ply'
+    from analysis.pipeline.session_input_variant import forearm_ply_name_for_session
+    rf_centered = session_dir / forearm_ply_name_for_session(session_id)
     if rf_centered.exists():
         return rf_centered
 
     return None
+
+
+def _transfer_ply_colors(
+    ply_vertices: np.ndarray,
+    ply_colors_uint8: np.ndarray,
+    mesh_vertices: np.ndarray,
+) -> np.ndarray:
+    """Map PLY RGB colours to mesh vertices via KDTree nearest-neighbour.
+
+    Returns (N_mesh, 4) float64 RGBA in [0, 1] suitable for matplotlib. This is
+    the single source of truth for the PLY→mesh colour transfer, reused by both
+    :func:`load_forearm_vertex_rgba` and the SLIM precompute in
+    ``surface.forearm_slim_uv``.
+    """
+    tree = KDTree(ply_vertices)
+    _, indices = tree.query(mesh_vertices)
+    rgb = ply_colors_uint8[indices].astype(np.float64) / 255.0
+    return np.column_stack([rgb, np.ones(len(rgb), dtype=np.float64)])
+
+
+def load_forearm_vertex_rgba(
+    forearm_ply_path: Optional[Path],
+    mesh_vertices: np.ndarray,
+) -> np.ndarray:
+    """Load forearm PLY vertex colours transferred onto SLIM mesh vertices.
+
+    Composes forearm vertex load → vertex-colour load → nearest-neighbour
+    transfer onto ``mesh_vertices`` (typically a SLIM cache's cleaned ``V``),
+    returning per-vertex RGBA in [0, 1].
+
+    Parameters
+    ----------
+    forearm_ply_path:
+        Path to the session's forearm PLY (RF-centered space). Resolve it with
+        :func:`resolve_forearm_ply` before calling.
+    mesh_vertices:
+        (M, 3) mesh vertices to colour (e.g. ``SlimUvCache.V``).
+
+    Returns
+    -------
+    np.ndarray
+        (M, 4) float64 RGBA in [0, 1], one row per mesh vertex.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``forearm_ply_path`` is ``None`` or does not exist — a coloured
+        forearm requires the PLY (no silent grey fallback).
+    ValueError
+        If the PLY has no vertices (empty/unreadable) or carries no vertex
+        colours.
+    """
+    if forearm_ply_path is None:
+        raise FileNotFoundError(
+            "load_forearm_vertex_rgba: forearm PLY path is None — a coloured "
+            "forearm is required (resolve_forearm_ply returned None)."
+        )
+    forearm_ply_path = Path(forearm_ply_path)
+    if not forearm_ply_path.exists():
+        raise FileNotFoundError(
+            f"load_forearm_vertex_rgba: forearm PLY does not exist: "
+            f"{forearm_ply_path}"
+        )
+
+    raw_verts = load_forearm_vertices(forearm_ply_path)
+    if raw_verts is None:
+        raise ValueError(
+            f"load_forearm_vertex_rgba: forearm PLY has no vertices (empty or "
+            f"unreadable): {forearm_ply_path}"
+        )
+
+    ply_colors_u8 = load_forearm_vertex_colors(forearm_ply_path)
+    if ply_colors_u8 is None:
+        raise ValueError(
+            f"load_forearm_vertex_rgba: forearm PLY has no vertex colours: "
+            f"{forearm_ply_path}. A coloured forearm is required (no grey "
+            "fallback)."
+        )
+
+    return _transfer_ply_colors(
+        raw_verts, ply_colors_u8, np.asarray(mesh_vertices, dtype=np.float64)
+    )
 
 
 # ------------------------------------------------------------------
@@ -119,21 +210,40 @@ def parse_contact_points(point_str: str) -> List[Tuple[float, float, float]]:
 
     Expected format: ``[[x1 y1 z1] [x2 y2 z2]]`` or ``"[]"``.
     Returns a list of ``(x, y, z)`` tuples.
+
+    Every bracketed group **must** parse as exactly three floats. A group that
+    does not raises ``ValueError`` — it is never skipped. Silently dropping a
+    malformed triplet is the single most dangerous failure mode this parser has:
+    the k-th point of a frame is joined to the k-th row of that frame in the
+    contact-depth-field parquet sidecar (ordered correspondence, see
+    ``docs/data-contracts/contact-depth-field.md``), so one dropped point shifts
+    every later point of the frame onto the **wrong** sidecar row and produces a
+    plausible-looking but wrong map. Raising here is the first line of defence;
+    the per-frame count assertion against the sidecar is the second.
     """
-    if pd.isna(point_str) or point_str.strip() == "[]" or not isinstance(point_str, str):
+    if pd.isna(point_str) or not isinstance(point_str, str) or point_str.strip() == "[]":
         return []
 
     points: List[Tuple[float, float, float]] = []
     matches = re.findall(r'\[([^\]]+)\]', point_str)
 
     for match in matches:
+        parts = match.strip().lstrip("[").split()
+        if len(parts) != 3:
+            raise ValueError(
+                f"parse_contact_points: bracketed group {match!r} has {len(parts)} "
+                f"field(s), expected exactly 3 (x y z). Full cell: {point_str!r}. "
+                f"A malformed triplet is never skipped — dropping it would shift "
+                f"every later point of this frame onto the wrong depth-field row."
+            )
         try:
-            parts = match.strip().lstrip("[").split()
-            if len(parts) == 3:
-                pt = (float(parts[0]), float(parts[1]), float(parts[2]))
-                points.append(pt)
-        except ValueError:
-            continue
+            pt = (float(parts[0]), float(parts[1]), float(parts[2]))
+        except ValueError as exc:
+            raise ValueError(
+                f"parse_contact_points: bracketed group {match!r} is not three "
+                f"floats ({exc}). Full cell: {point_str!r}."
+            ) from exc
+        points.append(pt)
 
     return points
 

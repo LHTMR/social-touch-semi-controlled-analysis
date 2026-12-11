@@ -14,6 +14,10 @@ import matplotlib.patches as mpatches
 import numpy as np
 from pathlib import Path
 
+from analysis.receptive_field_mapping.rendering.depth_along_normal_caveat import (
+    add_depth_along_normal_caveat,
+)
+
 # ---------------------------------------------------------------------------
 # Theme constants
 # ---------------------------------------------------------------------------
@@ -210,6 +214,7 @@ def render_gesture_radar(
 
     ax.set_title(title, color="white", pad=20, fontsize=_TICK_FONTSIZE + 2)
 
+    add_depth_along_normal_caveat(fig, labels)
     fig.savefig(out_path, dpi=150, bbox_inches="tight", facecolor=_BG)
     plt.close(fig)
 

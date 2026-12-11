@@ -381,7 +381,8 @@ def compute_grid_cell_metrics(
     rf_map: np.ndarray,
     forearm_vertices: np.ndarray,
     projection_method: str = "tangent_plane",
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     slim_cache_path=None,
 ) -> dict:
     """Reduce a single grid cell RF heatmap to a flat dict of scalar metrics.

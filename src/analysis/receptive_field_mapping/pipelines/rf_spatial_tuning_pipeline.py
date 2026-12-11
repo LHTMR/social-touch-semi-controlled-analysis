@@ -7,7 +7,7 @@ pca_aspect_ratio, pca_orientation_deg) as a function of the bin center.
 
 Output layout::
 
-    4_analysed/spatial_tuning_rf_metrics/
+    analysed_dir(db, SPATIAL_TUNING_RF_METRICS)/
         spatial_tuning_sentinel.json
         {feature}/
             {gesture_subset}/
@@ -24,6 +24,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
+from analysis.pipeline.data_root_paths import resolve_under_data_root
 
 import matplotlib.tri as mtri
 import numpy as np
@@ -31,12 +32,14 @@ import pandas as pd
 from scipy.interpolate import griddata
 from scipy.spatial import KDTree
 
+from analysis.receptive_field_mapping.data.interpolated_contacts import depth_blocks_dir_for
 from analysis.pipeline.output_dirs import (
     SPATIAL_EXTRACT_BOUNDARIES,
     SPATIAL_MAP_SINGLE_TOUCH,
-    SPATIAL_SLIM_UV,
+    SPATIAL_PRECOMPUTE_SLIM_UV,
     STIMULUS_EXTRACT_FEATURES,
     TOUCH_COMPUTE_SERIES,
+    analysed_dir,
 )
 from analysis.pipeline.shared_constants import (
     GESTURE_TYPES,
@@ -49,10 +52,7 @@ from analysis.receptive_field_mapping.data.rf_data_loader import (
     resolve_forearm_ply,
 )
 from analysis.receptive_field_mapping.data.rf_population_heatmap import (
-    apply_vertex_threshold,
     compute_rf_heatmap,
-    compute_threshold_from_ratio,
-    compute_unique_touch_count,
 )
 from analysis.receptive_field_mapping.data.touch_population_data import (
     load_population_data,
@@ -76,8 +76,10 @@ from analysis.receptive_field_mapping.rendering.neuron_type_colors import (
     SessionColorScheme,
     build_session_color_scheme,
 )
-from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
+from analysis.receptive_field_mapping.data.rf_grid_interpolation import (
     _fill_interior_face_holes,
+)
+from analysis.receptive_field_mapping.rendering.rf_population_map_renderer import (
     compute_uv_to_mm_scale,
 )
 from analysis.receptive_field_mapping.rendering.rf_spatial_tuning_renderer import (
@@ -227,13 +229,10 @@ def _extract_bins_for_session(
     rf_vertex_indices: list,
     rf_values: list,
     n_verts: int,
-    cp_vertex_idx: np.ndarray,
-    cp_touch_idx: np.ndarray,
     forearm_uv: np.ndarray,
     forearm_faces: np.ndarray,
     forearm_V: np.ndarray,
     nearest_orig_for_slim: np.ndarray,
-    vertex_threshold_ratio: float,
     inflection_sigma: float,
     touch_triple_keys: np.ndarray,
     boundary_method: str = "gradient",
@@ -274,10 +273,6 @@ def _extract_bins_for_session(
         Per-touch list of RF value arrays parallel to ``rf_vertex_indices``.
     n_verts:
         Total number of forearm vertices in the original PLY.
-    cp_vertex_idx:
-        Per-contact-point vertex index array from ``PopulationData``.
-    cp_touch_idx:
-        Per-contact-point touch index array from ``PopulationData``.
     forearm_uv:
         (V_slim, 2) SLIM UV coordinates.
     forearm_faces:
@@ -286,8 +281,6 @@ def _extract_bins_for_session(
         (V_slim, 3) SLIM vertex positions in mm.
     nearest_orig_for_slim:
         (V_slim,) index array mapping SLIM vertices to original PLY vertices.
-    vertex_threshold_ratio:
-        Fraction of touches that must contact a vertex for it to be kept.
     inflection_sigma:
         Gaussian sigma for ``compute_inflection_boundary``.
     touch_triple_keys:
@@ -385,16 +378,7 @@ def _extract_bins_for_session(
             n_verts,
         )
 
-        cp_mask = np.isin(cp_touch_idx, touch_idx_arr)
-        unique_count = compute_unique_touch_count(
-            cp_vertex_idx, cp_touch_idx, cp_mask, n_verts,
-        )
-
-        threshold = compute_threshold_from_ratio(
-            vertex_threshold_ratio * 100.0, len(touch_indices)
-        )
-        thresholded = apply_vertex_threshold(heatmap, unique_count, threshold)
-        slim_heatmap = thresholded[nearest_orig_for_slim]
+        slim_heatmap = heatmap[nearest_orig_for_slim]
 
         try:
             _, _, grid_z = _fast_interpolate_grid(
@@ -574,7 +558,9 @@ def _load_session_heavy_data(meta: dict, npz_filename: str) -> dict:
     npz_path = meta["npz_path"]
     slim_cache_path = meta["slim_cache_path"]
 
-    pop_data = load_population_data(series_csv_path, forearm_ply_path)
+    pop_data = load_population_data(
+        series_csv_path, forearm_ply_path, depth_blocks_dir=meta["depth_blocks_dir"]
+    )
     n_verts = len(pop_data.forearm_vertices)
     rf_data = load_population_rf_data(npz_path, pop_data.touch_triple_keys, n_verts)
 
@@ -674,7 +660,6 @@ def run_spatial_tuning(
         - ``min_touches_per_bin`` — minimum touches per bin (default 5).
         - ``fit_models`` — list of model name strings (e.g. ``["poly1", "power"]``).
         - ``fit_degrees`` — legacy int or list[int] polynomial degrees (default [1, 2]).
-        - ``vertex_threshold`` — vertex overlap ratio in [0, 1] (default 0.05).
         - ``inflection_sigma`` — Gaussian sigma for boundary detection (default 4.0).
         - ``clip_percentile`` — symmetric percentile clip for bin edges (default 1.0).
         - ``force_processing`` — if True, re-render even when sentinel exists.
@@ -682,7 +667,7 @@ def run_spatial_tuning(
 
     output_base_dir:
         Root output directory
-        (e.g. ``database_path / '4_analysed' / SPATIAL_TUNING_RF_METRICS``).
+        (e.g. ``analysed_dir(database_path, SPATIAL_TUNING_RF_METRICS)``).
 
     Raises
     ------
@@ -708,13 +693,18 @@ def run_spatial_tuning(
 
     n_bins: int = int(options.get("n_bins", 8))
     min_touches_per_bin: int = int(options.get("min_touches_per_bin", 5))
-    vertex_threshold: float = float(options.get("vertex_threshold", 0.05))
     inflection_sigma: float = float(options.get("inflection_sigma", 4.0))
     clip_percentile: float = float(options.get("clip_percentile", 1.0))
     force_processing: bool = bool(options.get("force_processing", False))
     dot_alpha: float = float(options.get("dot_alpha", 0.7))
     iff_metric: str = str(options.get("iff_metric", "mean"))
-    boundary_method: str = str(options.get("boundary_method", "gradient"))
+    if options.get("boundary_method") is None:
+        raise ValueError(
+            "run_spatial_tuning: 'boundary_method' is required (set "
+            "tasks.spatial_tuning_rf_metrics.options.boundary_method to 'gradient' "
+            "or 'inflection'); there is no default."
+        )
+    boundary_method: str = str(options["boundary_method"])
     compute_per_touch_std: bool = bool(options.get("compute_per_touch_std", True))
     max_workers: int = int(options.get("max_workers", min(4, max(1, (os.cpu_count() or 2) - 1))))
 
@@ -740,9 +730,9 @@ def run_spatial_tuning(
         raise ValueError(
             "run_spatial_tuning: 'neuron_summary_xlsx' is not set in the task options. "
             "Set configs/analyse_workflow_processing_dag.yaml parameters.neuron_summary_xlsx "
-            "to the path of MNG-DataSummary.xlsx (absolute, or relative to the database root)."
+            "to the path of MNG-DataSummary.xlsx (absolute, or relative to the project data root)."
         )
-    xlsx_path = Path(neuron_summary_xlsx_str)
+    xlsx_path = resolve_under_data_root(neuron_summary_xlsx_str)
 
     sentinel = output_base_dir / "spatial_tuning_sentinel.json"
     if sentinel.exists() and not force_processing:
@@ -766,7 +756,7 @@ def run_spatial_tuning(
         print(f"[Spatial Tuning] Validating session {session_id}...", flush=True)
 
         series_csv_path = (
-            database_path / "4_analysed" / TOUCH_COMPUTE_SERIES
+            analysed_dir(database_path, TOUCH_COMPUTE_SERIES)
             / f"{session_id}_series_augmented.csv"
         )
         if not series_csv_path.exists():
@@ -782,7 +772,7 @@ def run_spatial_tuning(
             )
 
         npz_path = (
-            database_path / "4_analysed" / SPATIAL_MAP_SINGLE_TOUCH
+            analysed_dir(database_path, SPATIAL_MAP_SINGLE_TOUCH)
             / session_id / npz_filename
         )
         if not npz_path.exists():
@@ -792,7 +782,7 @@ def run_spatial_tuning(
             )
 
         slim_cache_path = (
-            database_path / "4_analysed" / SPATIAL_SLIM_UV
+            analysed_dir(database_path, SPATIAL_PRECOMPUTE_SLIM_UV)
             / session_id / f"{session_id}_slim_uv.npz"
         )
         if not slim_cache_path.exists():
@@ -816,6 +806,11 @@ def run_spatial_tuning(
             "feature_df":       feature_df,
             "series_csv_path":  series_csv_path,
             "forearm_ply_path": forearm_ply_path,
+            # Interpolated contact depth fields; options["contact_depth_field"] is
+            # required (no default: it decides every contact vertex).
+            "depth_blocks_dir": depth_blocks_dir_for(
+                csv_path.parent, options.get("contact_depth_field"), "run_spatial_tuning"
+            ),
             "npz_path":         npz_path,
             "slim_cache_path":  slim_cache_path,
         })
@@ -920,13 +915,10 @@ def run_spatial_tuning(
                     rf_vertex_indices=heavy["rf_data"].rf_vertex_indices,
                     rf_values=heavy["rf_data"].rf_values,
                     n_verts=heavy["n_verts"],
-                    cp_vertex_idx=heavy["pop_data"].cp_vertex_idx,
-                    cp_touch_idx=heavy["pop_data"].cp_touch_idx,
                     forearm_uv=heavy["forearm_uv"],
                     forearm_faces=heavy["slim_faces"],
                     forearm_V=heavy["slim_V"],
                     nearest_orig_for_slim=heavy["nearest_orig_for_slim"],
-                    vertex_threshold_ratio=vertex_threshold,
                     inflection_sigma=inflection_sigma,
                     touch_triple_keys=heavy["touch_triple_keys"],
                     boundary_method=boundary_method,

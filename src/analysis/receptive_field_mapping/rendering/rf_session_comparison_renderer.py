@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 from pathlib import Path
 
 import matplotlib
@@ -12,11 +11,6 @@ matplotlib.use('Agg')
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 
-from analysis.pipeline.output_dirs import (
-    CROSS_EXTRACT_GRID_METRICS,
-    CROSS_MAP_FEATURE_GRID,
-    SPATIAL_SET_CAMERA,
-)
 from analysis.receptive_field_mapping.pipelines.rf_population_grid_pipeline import (
     run_population_rf_grid,
     PopulationRFGridConfig,
@@ -27,6 +21,11 @@ from analysis.receptive_field_mapping.pipelines.rf_population_grid_metrics_pipel
 )
 
 logger = logging.getLogger(__name__)
+
+# Sub-folders this renderer writes inside the output_dir it is given.
+GRID_SUBDIR = "grid"
+GRID_METRICS_SUBDIR = "grid_metrics"
+HEATMAPS_SUBDIR = "session_comparison_heatmaps"
 
 
 def _build_session_feature_matrix(
@@ -152,15 +151,22 @@ def render_session_comparison_heatmap(
 
 def run_session_comparison_visualization(
     input_items: list,
-    database_path: Path,
     output_dir: Path,
     features: dict,
     metric_name: str = "mean_iff",
     neuron_mode: str = "iff",
-    vertex_threshold_ratio: float = 0.25,
     projection_method: str = "tangent_plane",
     force: bool = False,
+    *,
+    camera_settings_dir: Path,
 ) -> None:
+    """Render cross-session comparison heatmaps with nested grid sub-runs.
+
+    Writes ``output_dir/{grid,grid_metrics,session_comparison_heatmaps}``.
+    *camera_settings_dir* is the resolved ``spatial_set_camera`` folder holding
+    ``rf_camera_settings.json`` (keyword-only, required); it is passed straight
+    to the grid-metrics sub-run.
+    """
     if len(features) != 1:
         raise ValueError(
             f"run_session_comparison_visualization: expected exactly 1 feature, "
@@ -168,44 +174,20 @@ def run_session_comparison_visualization(
         )
 
     comparison_root = output_dir
-    output_heatmaps = comparison_root / "session_comparison_heatmaps" / metric_name
+    output_heatmaps = comparison_root / HEATMAPS_SUBDIR / metric_name
     sentinel = output_heatmaps / "summary.json"
 
     grid_config = PopulationRFGridConfig(
         features=features,
         neuron_mode=neuron_mode,
-        vertex_threshold_ratio=vertex_threshold_ratio,
         per_gesture_type=True,
         compute_baseline=False,
     )
 
-    grid_output_dir = comparison_root / CROSS_MAP_FEATURE_GRID
+    grid_output_dir = comparison_root / GRID_SUBDIR
     run_population_rf_grid(input_items, grid_output_dir, grid_config, force)
 
-    # load_rf_camera_rotation raises ValueError when settings are absent.
-    # run_population_rf_grid_metrics reads from output_dir.parent / SPATIAL_SET_CAMERA.
-    # We create a symlink so the metrics pipeline finds the authoritative settings
-    # that were set via the RF camera settings viewer.
-    camera_settings_src = database_path / "4_analysed" / SPATIAL_SET_CAMERA
-    metrics_output_dir = comparison_root / CROSS_EXTRACT_GRID_METRICS
-    camera_settings_dst = metrics_output_dir.parent / SPATIAL_SET_CAMERA
-    if not camera_settings_dst.exists() and camera_settings_src.exists():
-        try:
-            os.symlink(str(camera_settings_src), str(camera_settings_dst),
-                       target_is_directory=True)
-            logger.info(
-                "Created symlink %s -> %s", camera_settings_dst, camera_settings_src
-            )
-        except (OSError, NotImplementedError):
-            # Symlinks may require elevated privileges on Windows; copy the file instead.
-            import shutil
-            camera_settings_dst.mkdir(parents=True, exist_ok=True)
-            for entry in camera_settings_src.iterdir():
-                shutil.copy2(str(entry), str(camera_settings_dst / entry.name))
-            logger.info(
-                "Copied camera settings from %s to %s",
-                camera_settings_src, camera_settings_dst,
-            )
+    metrics_output_dir = comparison_root / GRID_METRICS_SUBDIR
 
     metrics_input_items = [
         {
@@ -216,7 +198,10 @@ def run_session_comparison_visualization(
     ]
 
     metrics_config = PopulationRFGridMetricsConfig(projection_method=projection_method)
-    run_population_rf_grid_metrics(metrics_input_items, metrics_output_dir, metrics_config, force)
+    run_population_rf_grid_metrics(
+        metrics_input_items, metrics_output_dir, metrics_config, force,
+        camera_settings_dir=camera_settings_dir,
+    )
 
     metrics_base = metrics_output_dir
     all_csv_paths = [

@@ -22,9 +22,12 @@ def project_tangent_plane(
     points_3d: np.ndarray,
     forearm_vertices: np.ndarray,
     contact_centroid: np.ndarray,
-    rotation_matrix: np.ndarray = None,
+    *,
+    rotation_matrix: np.ndarray,
     **kwargs,
 ) -> np.ndarray:
+    # project_to_2d forwards rotation_matrix unconditionally (it is optional
+    # for other projection methods), so None can still arrive here.
     if rotation_matrix is None:
         raise ValueError(
             "project_tangent_plane: rotation_matrix is required. "

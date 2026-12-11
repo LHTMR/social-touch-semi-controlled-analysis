@@ -1,37 +1,9 @@
 """Tests for analysis.receptive_field_mapping.rendering.fit_models."""
 
-import sys
-import types
-from pathlib import Path
-
 import numpy as np
 import pytest
 
-# ---------------------------------------------------------------------------
-# Stub the heavy __init__.py chain so we can import the leaf module directly.
-# ---------------------------------------------------------------------------
-
-_SRC = Path(__file__).parent.parent / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-
-def _stub(dotted: str) -> None:
-    if dotted in sys.modules:
-        return
-    mod = types.ModuleType(dotted)
-    pkg_dir = _SRC / Path(*dotted.split("."))
-    if pkg_dir.exists():
-        mod.__path__ = [str(pkg_dir)]
-    mod.__package__ = dotted
-    sys.modules[dotted] = mod
-
-
-_stub("analysis")
-_stub("analysis.receptive_field_mapping")
-_stub("analysis.receptive_field_mapping.rendering")
-
-from analysis.receptive_field_mapping.rendering.fit_models import (  # noqa: E402
+from analysis.receptive_field_mapping.rendering.fit_models import (
     MODEL_REGISTRY,
     FitResult,
     fit_model,

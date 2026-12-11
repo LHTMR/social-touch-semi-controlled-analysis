@@ -1,0 +1,158 @@
+# Final dataset (2026-12-09): one session (N2 = ST16-05) on the manually aligned inputs (configs/session_input_variants.yaml); only explore_touch_playback enabled (each viewer blocks until its window is closed, so one process per viewer).
+# Dependency-aware configuration for the Analysis Workflow — Viewer tasks only.
+# Specifies input directories and task toggle states for interactive viewer tasks.
+# Processing outputs (CSVs, heatmaps, etc.) are assumed to exist on disk: they are
+# written by tasks of analyse_workflow_processing_dag.yaml, and a depends_on entry
+# may only name a task of this file, so those reads cannot be declared here.
+
+parameters:
+  # List of directories containing Kinect session config files to scan.
+  # Paths are relative to configs/kinect_configs/.
+  kinect_configs:
+  - valid_configs_ST16-05
+
+  # Where the interpolated contact depth fields live
+  # (<block>_contact_depth_field_interpolated_pca-xyz.parquet), as a stage
+  # subdirectory of each session's merged root (the directory of the aggregated
+  # session CSV the DAG resolved). Every task that reads contact vertices --
+  # single-touch maps, population maps, boundaries, tuning, grids and the
+  # viewers -- takes every contact point of a CSV row (position, vertex_id,
+  # depth, is_measured) off these parquets, joined on (block_order_id,
+  # block_row). A row without entries has no contact; nothing is forward-filled
+  # or snapped to the mesh. The parquet name is derived from the CSV's own
+  # source_block_file column. blocks_contact_interpolated is the parent repo's
+  # terminal stage (the blocks_rf_centered files plus the interpolated field);
+  # any other stage has no such parquet and raises. Required -- no default.
+  # Keep in step with the other DAG config (processing / viewers).
+  contact_depth_field:
+    blocks_stage_dir: blocks_contact_interpolated
+
+tasks:
+  # ============================================================
+  # Viewer Support — utility tasks required by viewer tasks
+  # ============================================================
+
+  # Pre-computes .npz caches for the RF Feature-Space Explorer.
+  # Output: 4_analysed/9_viewer/explore_precompute_caches/<session>_series_augmented_explorer_cache.npz
+  # Runs load_explorer_data() for all sessions in parallel (ThreadPoolExecutor)
+  # so the GUI task below opens instantly on a cache hit. Internally idempotent:
+  # sessions with a fresh cache are skipped automatically.
+  explore_precompute_caches:
+    category: viewer_support
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+      max_workers: 1
+    depends_on: []
+
+  # ============================================================
+  # Viewer Tasks — launch interactive PyQt5 GUIs
+  # ============================================================
+
+  # Touch Preparation Viewer: visual inspection of preparation pipeline output.
+  # Displays per-touch time-series (contact_depth, area, location, neural data)
+  # and a 3D forearm view with contact centroid per frame.
+  # Output: interactive GUI (no files written)
+  explore_preparation:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+    depends_on: []
+
+  # RF Feature-Space Explorer: interactive GUI for sweeping the feature space and
+  # visualising the corresponding RF heatmap in real time. Opens instantly when
+  # explore_precompute_caches has already warmed the .npz sidecars.
+  explore_feature_space:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+    depends_on: [explore_precompute_caches]
+
+  # Touch Playback Explorer: frame-by-frame animation of individual touch events on the 3D
+  # forearm model with accumulating spike heatmap. Opens instantly when series CSVs are cached.
+  explore_touch_playback:
+    category: viewer
+    enabled: true
+    bypass: false
+    options:
+      force_processing: false
+      # Exponent of the per-contact-point depth weighting applied to the right-hand
+      # heatmap. The viewer runs the same weighting the spatial_map_single_touch stage
+      # runs, through the same shared depth->weight conversion and the same shared
+      # reduction, so the map on screen is the map the stage writes into
+      # single_touch_rf_maps_mean.npz. Keep this in step with
+      # tasks.spatial_map_single_touch.options.depth_weight_alpha in the processing DAG
+      # config: two configs, one number. Required -- no level of the call chain has a
+      # default, so removing this key raises instead of quietly drawing the unweighted
+      # map. 0.0 reproduces the pre-weighting heatmap exactly.
+      depth_weight_alpha: 1.0
+      # Info panel of the Touch Playback Explorer: the single-touch table (measured velocity, depth, area, validity) is the one of this
+      # feature-outcomes run (path relative to configs/; its table stage folder incl. output suffix), and the N1-N11 mapping is configs/neuron_labels.yaml (path relative to configs/).
+      feature_outcomes_config: feature_outcomes_cov25_final.yaml
+      neuron_labels_config: neuron_labels.yaml
+      # Contact vertices come from parameters.contact_depth_field, as in the
+      # processing DAG, so the viewer draws the assignment the pipeline writes.
+    depends_on: []
+
+  # Single-Touch RF Explorer: per-touch RF heatmap viewer on the 3D forearm model.
+  # Cascading Session / Block / Trial / Touch dropdowns render the pre-computed
+  # per-touch RF map from single_touch_rf_maps.npz (produced by spatial_map_single_touch).
+  # Output: interactive GUI (no files written)
+  explore_single_touch_rf:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+      neuron_mode: iff
+      iff_metric: mean
+    depends_on: []
+
+  # Touch Population Explorer: per-touch scatter (configurable feature axes) + 3D forearm heatmap.
+  # One dot per single touch; draggable rectangle + gesture checkboxes filter the heatmap in real time.
+  # Three heatmap modes: spike density, mean IFF, cumulative IFF.
+  # Output: interactive GUI (no files written)
+  explore_touch_population:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+      neuron_mode: iff
+      iff_metric: mean
+    depends_on: []
+
+  # RF Cluster Gallery Viewer: interactive gallery of RF heatmaps with thumbnail sidebar and
+  # 3D PyVista view. Iterates all enabled cluster_groups and clusterers from stimulus_cluster_touches.
+  # Replaces the gallery_viewer option on cross_render_cluster_rf (now deprecated).
+  # Output: interactive GUI (no files written)
+  explore_rf_gallery:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+      cluster_groups: [pressure_velocity_mean_cartesian_binning]
+    depends_on: []
+
+  # RF Surface Viewer: interactive 3D surface where Z = mean IFF intensity,
+  # coloured by inferno colormap. Loads _population_response_fields.npz produced
+  # by spatial_extract_boundaries. Session and gesture-type selectable via
+  # combo boxes.
+  # Output: interactive GUI (no files written)
+  explore_rf_surface:
+    category: viewer
+    enabled: false
+    bypass: false
+    options:
+      force_processing: false
+      neuron_mode: iff
+      iff_metric: mean
+    depends_on: []
+
+

@@ -9,6 +9,7 @@ the chosen settings as ``slim_uv_config.yaml`` next to the session outputs.
 
 from __future__ import annotations
 
+import html
 import logging
 from pathlib import Path
 from typing import Optional
@@ -28,6 +29,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -111,6 +113,9 @@ class SlimUvConfigViewer(QMainWindow):
         self._current_session: Optional[dict] = None
         self._worker: Optional[SlimUvProcessWorker] = None
         self._last_steps: list[SlimStep] = []
+        # Full error text of the last failed Process run whose completed steps
+        # are listed in the navigator; None when the list holds a clean run.
+        self._failure_text: Optional[str] = None
 
         self.setWindowTitle("SLIM UV Config")
 
@@ -145,7 +150,7 @@ class SlimUvConfigViewer(QMainWindow):
         top_splitter.setStretchFactor(1, 1)
         top_splitter.setSizes([360, 1200])
 
-        # Bottom step navigator panel (hidden until first successful Process).
+        # Bottom step navigator panel (hidden until a Process run yields steps).
         self._step_panel = self._build_step_panel()
         self._step_panel.hide()
 
@@ -185,13 +190,22 @@ class SlimUvConfigViewer(QMainWindow):
         mesh_form = QFormLayout(mesh_group)
         self._mesh_method_combo = QComboBox()
         self._mesh_method_combo.addItems(["bpa", "delaunay"])
+        self._mesh_method_combo.setToolTip(
+            "bpa: Ball Pivoting Algorithm.\n"
+            "delaunay: camera-view Delaunay — triangulated on the line-of-sight "
+            "projection (x/z, y/z) of the camera-frame cloud, then edges longer "
+            "than Max edge removed."
+        )
         mesh_form.addRow("Method:", self._mesh_method_combo)
         self._max_edge_spin = QDoubleSpinBox()
         self._max_edge_spin.setRange(0.0, 100.0)
         self._max_edge_spin.setSingleStep(0.1)
         self._max_edge_spin.setDecimals(3)
         self._max_edge_spin.setSuffix(" mm")
-        self._max_edge_spin.setToolTip("0.0 = auto (3.0 * mean nearest-neighbour distance)")
+        self._max_edge_spin.setToolTip(
+            "Camera-view Delaunay only: drop triangles whose longest 3D edge "
+            "exceeds this length. 0.0 = auto (3.0 * mean nearest-neighbour distance)"
+        )
         mesh_form.addRow("Max edge:", self._max_edge_spin)
         layout.addWidget(mesh_group)
 
@@ -434,17 +448,36 @@ class SlimUvConfigViewer(QMainWindow):
 
     def _on_process_done(self, result_dict: dict) -> None:
         self._set_controls_enabled(True)
-        if result_dict.get("ok"):
-            steps = result_dict.get("steps") or []
-            self._last_steps = list(steps)
+        if result_dict["ok"]:
+            self._failure_text = None
+            self._last_steps = list(result_dict["steps"])
             self._populate_step_list(self._last_steps)
             self._step_panel.show()
             if self._last_steps:
                 self._step_list.setCurrentRow(len(self._last_steps) - 1)
-        else:
-            err = result_dict.get("error") or "Unknown error"
+            return
+
+        err = result_dict["error"]
+        partial_steps = list(result_dict["steps"])
+        if not partial_steps:
             self._clear_step_navigator()
             QMessageBox.critical(self, "SLIM UV Failed", err)
+            return
+
+        # Keep the steps completed before the failure inspectable: list them,
+        # append a non-renderable failure entry, select the last good step.
+        self._failure_text = err
+        self._last_steps = partial_steps
+        self._populate_step_list(self._last_steps)
+        first_line = err.splitlines()[0]
+        failure_item = QListWidgetItem(
+            f"✗ Failed at {result_dict['failed_stage']}: {first_line}"
+        )
+        failure_item.setForeground(QColor("#B00020"))
+        self._step_list.addItem(failure_item)
+        self._step_panel.show()
+        self._step_list.setCurrentRow(len(self._last_steps) - 1)
+        QMessageBox.critical(self, "SLIM UV Failed", err)
 
     # ------------------------------------------------------------------
     # Step navigator
@@ -459,6 +492,7 @@ class SlimUvConfigViewer(QMainWindow):
 
     def _clear_step_navigator(self) -> None:
         self._last_steps = []
+        self._failure_text = None
         self._step_list.blockSignals(True)
         self._step_list.clear()
         self._step_list.blockSignals(False)
@@ -466,6 +500,12 @@ class SlimUvConfigViewer(QMainWindow):
         self._step_panel.hide()
 
     def _on_step_selected(self, row: int) -> None:
+        if row == len(self._last_steps) and self._failure_text is not None:
+            # Failure entry: show the full error, leave the last render as-is.
+            self._step_info.setText(
+                f"<b>SLIM UV failed</b><pre>{html.escape(self._failure_text)}</pre>"
+            )
+            return
         if row < 0 or row >= len(self._last_steps):
             return
         step = self._last_steps[row]
@@ -571,7 +611,7 @@ class SlimUvConfigViewer(QMainWindow):
                         [pts_arr, np.zeros(len(pts_arr), dtype=pts_arr.dtype)]
                     )
                 color = step.overlay_colors.get(name, "red")
-                point_size = 18 if name == "centroid" else 6
+                point_size = 18 if name == "centre" else 6
                 self._plotter.add_points(
                     pts_arr,
                     color=color,

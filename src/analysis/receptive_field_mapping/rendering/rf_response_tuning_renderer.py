@@ -11,6 +11,10 @@ from pathlib import Path
 from scipy.ndimage import gaussian_filter1d
 from typing import NamedTuple
 
+from analysis.receptive_field_mapping.rendering.depth_along_normal_caveat import (
+    add_depth_along_normal_caveat,
+)
+
 
 class BinResult(NamedTuple):
     bin_centers: np.ndarray      # shape (n_bins,)
@@ -44,6 +48,8 @@ def _cat_display(col_name: str) -> str:
 _DISPLAY_NAMES: dict[str, str] = {
     "contact_area_mean":            "Contact Area (mm²)",
     "contact_depth_mean":           "Depth (mm)",
+    "contact_depth_along_normal_mean": "Depth along normal (mm)",
+    "contact_depth_along_normal_unflagged_mean": "Depth along normal, flagged ignored (mm)",
     "pressure_mean":                "Pressure (N/mm²)",
     "hand_velocity_amplitude_mean": "Hand Velocity (mm/s)",
     "hand_velocity_signed_mean":    "Signed Velocity (mm/s)",
@@ -310,6 +316,7 @@ def render_session_tuning_curve(
     ax_iff.set_ylabel(iff_ylabel, color='white', fontsize=10)
     ax_iff.set_xlabel(_display_id(feature_name), color='white', fontsize=10)
 
+    add_depth_along_normal_caveat(fig, [feature_name])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -492,6 +499,7 @@ def render_session_raw_dots(
             color='white', fontsize=11,
         )
 
+    add_depth_along_normal_caveat(fig, [feature_name, secondary_label])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -652,6 +660,7 @@ def render_overlay_raw_dots(
         legend = ax.legend(title="Session", fontsize=8, framealpha=0.3, facecolor=_AX_BG, labelcolor='white')
         legend.get_title().set_color('white')
 
+    add_depth_along_normal_caveat(fig, [feature_name, secondary_label])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -726,6 +735,7 @@ def render_overlay_tuning_curve(
         legend = ax.legend(title="Session", fontsize=8, framealpha=0.3, facecolor=_AX_BG, labelcolor='white')
         legend.get_title().set_color('white')
 
+    add_depth_along_normal_caveat(fig, [feature_name])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
     plt.close(fig)

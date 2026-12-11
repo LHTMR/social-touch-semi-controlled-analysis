@@ -1,0 +1,19 @@
+# Test fixture: figure settings with neutral folders, so that the figure modules import under pytest (tests/conftest.py sets TOUCH_RESPONSE_FIGURE_SETTINGS to this file).
+# The all-outcomes figures of the contact-speed run. Read through figures/figure_run_settings.py when the environment variable
+# TOUCH_RESPONSE_FIGURE_SETTINGS names this file. Every key is required and an unknown key raises.
+firing_dir: 'test_figure_settings/firing'
+map_dir: 'test_figure_settings/map'
+root: 'test_figure_settings/root'
+n_table_map_outcomes: 6
+tables_hold_excluded_outcomes: false
+n_not_computable: 0
+readme_opening: >-
+  Velocity along a stroke here is the speed of the contact on the skin, not the speed of the hand. Slow whole-hand strokes read above nominal, 37 against 10 mm/s at 1 cm/s, and the cause is not settled.
+  Velocity of a tap is fall speed: the distance from the highest to the lowest point of the touch at the part of the hand that touches, along the skin normal, divided by the time between them.
+  Touches, groups, reference maps, perimeters, map outcomes and all curves were rebuilt from these (7145 valid touches). Depth and area did not change. The map tables hold these 6 outcomes only.
+proposals_not_computable_line: "- No firing curve set is without a result."
+readme_not_computable_line: "- Not computable: none here."
+page_note: "Stroke velocity is the speed of the contact on the skin, not of the hand. Slow whole-hand strokes read above nominal, 37 against 10 mm/s at 1 cm/s; the cause is not settled. Tap velocity is fall speed per tap."
+two_scores_example: "Example, ST16-03 × stroke, coverage area against area, 51 groups: fits 67.3% of its own groups, predicts 72.5% against the training average and 56.0% against the overall average."
+two_scores_example_panel: "fits 67.3% of its own groups predicts 72.5% against the training average and 56.0% against the overall average"
+simulation_note: "These simulation numbers come from the earlier run, on the earlier stroke velocity; the simulation was not rerun on this one."

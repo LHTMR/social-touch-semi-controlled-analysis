@@ -16,6 +16,7 @@ from analysis.receptive_field_mapping.data.rf_extraction_io import (
     RF_CAMERA_SETTINGS_FILENAME,
     description_summary_line,
     load_cluster_session_data,
+    load_cluster_description,
     load_neuron_cluster_touches,
     load_neuron_contacts,
     load_neuron_touches,
@@ -43,6 +44,8 @@ def run_cluster_rf_visualization(
     gallery_viewer: bool = False,
     input_items: List[Tuple[Path, Path]] = None,
     slim_uv_cache_dir: Optional[Path] = None,
+    *,
+    camera_settings_dir: Path,
 ) -> List[Path]:
     """Render heatmaps from extraction artifacts.
 
@@ -74,6 +77,9 @@ def run_cluster_rf_visualization(
     input_items:
         List of ``(aggregated_csv_path, database_path)`` tuples.  Unused by
         this function; accepted for forward-compatibility.
+    camera_settings_dir:
+        Resolved ``spatial_set_camera`` folder holding ``rf_camera_settings.json``
+        (keyword-only, required).
 
     Returns
     -------
@@ -96,9 +102,6 @@ def run_cluster_rf_visualization(
             "run_cluster_rf_visualization: 'gallery_viewer=True' is deprecated — "
             "use the standalone 'explore_rf_gallery' DAG task instead."
         )
-
-    from analysis.pipeline.output_dirs import SPATIAL_SET_CAMERA
-    camera_settings_dir = output_dir.parent / SPATIAL_SET_CAMERA
 
     pairs = _build_pairs(
         cluster_groups, cluster_group_defs, feature_combinations, clustering_profiles,
@@ -138,7 +141,10 @@ def run_cluster_rf_visualization(
                 if gallery_viewer:
                     from .rf_cluster_gui_launchers import launch_gallery_viewer
                     print(f"[RF Gallery] Launching gallery viewer for {combo_name}/{clusterer_name}{_type_label}...")
-                    launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                    launch_gallery_viewer(
+                        output_dir, combo_name, clusterer_name, gesture_type,
+                        camera_settings_dir=camera_settings_dir,
+                    )
                 continue
 
             extraction_mtime = extraction_json.stat().st_mtime
@@ -167,30 +173,18 @@ def run_cluster_rf_visualization(
                 cluster_desc_json = cluster_dir / 'cluster_description.json'
 
                 if not spike_counts_csv.exists():
-                    logger.warning("spike_counts.csv missing for %s, skipping.", cluster_label_folder)
-                    continue
+                    raise FileNotFoundError(
+                        f"run_cluster_rf_visualization: required spike_counts.csv missing "
+                        f"for {combo_name}/{clusterer_name}{_type_label}: {spike_counts_csv} "
+                        f"— re-run RF cluster extraction."
+                    )
+                pooled_df = pd.read_csv(spike_counts_csv)
 
-                try:
-                    pooled_df = pd.read_csv(spike_counts_csv)
-                except Exception:
-                    logger.exception("Failed to read spike_counts.csv: %s", spike_counts_csv)
-                    continue
-
-                cluster_description_data: dict = {}
-                if cluster_desc_json.exists():
-                    try:
-                        with open(cluster_desc_json) as _f:
-                            cluster_description_data = json.load(_f)
-                    except Exception:
-                        pass
-
-                cluster_label = cluster_description_data.get('cluster_label', cluster_label_folder)
+                cluster_description_data = load_cluster_description(cluster_desc_json)
+                cluster_label = cluster_description_data['cluster_label']
                 description_line = description_summary_line(cluster_description_data)
 
-                try:
-                    neuron_cluster_touches = load_neuron_cluster_touches(cluster_dir)
-                except ValueError:
-                    neuron_cluster_touches = {}
+                neuron_cluster_touches = load_neuron_cluster_touches(cluster_dir)
 
                 total_spikes = int(pooled_df['spike_count'].sum()) if not pooled_df.empty else 0
                 if pooled_df.empty:
@@ -334,6 +328,9 @@ def run_cluster_rf_visualization(
             if gallery_viewer:
                 from .rf_cluster_gui_launchers import launch_gallery_viewer
                 print(f"[RF Gallery] Launching gallery viewer for {combo_name}/{clusterer_name}{_type_label}...")
-                launch_gallery_viewer(output_dir, combo_name, clusterer_name, gesture_type)
+                launch_gallery_viewer(
+                    output_dir, combo_name, clusterer_name, gesture_type,
+                    camera_settings_dir=camera_settings_dir,
+                )
 
     return produced
