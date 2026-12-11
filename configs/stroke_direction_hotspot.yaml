@@ -59,6 +59,7 @@ figure:
   violin_alpha: 0.28
   visible_range_mm: [-10.0, 10.0] # violins are clipped here
   arrow_ticks_mm: [-7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5]   # y spine = distal/proximal double arrow, dashed lines at the non-zero ticks
+  arrow_extension_mm: 0.7         # the arrow ends this far beyond the outermost tick (arrowheads at +-8.2), still inside the visible range
   figsize_in: [11.0, 4.3]
   band_color: '#f3f3f3'           # every other neuron (N1, N3, ...)
   zero_line: {color: '0.2', lw: 1.8}

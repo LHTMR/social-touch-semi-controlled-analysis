@@ -71,13 +71,20 @@ class Registry:
         return n
 
 
-def trim_axes(ax, yticks, reg: Registry, off=8, fs=9, xbounds=None, word_gap=9, size_pt=8):
+def hide_frame(ax) -> None:
+    """Hide the top and right spines (matplotlib draws them by default; they appear as a black line along the top and the right of the plot)."""
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+
+def trim_axes(ax, yticks, reg: Registry, off=8, fs=9, xbounds=None, word_gap=9, size_pt=8, extension=0.0):
     """y spine = the double-headed distal/proximal arrow: spine trimmed to the tick range with an arrowhead at each end, 'distal' beyond the top end and 'proximal' beyond the bottom end,
-    light-grey dashed lines at the non-zero ticks across the plot width, y and x spines moved outward so they do not meet at the corner, x spine trimmed to xbounds."""
+    light-grey dashed lines at the non-zero ticks across the plot width (the arrow ends `extension` beyond the outermost ticks), y and x spines moved outward so they do not meet at the corner, x spine trimmed to xbounds."""
     fig = ax.figure
     ax.set_yticks(yticks)
     ax.set_yticklabels([fmt_tick(t) for t in yticks])
-    ymin, ymax = min(yticks), max(yticks)
+    ymin, ymax = min(yticks) - extension, max(yticks) + extension       # the arrow runs `extension` beyond the outermost tick
+    hide_frame(ax)
     for t in yticks:
         if t != 0:
             ax.axhline(t, color="0.82", lw=0.8, ls="--", zorder=0)

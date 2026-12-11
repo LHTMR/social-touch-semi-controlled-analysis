@@ -102,7 +102,10 @@ def render_summary(groups: pd.DataFrame, diff: pd.DataFrame, strokes: pd.DataFra
             ax.axvspan(i - 0.5, i + 0.5, color=fg["band_color"], lw=0, zorder=-5)
     ax.set_ylim(by - 2.9 * u, row_y + 2.0 * u)
     ax.set_xlim(-0.6, len(order) - 0.4)
-    trim_axes(ax, fg["arrow_ticks_mm"], reg, xbounds=(-0.4, len(order) - 0.6))
+    ext = fg["arrow_extension_mm"]
+    if max(abs(t) for t in fg["arrow_ticks_mm"]) + ext > vis[1] or ext < 0:
+        raise ValueError("the arrow must end inside the visible range")
+    trim_axes(ax, fg["arrow_ticks_mm"], reg, xbounds=(-0.4, len(order) - 0.6), extension=ext)
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.xaxis.set_visible(False)

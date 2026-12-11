@@ -192,3 +192,56 @@ def test_summary_figure_renders_with_aligned_labels(tmp_path):
     assert res["label_spread_pt"] <= cfg["figure"]["label_alignment_tolerance_pt"] and len(res["label_ink_centres_pt"]) == 11
     assert abs(res["pair_distance_pt"] - cfg["figure"]["pair_distance_pt"]) < 0.15
     assert len(res["outside"]) == 22
+
+
+def _frame_hidden(fig):
+    for ax in fig.axes:
+        if ax.axison:
+            assert not ax.spines["top"].get_visible() and not ax.spines["right"].get_visible()
+            assert not ax.patch.get_edgecolor()[3] or ax.patch.get_linewidth() == 0 or not ax.patch.get_visible() or ax.patch.get_edgecolor()[3] == 0
+    assert not fig.patch.get_visible() or fig.patch.get_linewidth() == 0 or fig.patch.get_edgecolor()[3] == 0
+
+
+def test_top_and_right_spines_are_hidden_in_both_figures(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    from analysis.stroke_direction.fig_start_grid import render_start_grid
+    plt.rcdefaults()                                              # the default rcParams draw all four spines
+    cfg = _small_cfg()
+    S, nr = _synthetic(cfg)
+    g = groups_table(S, cfg)
+    d = direction_difference_table(S, cfg, sorted(nr.ids))
+    seen = []
+    real_close = plt.close
+    monkeypatch.setattr(plt, "close", lambda fig=None: (seen.append(fig), real_close(fig))[1])
+    render_summary(g, d, S, nr, cfg, tmp_path / "f1.png")
+    S["start_along"] = S.start_along.clip(-60, 60)
+    render_start_grid(S, nr, cfg, tmp_path / "f3.png")
+    assert len(seen) == 2
+    # closed figures keep their axes: check every drawn axes of both figures
+    for fig in seen:
+        for ax in fig.axes:
+            if ax.axison:
+                assert not ax.spines["top"].get_visible() and not ax.spines["right"].get_visible()
+
+
+def test_arrow_extends_beyond_the_ticks():
+    cfg = _small_cfg()
+    ext = cfg["figure"]["arrow_extension_mm"]
+    lim = max(abs(t) for t in cfg["figure"]["arrow_ticks_mm"])
+    assert 0 < ext and lim + ext < cfg["figure"]["visible_range_mm"][1]
+    S, nr = _synthetic(cfg)
+    g = groups_table(S, cfg)
+    d = direction_difference_table(S, cfg, sorted(nr.ids))
+    import matplotlib.pyplot as plt
+    seen = []
+    real_close = plt.close
+    plt.close = lambda fig=None: (seen.append(fig), real_close(fig))[1]
+    try:
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as t:
+            render_summary(g, d, S, nr, cfg, pathlib.Path(t) / "f.png")
+    finally:
+        plt.close = real_close
+    ax = seen[0].axes[0]
+    assert ax.spines["left"].get_bounds() == pytest.approx((-lim - ext, lim + ext))
+    assert list(ax.get_yticks()) == pytest.approx(cfg["figure"]["arrow_ticks_mm"])

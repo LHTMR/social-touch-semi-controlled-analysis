@@ -31,7 +31,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG) -> dict:
                       "min_strokes_per_direction"],
         "statistics": ["seed", "confidence", "label_shuffle", "bootstrap", "location_control"],
         "figure": ["proximal_color", "distal_color", "proximal_marker", "distal_marker", "marker_size_pt", "pair_distance_pt", "points_per_x_unit", "violin_peak_width",
-                   "violin_alpha", "visible_range_mm", "arrow_ticks_mm", "figsize_in", "band_color", "zero_line", "star_height_pt", "star_spacing_pt", "star_line_width",
+                   "violin_alpha", "visible_range_mm", "arrow_ticks_mm", "arrow_extension_mm", "figsize_in", "band_color", "zero_line", "star_height_pt", "star_spacing_pt", "star_line_width",
                    "label_font_pt", "label_alignment_tolerance_pt", "label_check_dpi", "dpi", "grid"],
     }.items():
         if sec not in cfg:
